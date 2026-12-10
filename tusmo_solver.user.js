@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Solver v6.5 
 // @namespace    https://tusmo.fr/
-// @version      7.1
+// @version      7.2
 // @description  Solveur Tusmo : détection robuste, bannissement par compteur de propositions (Entrée), ouvreurs précalculés puis eatt avec garantie de victoire
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -83,7 +83,9 @@
   let dernierToast = 0;          // anti-doublon (le toast peut rester visible à l'écran)
   let ligneStable = null;        // signature de la dernière ligne validée lue (anti-animation)
   let attenteStabilisation = 0;      // plafond de ré-lectures si la ligne ne se stabilise pas
-  let popupPrecedente = false;   // état popup au poll précédent (reprise à froid après fermeture)
+  let popupPrecedente = false;
+  let lettreEnvoi = null;        // 1re lettre de la manche pour laquelle le mot en vol a été calculé
+  let kEnvoi = 0;                // longueur de la manche pour laquelle le mot en vol a été calculé   // état popup au poll précédent (reprise à froid après fermeture)
   let feedbackCache = new Map();
 
   // ==================== UTILS ====================
@@ -190,6 +192,9 @@
     seenWords.add(w);
     tousLesMots = tousLesMots.filter(m => m !== w);
     motsCandidats = motsCandidats.filter(m => m !== w);
+    // Invalider le cache de choix : sans ça, le mot banni ressortait du cache
+    // (clé = grille inchangée par le refus) et restait proposé en boucle.
+    cacheGuess = { cle: null, mot: null };
     updateBanBtn();
   }
 
@@ -902,7 +907,7 @@
       const { k, startLetter, attempts } = grid;
       const allExcluded = new Set([...excludedWords, ...rejectedWords]);
       const cle = `${k}|${startLetter}|${attempts.map(a => a.word + codeDeTentative(a)).join(',')}`;
-      if (cacheGuess.cle === cle) return cacheGuess.mot;
+      if (cacheGuess.cle === cle && !motsInterdits.has(cacheGuess.mot)) return cacheGuess.mot;
       const attemptsLeft = MAX_ATTEMPTS - attempts.length;
       const pool = motsCandidats.filter(m => m.length === k && m[0] === startLetter && !allExcluded.has(m));
       if (!pool.length) return null;
@@ -1107,6 +1112,15 @@
           signatureReference = null;
           motEnTest = null;
           lastAttemptCount = -1;
+          // Le mot en vol est abandonné SANS bannissement : la manche a pu
+          // changer pendant l'ouverture, le reproposer bannirait un mot valide.
+          lastSentWord = null;
+          proposalCount = 0;
+          lettreEnvoi = null;
+          kEnvoi = 0;
+          toastAvantEnvoi = rejetsToast;
+          ligneStable = null;
+          attenteStabilisation = 0;
           log('🔄 Popup fermée : reprise sur un état frais');
         }
       }
@@ -1130,6 +1144,20 @@
       // et proposalCount à zéro → le mot n'était jamais banni, juste rejeté
       // en mémoire → resoumis à la manche suivante → spam sans fin.
       if (lastSentWord) {
+        // Le mot en vol a été calculé pour une AUTRE manche (la grille montre
+        // déjà le nouveau mot) → abandon immédiat sans bannissement : il n'a
+        // jamais été soumis à la manche courante.
+        if (lettreEnvoi !== null && (grid.startLetter !== lettreEnvoi || grid.k !== kEnvoi)) {
+          log(`🔄 Manche changée pendant l'envoi de ${lastSentWord}, abandon sans bannissement`);
+          lastSentWord = null;
+          proposalCount = 0;
+          essaisSansEvolution = 0;
+          signatureReference = null;
+          motEnTest = null;
+          autoBusy = false;
+          autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 10 : 200);
+          return;
+        }
         const wordInAttempts = grid.attempts.some(a => a.word === lastSentWord);
         // Les lettres sont toujours dans la ligne de saisie → le mot n'est
         // PAS validé (il ne doit ni être traité comme tel, ni filtrer les
@@ -1181,6 +1209,11 @@
               proposalCount = 0;
             } else if (g2 && g2.attempts.some(a => a.word === lastSentWord)) {
               log(`✅ ${lastSentWord} validé entre-temps`);
+            } else if (!g2) {
+              // Lecture ratée (animation, transition) : on ne conclut rien et
+              // on ne repropose PAS — reproposer à l'aveugle injectait le mot
+              // dans la manche suivante (décalage d'un mot → bannissement à tort).
+              log('⏳ Lecture de grille ratée, décision reportée au prochain tour');
             } else {
               log(`↩️ Reproposition de ${lastSentWord} (${proposalCount + 1}/${REJECT_AFTER})`);
               await clearCurrentLine();
@@ -1268,6 +1301,8 @@
       ligneStable = null;
       attenteStabilisation = 0;
       lastSentWord = nextGuess;
+      lettreEnvoi = grid.startLetter;
+      kEnvoi = grid.k;
       log(`✅ Je joue: ${nextGuess} (proposition 1/${REJECT_AFTER})`);
       await typeWord(nextGuess)();
       proposalCount = 1;  // Entrée pressée → 1re proposition
@@ -1286,7 +1321,7 @@
   let autoBtn, pauseBtn, banBtn, solBtn;
 
   function updateSolBtn() {
-    if (solBtn) solBtn.textContent = `📋 ${solutionsEnregistrees().length} solutions`;
+    if (solBtn) solBtn.textContent = `📋 ${solutionsEnregistrees().length} · 🚫 ${motsInterdits.size}`;
   }
 
   function updateBanBtn() {
@@ -1298,7 +1333,7 @@
     panel.style.cssText = `position:fixed;top:10px;right:10px;z-index:99999;background:#1e1e2e;color:#fff;padding:10px 14px;border-radius:10px;font:13px/1.5 monospace;max-width:350px;box-shadow:0 4px 14px rgba(0,0,0,.4)`;
 
     const title = document.createElement('div');
-    title.textContent = 'Tusmo Solver v7.1 ';
+    title.textContent = 'Tusmo Solver v7.2 ';
     title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move';
 
     const state = document.createElement('div');
@@ -1362,12 +1397,16 @@
     }, '#c0392b');
     btnRow1.appendChild(banBtn);
 
-    solBtn = mkBtn(`📋 ${solutionsEnregistrees().length} solutions`, () => {
-      const arr = solutionsEnregistrees();
-      if (!arr.length) return;
-      if (typeof GM_setClipboard === 'function') GM_setClipboard(arr.join('\n'));
-      else navigator.clipboard.writeText(arr.join('\n'));
-      log(`📋 ${arr.length} solutions copiées`);
+    // Export combiné : un seul collage avec les tirages ET la liste noire,
+    // routés automatiquement par tools/collecter_tirages.py / le notebook.
+    solBtn = mkBtn(`📋 ${solutionsEnregistrees().length} · 🚫 ${motsInterdits.size}`, () => {
+      const tirages = solutionsEnregistrees();
+      const noirs = [...motsInterdits];
+      if (!tirages.length && !noirs.length) return;
+      const texte = '### TIRAGES ###\n' + tirages.join('\n') + '\n### NOIRS ###\n' + noirs.join('\n');
+      if (typeof GM_setClipboard === 'function') GM_setClipboard(texte);
+      else navigator.clipboard.writeText(texte);
+      log(`📋 ${tirages.length} tirage(s) + 🚫 ${noirs.length} interdit(s) copiés`);
     }, '#2e9e4f');
     btnRow1.appendChild(solBtn);
 
