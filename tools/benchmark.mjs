@@ -465,6 +465,9 @@ const STRATEGIES = {
       if (attempts.length === 0) {
         const w1 = motDeTable(TABLE_OUVREURS, k, lettre, pool);
         if (w1) return w1;
+        // Fallback rapide : pas de table → heuristique, jamais une décision eatt
+        // live sur tout l'espace de solutions (~1 s et cap de paires atteint).
+        return heuristicWord(pool, remaining, k);
       }
       if (attempts.length === 1 && dernierCode !== null) {
         const w2 = motDeClasse(TABLE_OUVREURS, k, lettre, dernierCode, pool);
@@ -481,6 +484,7 @@ const STRATEGIES = {
       if (attempts.length === 0) {
         const w1 = motDeTable(TABLE_OUVREURS, k, lettre, pool);
         if (w1) return w1;
+        return heuristicWord(pool, remaining, k);
       }
       return eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, algoCfg);
     },
@@ -494,6 +498,7 @@ const STRATEGIES = {
       if (attempts.length === 0) {
         const w1 = motDeTable(TABLE_OUVREURS, k, lettre, pool);
         if (w1) return w1;
+        return heuristicWord(pool, remaining, k);
       }
       if (attempts.length === 1 && dernierCode !== null) {
         const w2 = motDeClasse(TABLE_OUVREURS, k, lettre, dernierCode, pool);
