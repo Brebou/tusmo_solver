@@ -47,7 +47,7 @@ function mulberry32(seed) {
 }
 
 function parseArgs(argv) {
-  const args = { list: 'coeur', solList: null, n: 200, algos: 'current,eatt,openers1-eatt', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, out: null, bits: 8, freq: true, trace: false, freqBias: 0 };
+  const args = { list: 'coeur', solList: null, n: 200, algos: 'current,eatt,openers1-eatt', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, out: null, bits: 8, freq: true, trace: false, freqBias: null };
   for (let i = 2; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === '--list') args.list = argv[++i];
@@ -62,7 +62,7 @@ function parseArgs(argv) {
     else if (flag === '--out') args.out = argv[++i];
     else if (flag === '--bits') args.bits = parseFloat(argv[++i]);
     else if (flag === '--no-freq') args.freq = false;
-    else if (flag === '--freq-bias') args.freqBias = parseFloat(argv[++i]);
+    else if (flag === '--freq-bias') args.freqBias = parseFloat(argv[++i]); // null = programme dynamique
     else if (flag === '--trace') args.trace = true;
     else { console.error(`Option inconnue : ${flag}`); process.exit(1); }
   }
@@ -261,7 +261,15 @@ function entropyWord(pool, remaining, k, maxPairs, freq) {
 // restants après ce coup — sinon la ligne risque une perte évitable (cas des
 // grappes de mots quasi identiques, cf. relayates/relatates/…).
 const TOUT_VERT = null; // calculé par appel selon k
-let FREQ_BIAS = 0; // intensité du biais de fréquence (--freq-bias)
+// Biais de fréquence : null = programme dynamique (0.01 à l'ouverture, 0.1 à
+// partir du coup 2, comme le solveur) ; --freq-bias X fixe une valeur.
+let FREQ_BIAS = null;
+
+function biaisDeFreq(attemptsLeft) {
+  if (FREQ_BIAS !== null) return FREQ_BIAS;
+  const coup = MAX_ATTEMPTS - attemptsLeft;
+  return coup <= 0 ? 0.01 : 0.1;
+}
 
 function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99) {
   if (!remaining.length) return null;
@@ -275,11 +283,12 @@ function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99) {
   const f = (n) => (n <= 1 ? 1 : 1 + Math.log2(n) / bits);
   const tie = departageFreq(freq);
   // Biais de fréquence : le score (E, minimisé) des mots rares est majoré
-  // jusqu'à (1 + FREQ_BIAS) ×, celui du mot le plus fréquent encore possible
+  // jusqu'à (1 + biais) ×, celui du mot le plus fréquent encore possible
   // reste à 1 × — les mots fréquents sont favorisés sans changer l'ordre des
   // écarts d'information dominants.
+  const biais = biaisDeFreq(attemptsLeft);
   let rangBest = Infinity;
-  if (freq && FREQ_BIAS > 0) {
+  if (freq && biais > 0) {
     for (const s of remaining) {
       const r = freq.get(s.w);
       if (r !== undefined && r < rangBest) rangBest = r;
@@ -306,7 +315,7 @@ function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99) {
     let Eaj = E;
     if (rangBest !== Infinity) {
       const ratio = rank <= rangBest ? 1 : rangBest / rank;
-      Eaj = E * (1 + FREQ_BIAS * (1 - ratio));
+      Eaj = E * (1 + biais * (1 - ratio));
     }
     if (garanti) {
       if (bestSafe === null || Eaj < bestSafeE - EPS) {

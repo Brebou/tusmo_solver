@@ -100,8 +100,14 @@ Scénario dur (100 parties 9 lettres, etendu) :
   feedback les plus probables. Décision à coût nul ; classes rares = peu de
   candidats = décision live rapide. Paire fixe systématique = moins bon
   (le 2e mot doit s'adapter au feedback réel).
-- **Fréquence** (data/fr_freq.txt, 50k rangs) : départage des quasi-ex æquo
-  uniquement, jamais prioritaire (mots rares plus fréquents en ligue haute).
+- **Fréquence** (data/fr_freq.txt, 50k rangs, corpus OpenSubtitles 2018 —
+  HERMIT DAVE/FrequencyWords) : biais DYNAMIQUE — quasi nul à l'ouverture
+  (0.01×, l'opening est trop déterminant), renforcé à partir du coup 2 (0.1×,
+  l'information récoltée oriente vers les mots plausibles). Jamais prioritaire
+  sur l'information : uniquement les quasi-ex æquo (EPS = 0.01). Mot absent de
+  la liste = rang 1 000 000, i.e. traité comme le plus rare possible — pénalité
+  plafonnée au biais max, ne peut jamais inverser un écart d'information.
+  Affinage prévu avec la base de mots réels (rang empirique des inconnus).
 - **tusmo_collector.user.js** : variante de collecte — auto rapide, endgame sans
   perte, minimax à codes entiers, liste coeur, enregistrement des solutions
   trouvées (bouton 📋 pour l'export vers `benchmark.mjs --solutions`), sync
