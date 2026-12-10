@@ -23,7 +23,11 @@
   // ==================== CONFIG ====================
   let MODE = 'suggest';
   const DEBUG = true;
-  const WORDS_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/mots_fr_merged.txt';
+  const WORDS_URL_COEUR = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/mots_tusmo_coeur.txt';
+  const WORDS_URL_ETENDU = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/mots_tusmo_etendu.txt';
+  // Suggest = propositions à un humain → precision ; auto/boting = solveur → rappel max
+  const urlListe = () => (MODE === 'auto' || MODE === 'boting') ? WORDS_URL_ETENDU : WORDS_URL_COEUR;
+  const SOLUTIONS_KEY = 'tusmo_solutions_infini';
   const CANDIDATE_BONUS = 1.2;
   const MAX_ATTEMPTS = 6;
   let DELAY_MIN = 500;
@@ -76,7 +80,7 @@
       motsInterdits = chargerInterdits();
       if (motsInterdits.size) log(`🚫 ${motsInterdits.size} mot(s) interdit(s) chargé(s)`);
 
-      const txt = await gmFetch(WORDS_URL);
+      const txt = await gmFetch(urlListe());
       tousLesMots = txt.split(/\r?\n/)
         .map(w => w.trim().toLowerCase())
         .filter(Boolean)
@@ -128,6 +132,24 @@
     tousLesMots = tousLesMots.filter(m => m !== w);
     motsCandidats = motsCandidats.filter(m => m !== w);
     updateBanBtn();
+  }
+
+  // Mots solutions trouvés en mode infini : exportables pour le banc d'essai
+  // (tools/benchmark.mjs --solutions) qui les rejoue rétrospectivement.
+  function enregistrerSolution(word) {
+    try {
+      const arr = JSON.parse(localStorage.getItem(SOLUTIONS_KEY) || '[]');
+      if (!arr.includes(word)) {
+        arr.push(word);
+        localStorage.setItem(SOLUTIONS_KEY, JSON.stringify(arr.slice(-5000)));
+        updateSolBtn();
+      }
+    } catch (e) { log('⚠️ Impossible d\'enregistrer la solution:', e); }
+  }
+
+  function solutionsEnregistrees() {
+    try { return JSON.parse(localStorage.getItem(SOLUTIONS_KEY) || '[]'); }
+    catch (e) { return []; }
   }
 
   // ============================================================
@@ -806,6 +828,7 @@
           autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 10 : 100);
           return;
         }
+        if (lastAttempt.result.every(r => r === 1)) enregistrerSolution(lastAttempt.word);
         lastSentWord = null;
       }
 
@@ -870,7 +893,11 @@
   }
 
   // ==================== UI PANEL ====================
-  let autoBtn, pauseBtn, banBtn;
+  let autoBtn, pauseBtn, banBtn, solBtn;
+
+  function updateSolBtn() {
+    if (solBtn) solBtn.textContent = `📋 ${solutionsEnregistrees().length} solutions`;
+  }
 
   function updateBanBtn() {
     if (banBtn) banBtn.textContent = `🚫 ${motsInterdits.size} interdit(s)`;
@@ -945,6 +972,15 @@
     }, '#c0392b');
     btnRow1.appendChild(banBtn);
 
+    solBtn = mkBtn(`📋 ${solutionsEnregistrees().length} solutions`, () => {
+      const arr = solutionsEnregistrees();
+      if (!arr.length) return;
+      if (typeof GM_setClipboard === 'function') GM_setClipboard(arr.join('\n'));
+      else navigator.clipboard.writeText(arr.join('\n'));
+      log(`📋 ${arr.length} solutions copiées`);
+    }, '#2e9e4f');
+    btnRow1.appendChild(solBtn);
+
     const modeBtn = mkBtn(`Mode: ${MODE}`, () => {
       MODE = MODE === 'read' ? 'suggest' : (MODE === 'suggest' ? 'auto' : (MODE === 'auto' ? 'boting' : 'read'));
       modeBtn.textContent = `Mode: ${MODE}`;
@@ -958,7 +994,7 @@
       } else {
         stopAutoPlay();
       }
-      refresh();
+      chargerMots().then(refresh);
     }, '#3a3f5c');
 
     autoBtn = mkBtn(MODE === 'boting' ? '▶ Boting' : '▶ Auto', () => {
