@@ -1030,7 +1030,7 @@
   let autoBtn, pauseBtn, banBtn, solBtn;
 
   function updateSolBtn() {
-    if (solBtn) solBtn.textContent = `📋 ${solutionsEnregistrees().length} solutions`;
+    if (solBtn) solBtn.textContent = `📋 ${solutionsEnregistrees().length} tirages · ${motsInterdits.size} noirs`;
   }
 
   // Ligne d'état de la collecte, affichée en tête du panneau.
@@ -1112,12 +1112,17 @@
     }, '#c0392b');
     btnRow1.appendChild(banBtn);
 
-    solBtn = mkBtn(`📋 ${solutionsEnregistrees().length} solutions`, () => {
-      const arr = solutionsEnregistrees();
-      if (!arr.length) return;
-      if (typeof GM_setClipboard === 'function') GM_setClipboard(arr.join('\n'));
-      else navigator.clipboard.writeText(arr.join('\n'));
-      log(`📋 ${arr.length} solutions copiées`);
+    // Export combiné : tirages collectés + liste noire en un seul collage,
+    // sections marquées pour collecter_tirages.py (routage automatique).
+    solBtn = mkBtn(`📋 ${solutionsEnregistrees().length} tirages · ${motsInterdits.size} noirs`, () => {
+      const tirages = solutionsEnregistrees();
+      const noirs = [...motsInterdits].sort();
+      if (!tirages.length && !noirs.length) return;
+      const txt = '### TIRAGES ###\n' + tirages.join('\n')
+        + '\n### NOIRS ###\n' + noirs.join('\n') + '\n';
+      if (typeof GM_setClipboard === 'function') GM_setClipboard(txt);
+      else navigator.clipboard.writeText(txt);
+      log(`📋 Export copié : ${tirages.length} tirages, ${noirs.length} noirs`);
     }, '#2e9e4f');
     btnRow1.appendChild(solBtn);
 
