@@ -1094,9 +1094,10 @@
             await clearCurrentLine();
             lastSentWord = null;
             proposalCount = 0;
-          } else if (g3 && g3.attempts.some(a => a.word === lastSentWord)) {
-            lastSentWord = null;
           }
+          // Sinon (couleurs redevenues lisibles ou lecture ratée) : on NE
+          // touche PAS à lastSentWord — le cycle suivant passe par le chemin
+          // normal « Mot validé » qui enregistre la solution le cas échéant.
           autoBusy = false;
           autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 10 : 100);
           return;
