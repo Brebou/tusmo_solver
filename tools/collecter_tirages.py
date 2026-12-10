@@ -7,6 +7,9 @@ accents), dédoublonnés et fusionnés avec le fichier existant.
 
 - Mode par défaut  : ajoute les tirages à data/tirages_collectes.txt
 - Mode --noirs     : ajoute les mots refusés à data/mots_noirs.txt
+- Collage combiné  : un texte contenant des sections « ### TIRAGES ### » et
+  « ### NOIRS ### » (bouton 📋 du bot) est routé automatiquement, quel que
+  soit le mode.
 - Mode --purger    : retire TOUS les mots de la liste noire des 4 listes du
   dépôt (coeur, etendu + les 2 listes de solutions dérivées) — à faire après
   une sync du collector, puis à commit/push pour que tout le monde en profite.
@@ -64,6 +67,36 @@ def collecter_noirs(texte: str) -> None:
     fusionner(FICHIER_NOIRS, extraire_mots(texte), "mots refusés")
 
 
+MOTIF_SECTION = re.compile(
+    r"^#{2,}\s*(TIRAGES|NOIRS)\s*#{2,}\s*$", re.MULTILINE | re.IGNORECASE
+)
+
+
+def collecter_combine(texte: str) -> bool:
+    """Route les sections « ### TIRAGES ### / ### NOIRS ### » d'un collage combiné.
+
+    Renvoie True si le texte était au format combiné (traité), False sinon.
+    Un texte sans marqueur n'est pas touché : il suit le mode de la ligne de
+    commande.
+    """
+    if not MOTIF_SECTION.search(texte):
+        return False
+    parties = {"TIRAGES": [], "NOIRS": []}
+    courant = None
+    for ligne in texte.splitlines():
+        m = re.match(r"^\s*#{2,}\s*(TIRAGES|NOIRS)\s*#{2,}\s*$", ligne, re.IGNORECASE)
+        if m:
+            courant = m.group(1).upper()
+            continue
+        if courant:
+            parties[courant].append(ligne)
+    if parties["TIRAGES"]:
+        collecter("\n".join(parties["TIRAGES"]))
+    if parties["NOIRS"]:
+        collecter_noirs("\n".join(parties["NOIRS"]))
+    return True
+
+
 def purger_noirs() -> int:
     if not FICHIER_NOIRS.exists():
         print("Aucune liste noire (data/mots_noirs.txt absent).")
@@ -101,6 +134,8 @@ def main() -> int:
     else:
         print("Coller les mots puis Ctrl-D (Ctrl-Z sous Windows) :")
         texte = sys.stdin.read()
+    if collecter_combine(texte):
+        return 0
     if mode_noirs:
         collecter_noirs(texte)
     else:
