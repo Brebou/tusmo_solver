@@ -26,9 +26,13 @@
   const DEBUG = true;
   const WORDS_URL_COEUR = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/mots_tusmo_coeur.txt';
   const WORDS_URL_ETENDU = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/mots_tusmo_etendu.txt';
-  // Collecteur : liste coeur uniquement (mots garantis acceptés → rapides, zéro refus,
-  // et les solutions enregistrées restent dans le vocabulaire validé)
-  const urlListe = () => WORDS_URL_COEUR;
+  // Collecteur : liste ETENDUE (rappel max, déjà privée des mots vérifiés comme
+  // refusés par le serveur). La liste coeur a échoué sur des tirages réels rares
+  // (gobage, futons) absents d'elle → manche impossible à résoudre. La qualité
+  // des données reste garantie : seuls les mots acceptés par le jeu (ligne tout
+  // vert) sont enregistrés, et un éventuel mot invalide est banni après
+  // REJECT_AFTER propositions par le mécanisme existant.
+  const urlListe = () => WORDS_URL_ETENDU;
   const SOLUTIONS_KEY = 'tusmo_solutions_infini';
   // ---- Sync GitHub des tirages collectés ----
   // Le token reste dans le navigateur (GM storage) : ne JAMAIS le partager.
@@ -873,8 +877,8 @@
   const BOTING = {
     betweenKeys: () => 1,
     beforeEnter: () => 1,
-    betweenRounds: () => 30,
-    initialPause: () => 2
+    betweenRounds: () => 15,
+    initialPause: () => 1
   };
 
   function getCurrentTiming() {
@@ -904,7 +908,7 @@
       pressKey('Backspace');
       await new Promise(r => setTimeout(r, timing.betweenKeys()));
     }
-    await new Promise(r => setTimeout(r, 30));
+    await new Promise(r => setTimeout(r, 10));
   }
 
   // ==================== AUTO-PLAY LOOP ====================
@@ -937,7 +941,7 @@
       let grid = readGrid();
       if (!grid || grid.startLetter === null) {
         autoBusy = false;
-        autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 10 : 100);
+        autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 5 : 100);
         return;
       }
 
@@ -958,11 +962,21 @@
             lastSentWord = null;
             proposalCount = 0;
           } else {
-            // Sinon on laisse un peu de temps à la validation puis,
-            // si le mot n'est toujours pas là, on le REPROPOSE :
-            // une nouvelle proposition = un nouvel appui sur Entrée.
-            await new Promise(r => setTimeout(r, MODE === 'boting' ? 300 : 800));
-            const g2 = readGrid();
+            // On laisse le temps à la validation en scrutant la grille toutes
+            // les 20 ms (au lieu d'attendre une durée fixe) : on repart dès
+            // que le mot apparaît, et on ne REPROPOSE qu'après écoulement du
+            // budget complet — rapide quand le serveur répond vite, sûr quand
+            // il est lent (une reproposition prématurée gaspillerait un coup).
+            const BUDGET = MODE === 'boting' ? 20 : 40;  // 20 ms × N = 400 / 800 ms
+            let g2 = null;
+            for (let i = 0; i < BUDGET; i++) {
+              await new Promise(r => setTimeout(r, 20));
+              g2 = readGrid();
+              const tour = !g2 || g2.startLetter === null ||
+                g2.startLetter !== grid.startLetter || g2.k !== grid.k ||
+                g2.attempts.length < grid.attempts.length;
+              if (tour || (g2 && g2.attempts.some(a => a.word === lastSentWord))) break;
+            }
             const tourChange = !g2 || g2.startLetter === null ||
               g2.startLetter !== grid.startLetter || g2.k !== grid.k ||
               g2.attempts.length < grid.attempts.length;
@@ -982,7 +996,7 @@
             }
           }
           autoBusy = false;
-          autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 10 : 200);
+          autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 5 : 200);
           return;
         }
 
@@ -991,7 +1005,7 @@
         const lastAttempt = grid.attempts[grid.attempts.length - 1];
         if (!lastAttempt || lastAttempt.word !== lastSentWord || lastAttempt.result.includes(-1)) {
           autoBusy = false;
-          autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 10 : 100);
+          autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 5 : 100);
           return;
         }
         if (lastAttempt.result.every(r => r === 1)) enregistrerSolution(lastAttempt.word);
@@ -1001,11 +1015,11 @@
       const isNewWord = resetForNewWord(grid);
       if (isNewWord) {
         await clearCurrentLine();
-        await new Promise(r => setTimeout(r, MODE === 'boting' ? 10 : 500));
+        await new Promise(r => setTimeout(r, MODE === 'boting' ? 5 : 500));
         grid = readGrid();
         if (!grid || grid.startLetter === null) {
           autoBusy = false;
-          autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 10 : 200);
+          autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 5 : 200);
           return;
         }
       }
@@ -1017,7 +1031,7 @@
           await clearCurrentLine();
           stagnationCount = 0;
           autoBusy = false;
-          autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 100 : 200);
+          autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 30 : 200);
           return;
         }
       } else {
@@ -1029,7 +1043,7 @@
       if (!nextGuess) {
         log('❌ Plus de mots valides, attente d\'une mise à jour...');
         autoBusy = false;
-        autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 200 : 1000);
+        autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 50 : 1000);
         return;
       }
 
@@ -1049,7 +1063,7 @@
       proposalCount = 1;  // Entrée pressée → 1re proposition
 
       autoBusy = false;
-      autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 100 : 200);
+      autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 30 : 200);
 
     } catch (e) {
       log('❌ Erreur:', e);
