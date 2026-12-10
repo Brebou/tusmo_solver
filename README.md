@@ -4,7 +4,7 @@ Solveur et bot pour le jeu Tusmo (tusmo.fr / tusmo.xyz).
 
 - `tusmo_solver.user.js` : userscript v6.9 — détection de grille, modes read/suggest/auto/boting, bannissement persistant des mots refusés par le jeu, ouvreurs précalculés puis stratégie eatt avec garantie de victoire (fin de partie sans perte).
 - `tusmo_coach.user.js` : bot pédagogique v1.0 — vous jouez, le coach note chaque coup (écart au meilleur coup eatt, information, pire cas, garantie), donne des indices progressifs (3 niveaux), un récap de fin de manche face au bot de référence et un score de session persistant.
-- `tusmo_collector.user.js` : collecteur v6.9 — solveur rapide sans perte qui enregistre chaque mot trouvé en mode infini et le pousse sur GitHub (`data/tirages_collectes.txt`) pour le banc d'essai.
+- `tusmo_collector.user.js` : collecteur v7.0 — solveur rapide sans perte qui enregistre chaque mot trouvé en mode infini (stockage local du navigateur, copie via le bouton 📋 pour ingestion par `collecter_tirages.py`), avec bouton ♻ Reset pour vider tirages collectés et liste noire en cas d'erreur du bot.
 - Les scripts chargent leurs listes depuis `data/` (branche `main`, via raw.githubusercontent.com).
 
 ## Données
@@ -13,7 +13,7 @@ Solveur et bot pour le jeu Tusmo (tusmo.fr / tusmo.xyz).
 |---|---|---|
 | `data/mots_tusmo_coeur.txt` | 318 893 | Haute confiance : mots validés contre le dictionnaire réel de tusmo.xyz + mots vérifiés en jeu collectés par le collecteur (zéro mot connu comme refusé). Idéal pour suggérer des mots jouables à un humain. |
 | `data/mots_tusmo_etendu.txt` | 466 710 | Rappel maximal : fusion de toutes les sources (dépôt, cœur, SUTOM, ODS, ODS6) privée des mots connus comme refusés par le jeu et de la liste noire. Aucun mot potentiellement valide n'est perdu ; les rares faux positifs sont bannis en jeu par le solveur. |
-| `data/mots_noirs.txt` | — | Liste noire : mots refusés par le jeu (5 propositions sans validation). Alimentée automatiquement par le collecteur (bouton ⬆️), purgée des listes par `collecter_tirages.py --purger`. |
+| `data/mots_noirs.txt` | — | Liste noire : mots refusés par le jeu (5 propositions sans validation). Alimentée manuellement (export local du collecteur), purgée des listes par `collecter_tirages.py --purger`. |
 | `mots_fr.txt` | 318 883 | Liste historique, identique au cœur à 2 mots près. |
 | `mots_fr_filtres.txt` | 274 268 | Liste historique filtrée. |
 | `mots_fr_merged.txt` | 422 666 | Superset historique (contient 156 mots refusés par tusmo.xyz). |
@@ -47,6 +47,6 @@ La boucle d'amélioration : les mots bannis en jeu par le solveur (clé `tusmo_m
 bouton 🚫 du panneau) peuvent être exportés et passés à `--interdits` pour resserrer les listes.
 Le collecteur bannit de son côté les mots refusés : détection par observation de la grille
 (4 propositions successives sans aucune évolution de la grille = refus, les lectures de
-grille ratées ne réinitialisent plus rien), bannis localement ET poussés sur GitHub
-(`data/mots_noirs.txt`, bouton ⬆️) ; `collecter_tirages.py --purger` les retire ensuite des
-4 listes.
+grille ratées ne réinitialisent plus rien), bannis localement (même clé, purgeable via le
+bouton ♻ Reset qui vide aussi les tirages collectés) ; `collecter_tirages.py --purger` les
+retire ensuite des 4 listes.
