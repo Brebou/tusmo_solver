@@ -2,8 +2,10 @@
 
 Solveur et bot pour le jeu Tusmo (tusmo.fr / tusmo.xyz).
 
-- `tusmo_solver.user.js` : userscript v6.5 — détection de grille, modes read/suggest/auto/boting, bannissement persistant des mots refusés par le jeu, heuristique puis minimax.
-- Le script charge sa liste de mots depuis `mots_fr_merged.txt` (branche `main`, via raw.githubusercontent.com).
+- `tusmo_solver.user.js` : userscript v6.6 — détection de grille, modes read/suggest/auto/boting, bannissement persistant des mots refusés par le jeu, ouvreurs précalculés puis stratégie eatt avec garantie de victoire (fin de partie sans perte).
+- `tusmo_coach.user.js` : bot pédagogique v1.0 — vous jouez, le coach note chaque coup (écart au meilleur coup eatt, information, pire cas, garantie), donne des indices progressifs (3 niveaux), un récap de fin de manche face au bot de référence et un score de session persistant.
+- `tusmo_collector.user.js` : collecteur v6.6 — solveur rapide sans perte qui enregistre chaque mot trouvé en mode infini et le pousse sur GitHub (`data/tirages_collectes.txt`) pour le banc d'essai.
+- Les scripts chargent leurs listes depuis `data/` (branche `main`, via raw.githubusercontent.com).
 
 ## Données
 

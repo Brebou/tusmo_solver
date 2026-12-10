@@ -104,7 +104,29 @@ Scénario dur (100 parties 9 lettres, etendu) :
   uniquement, jamais prioritaire (mots rares plus fréquents en ligue haute).
 - **tusmo_collector.user.js** : variante de collecte — auto rapide, endgame sans
   perte, minimax à codes entiers, liste coeur, enregistrement des solutions
-  trouvées (bouton 📋 pour l'export vers `benchmark.mjs --solutions`).
+  trouvées (bouton 📋 pour l'export vers `benchmark.mjs --solutions`), sync
+  GitHub automatique de `data/tirages_collectes.txt`.
+
+## Coach pédagogique (tusmo_coach.user.js)
+
+Objectif : apprendre à mieux jouer. L'utilisateur joue, le coach observe.
+- **Référence** : exactement la stratégie du solveur (openers1-eatt, garantie
+  de victoire) — on apprend à jouer comme la machine.
+- **Notation automatique de chaque coup** : reconstruction de l'état avant le
+  coup (filtrage eatt des tentatives précédentes), puis E[coups] du mot joué
+  vs E[coups] du meilleur coup → delta en coups attendus, information en bits,
+  pire cas, garantie. Verdicts : ⭐ optimal (<0.05) / ✅ bon (<0.25) /
+  🟡 discutable (<0.7) / 🔴 coûteux, avec une explication en une phrase
+  (grappe dangereuse, bits d'info manqués, tentative directe peu informative…).
+- **Indices progressifs** (bouton 💡, 3 niveaux) : nb candidats + profil du
+  meilleur coup → lettres qu'il contient → révélation du mot. Zéro spoiler
+  involontaire ; remis à zéro à chaque nouveau coup.
+- **Récap de fin de manche** : vos coups vs la manche de référence du bot
+  (simulée rétrospectivement sur la vraie solution), écart total en coups.
+- **Score de session persistant** (localStorage) : % d'optimaux, écart moyen
+  au meilleur par coup, séries, écart moyen au bot sur les manches.
+
+## Piste suivante : arbre de décision précalculé (tractable)
 
 ## Piste suivante : arbre de décision précalculé (tractable)
 
