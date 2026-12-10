@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Solver v6.5 
 // @namespace    https://tusmo.fr/
-// @version      6.6
+// @version      6.7
 // @description  Solveur Tusmo : détection robuste, bannissement par compteur de propositions (Entrée), ouvreurs précalculés puis eatt avec garantie de victoire
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -45,7 +45,10 @@
   // Bannissement : un mot est compté "proposé" à CHAQUE appui sur Entrée.
   // S'il a été proposé REJECT_AFTER fois sans jamais apparaître dans la
   // grille → Tusmo le refuse → bannissement définitif.
-  const REJECT_AFTER = 2;
+  const REJECT_AFTER = 4;
+  // Repli robuste : 4 propositions successives SANS AUCUNE évolution de la
+  // grille (tentatives + ligne de saisie) = le mot est refusé par le jeu.
+  const SANS_EVOLUTION_MAX = 4;
   // Clé de persistance de la liste des mots interdits
   const FORBIDDEN_KEY = 'tusmo_mots_interdits';
 
@@ -68,6 +71,9 @@
   let currentWordLength = 0;
   let lastSentWord = null;
   let proposalCount = 0;  // nombre de fois que lastSentWord a été proposé (Entrée pressée)
+  let essaisSansEvolution = 0;   // propositions consécutives sans évolution de la grille
+  let signatureReference = null; // signature de la grille lors de la précédente proposition
+  let motEnTest = null;          // mot suivi par le compteur sans évolution
   let feedbackCache = new Map();
 
   // ==================== UTILS ====================
@@ -905,6 +911,9 @@
           stagnationCount = 0;
           lastSentWord = null;
           proposalCount = 0;
+          essaisSansEvolution = 0;
+          signatureReference = null;
+          motEnTest = null;
           feedbackCache.clear();
           cacheGuess = { cle: null, mot: null };
           if (newWordDetected) {
@@ -989,6 +998,13 @@
     }
   }
 
+  // Signature de l'état de la grille (tentatives colorées + ligne de saisie) :
+  // identique d'une proposition à l'autre = la proposition n'a rien changé.
+  function signatureGrille(g) {
+    if (!g) return null;
+    return g.attempts.map(a => a.word).join(',') + '|' + (g.activeLine || '');
+  }
+
   async function autoPlayStep() {
     if (autoPaused || autoBusy) return;
     autoBusy = true;
@@ -1010,29 +1026,44 @@
       if (lastSentWord) {
         const wordInAttempts = grid.attempts.some(a => a.word === lastSentWord);
         if (!wordInAttempts) {
-          // Le mot envoyé n'est pas (encore) validé.
-          // Déjà proposé REJECT_AFTER fois (Entrée pressée à chaque proposition)
-          // sans jamais apparaître → Tusmo le refuse → bannissement définitif.
-          if (proposalCount >= REJECT_AFTER) {
+          // Le mot envoyé n'est pas (encore) validé. Détection du refus par
+          // OBSERVATION de la grille, pas par un compteur d'Entrée (celui-ci
+          // était remis à zéro par la moindre lecture ratée → boucle de rejet
+          // infinie). Grille identique à la proposition précédente = le mot
+          // n'a rien changé = Tusmo le refuse.
+          const sig = signatureGrille(grid);
+          if (motEnTest === lastSentWord && sig === signatureReference) {
+            essaisSansEvolution++;
+          } else {
+            motEnTest = lastSentWord;
+            signatureReference = sig;
+            essaisSansEvolution = 1;
+          }
+          if (essaisSansEvolution >= SANS_EVOLUTION_MAX) {
             bannirMot(lastSentWord);
+            await clearCurrentLine();
             lastSentWord = null;
             proposalCount = 0;
+            essaisSansEvolution = 0;
+            signatureReference = null;
           } else {
             // Sinon on laisse un peu de temps à la validation puis,
             // si le mot n'est toujours pas là, on le REPROPOSE :
             // une nouvelle proposition = un nouvel appui sur Entrée.
             await new Promise(r => setTimeout(r, MODE === 'boting' ? 300 : 800));
             const g2 = readGrid();
-            const tourChange = !g2 || g2.startLetter === null ||
+            // Lecture ratée (g2 null) ≠ manche terminée : on ne conclut rien,
+            // les compteurs de refus restent intacts.
+            const tourChange = !!g2 && (g2.startLetter === null ||
               g2.startLetter !== grid.startLetter || g2.k !== grid.k ||
-              g2.attempts.length < grid.attempts.length;
+              g2.attempts.length < grid.attempts.length);
             if (tourChange) {
               // La manche a changé pendant l'envoi : on ne peut pas conclure à
               // un refus → on abandonne ce mot SANS le bannir
               log(`🔄 Manche terminée pendant l'envoi de ${lastSentWord}, pas de bannissement`);
               lastSentWord = null;
               proposalCount = 0;
-            } else if (g2.attempts.some(a => a.word === lastSentWord)) {
+            } else if (g2 && g2.attempts.some(a => a.word === lastSentWord)) {
               log(`✅ ${lastSentWord} validé entre-temps`);
             } else {
               log(`↩️ Reproposition de ${lastSentWord} (${proposalCount + 1}/${REJECT_AFTER})`);
@@ -1048,8 +1079,24 @@
 
         // Mot validé par Tusmo
         proposalCount = 0;
+        essaisSansEvolution = 0;
+        signatureReference = null;
         const lastAttempt = grid.attempts[grid.attempts.length - 1];
         if (!lastAttempt || lastAttempt.word !== lastSentWord || lastAttempt.result.includes(-1)) {
+          // Ligne placée mais état illisible (-1) : laisser le temps à
+          // l'animation puis, si ça persiste, abandonner ce mot SANS le
+          // bannir (le plateau l'a accepté structurellement).
+          await new Promise(r => setTimeout(r, MODE === 'boting' ? 300 : 800));
+          const g3 = readGrid();
+          if (g3 && g3.attempts.some(a => a.word === lastSentWord && a.result.includes(-1))) {
+            rejectedWords.add(lastSentWord);
+            log(`⚠️ ${lastSentWord} : couleurs illisibles, mot abandonné (sans bannissement)`);
+            await clearCurrentLine();
+            lastSentWord = null;
+            proposalCount = 0;
+          } else if (g3 && g3.attempts.some(a => a.word === lastSentWord)) {
+            lastSentWord = null;
+          }
           autoBusy = false;
           autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 10 : 100);
           return;
@@ -1134,7 +1181,7 @@
     panel.style.cssText = `position:fixed;top:10px;right:10px;z-index:99999;background:#1e1e2e;color:#fff;padding:10px 14px;border-radius:10px;font:13px/1.5 monospace;max-width:350px;box-shadow:0 4px 14px rgba(0,0,0,.4)`;
 
     const title = document.createElement('div');
-    title.textContent = 'Tusmo Solver v6.6 ';
+    title.textContent = 'Tusmo Solver v6.7 ';
     title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move';
 
     const state = document.createElement('div');
