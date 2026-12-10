@@ -84,6 +84,8 @@
   let rejetsToast = 0;           // toasts « mot inconnu » détectés depuis le début de la manche
   let toastAvantEnvoi = 0;       // valeur de rejetsToast au moment de l'envoi du mot courant
   let dernierToast = 0;          // anti-doublon (le toast peut rester visible à l'écran)
+  let ligneStable = null;        // signature de la dernière ligne validée lue (anti-animation)
+  let attenteStabilisation = 0;      // plafond de ré-lectures si la ligne ne se stabilise pas
   let feedbackCache = new Map();
 
   // ==================== UTILS ====================
@@ -528,27 +530,48 @@
     let startLetter = null;
     let activeLine = '';  // lettres restées dans la ligne de saisie (ex: mot refusé)
 
+    // Les lettres absentes n'ont pas de fond (transparent) : une tentative
+    // validée et la ligne de saisie coincée après un refus se lisent
+    // identiquement case par case ([rouge, transparent, …]). Le seul
+    // discriminateur fiable : la lettre imposée (rouge) apparaît sur la
+    // ligne du dessous ⇔ le curseur est descendu ⇔ le mot a été validé.
+    const lignes = [];
     for (const row of board.rows) {
       const letters = row.map(c => sansDiacritiques((c.el.textContent || '').trim()));
-      if (!letters.some(Boolean)) continue;
+      if (!letters.some(Boolean)) { lignes.push(null); continue; }
       if (startLetter === null && letters[0]) startLetter = letters[0];
-      const word = letters.join('');
-      const states = row.map(c => cellState(c.el));
-      // Ligne de saisie = jamais une tentative (on mémorise son contenu
-      // pour ne PAS filtrer les candidats avec). Trois formes :
-      //  - curseur actif (-2) ;
-      //  - lettres sans AUCUN état coloré (fond transparent après un refus) ;
-      //  - seule la 1re lettre colorée : elle est rouge D'ORIGINE dans la
-      //    ligne de saisie (lettre imposée) — une tentative validée a
-      //    TOUTES ses cases colorées.
-      const seulePremiereColoree = states[0] === 1 && states.slice(1).every(s => s < 0);
-      if (states.includes(-2) || (word.length > 1 && (seulePremiereColoree || !states.some(s => s >= 0)))) {
+      lignes.push({
+        word: letters.join(''),
+        states: row.map(c => cellState(c.el)),
+      });
+    }
+
+    for (let i = 0; i < lignes.length; i++) {
+      const l = lignes[i];
+      if (!l) continue;
+      const { word, states } = l;
+      if (states.includes(-2) || (word.length > 1 && !states.some(s => s >= 0))) {
+        // Ligne de saisie (curseur actif, ou lettres sans aucun état coloré)
         activeLine = word;
         continue;
       }
       if (word.length !== k || !/^[a-z]+$/.test(word)) continue;
-      if (states.includes(-1)) continue;  // ligne sans couleur (ex: lettre offerte seule)
-      attempts.push({ word, result: states });
+      const suivante = lignes[i + 1];
+      // Dernière ligne du plateau : pas de ligne du dessous → on se rabat sur
+      // un fond rouge/jaune au-delà de la 1re lettre (une validation
+      // entièrement « absent » y est indiscernable d'un refus : on ne conclut
+      // pas, le changement de manche tranchera sans corrompre les candidats).
+      const confirmee = suivante
+        ? Boolean(suivante.word[0])
+        : states.slice(1).some(s => s === 1 || s === 2);
+      if (!confirmee) {
+        // Lettres encore dans la ligne de saisie (mot refusé ou en cours) :
+        // jamais une tentative, on ne filtre PAS les candidats avec.
+        activeLine = word;
+        continue;
+      }
+      // Ligne validée : les cases sans fond sont des lettres absentes.
+      attempts.push({ word, result: states.map(s => (s === -1 ? 0 : s)) });
     }
 
     return { k, startLetter, attempts, activeLine };
@@ -930,6 +953,7 @@
           motEnTest = null;
           rejetsToast = 0;
           toastAvantEnvoi = 0;
+          ligneStable = null;
           feedbackCache.clear();
           if (newWordDetected) {
               log(`🆕 Nouveau mot détecté: ${grid.k} lettres, départ "${grid.startLetter}"`);
@@ -1116,27 +1140,25 @@
         proposalCount = 0;
         essaisSansEvolution = 0;
         signatureReference = null;
-        const lastAttempt = grid.attempts[grid.attempts.length - 1];
-        if (!lastAttempt || lastAttempt.word !== lastSentWord || lastAttempt.result.includes(-1)) {
-          // Ligne placée mais état illisible (-1) : laisser le temps à
-          // l'animation puis, si ça persiste, abandonner ce mot SANS le
-          // bannir (le plateau l'a accepté structurellement).
-          await new Promise(r => setTimeout(r, MODE === 'boting' ? 300 : 800));
-          const g3 = readGrid();
-          if (g3 && g3.attempts.some(a => a.word === lastSentWord && a.result.includes(-1))) {
-            rejectedWords.add(lastSentWord);
-            log(`⚠️ ${lastSentWord} : couleurs illisibles, mot abandonné (sans bannissement)`);
-            await clearCurrentLine();
-            lastSentWord = null;
-            proposalCount = 0;
-          } else if (g3 && g3.attempts.some(a => a.word === lastSentWord)) {
-            lastSentWord = null;
-          }
+        const monEssai = grid.attempts.find(a => a.word === lastSentWord);
+        if (!monEssai) {
           autoBusy = false;
           autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 5 : 100);
           return;
         }
-        if (lastAttempt.result.every(r => r === 1)) enregistrerSolution(lastAttempt.word);
+        // L'animation de coloration dure quelques centaines de ms et les
+        // cases « absent » n'ont pas de fond : on n'intègre le retour qu'une
+        // fois la ligne stable (deux lectures identiques à cet intervalle).
+        const ligne = monEssai.word + monEssai.result.join('');
+        if (ligne !== ligneStable && attenteStabilisation < 8) {
+          ligneStable = ligne;
+          attenteStabilisation++;
+          await new Promise(r => setTimeout(r, MODE === 'boting' ? 250 : 500));
+          autoBusy = false;
+          autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 5 : 100);
+          return;
+        }
+        if (monEssai.result.every(r => r === 1)) enregistrerSolution(monEssai.word);
         lastSentWord = null;
       }
 
@@ -1186,6 +1208,8 @@
 
       seenWords.add(nextGuess);
       toastAvantEnvoi = rejetsToast;
+      ligneStable = null;
+      attenteStabilisation = 0;
       lastSentWord = nextGuess;
       log(`✅ Je joue: ${nextGuess} (proposition 1/${REJECT_AFTER})`);
       await typeWord(nextGuess)();
