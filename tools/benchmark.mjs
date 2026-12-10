@@ -655,8 +655,7 @@ async function main() {
 
   const rapport = { parametres: args, liste: chemin, solListe: cheminSol, nbSolutions: solutions.length, resultats: {} };
   console.log(`\n${solutions.length} mots à résoudre${args.solutions ? ' (rejoués)' : ` (graine ${args.seed})`} — guesses ${path.basename(chemin)}${cheminSol ? ` / candidats ${path.basename(cheminSol)}` : ''}\n`);
-  console.log('algo             victoires  coups.g  coups.tous  1coup  ≤2   ≤3   perdus |   vitesse ms : moy    méd    écart    p95     max');
-  console.log('----------------- ---------  -------  ----------  ------ ---- ---- ------- | --------------- ----- ------ ------ ------ -------');
+  const lignesTableau = [];
   for (const algo of algoNoms) {
     const parties = resultats[algo].parties;
     const wins = parties.filter(p => p.win);
@@ -687,17 +686,35 @@ async function main() {
       tempsTotalMs: resultats[algo].tempsTotalMs,
     };
     rapport.resultats[algo] = ligne;
-    console.log(
-      algo.padEnd(17) +
-      String(wins.length).padStart(6) + '/' + String(parties.length).padEnd(4) +
-      avgWin.toFixed(3).padStart(8) + avgTous.toFixed(3).padStart(11) + '  ' +
-      String(hist[1]).padStart(6) + String(hist[1] + hist[2]).padStart(5) + String(hist[1] + hist[2] + hist[3]).padStart(5) +
-      String(hist.perdu).padStart(8) + ' |   '
-      + (st.moy * 1000).toFixed(1).padStart(7) + (st.med * 1000).toFixed(1).padStart(8) +
-      (st.std * 1000).toFixed(1).padStart(8) + (st.p95 * 1000).toFixed(0).padStart(8) +
-      (st.max * 1000).toFixed(0).padStart(8)
-    );
+    lignesTableau.push({
+      algo,
+      vict: `${wins.length}/${parties.length}`,
+      cg: avgWin.toFixed(3),
+      ct: avgTous.toFixed(3),
+      h1: String(hist[1]),
+      h2: String(hist[1] + hist[2]),
+      h3: String(hist[1] + hist[2] + hist[3]),
+      perdus: String(hist.perdu),
+      moy: (st.moy * 1000).toFixed(1),
+      med: (st.med * 1000).toFixed(1),
+      ecart: (st.std * 1000).toFixed(1),
+      p95: (st.p95 * 1000).toFixed(0),
+      max: (st.max * 1000).toFixed(0),
+    });
   }
+  // Largeurs dynamiques : aucune colonne ne déborde, quelles que soient les valeurs.
+  const entetes = ['algo', 'victoires', 'coups.g', 'coups.tous', '1coup', '≤2', '≤3', 'perdus', 'moy', 'méd', 'écart', 'p95', 'max'];
+  const cles = ['algo', 'vict', 'cg', 'ct', 'h1', 'h2', 'h3', 'perdus', 'moy', 'med', 'ecart', 'p95', 'max'];
+  const droites = new Set(['victoires', 'coups.g', 'coups.tous', '1coup', '≤2', '≤3', 'perdus', 'moy', 'méd', 'écart', 'p95', 'max']);
+  const largeur = {};
+  cles.forEach((c, i) => {
+    largeur[c] = Math.max(entetes[i].length, ...lignesTableau.map(l => l[c].length));
+  });
+  const fmt = (txt, c) => droites.has(c) ? txt.padStart(largeur[c]) : txt.padEnd(largeur[c]);
+  const sep = cles.map(c => '-'.repeat(largeur[c])).join('  ');
+  console.log(cles.map((c, i) => fmt(entetes[i], c)).join('  '));
+  console.log(sep);
+  for (const l of lignesTableau) console.log(cles.map(c => fmt(l[c], c)).join('  '));
   console.log(`\nTemps total du banc : ${(tGlobal / 1000).toFixed(1)}s`);
 
   if (args.out) {
