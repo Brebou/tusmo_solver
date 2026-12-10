@@ -11,6 +11,11 @@ accents), dédoublonnés et fusionnés avec le fichier existant.
   dépôt (coeur, etendu + les 2 listes de solutions dérivées) — à faire après
   une sync du collector, puis à commit/push pour que tout le monde en profite.
 
+Format combiné : si le texte collé contient les marqueurs `### TIRAGES ###`
+et/ou `### NOIRS ###` (format produit par le bouton 📋 du collector), les
+sections sont routées automatiquement vers les bons fichiers, quel que soit
+le mode. Un seul collage suffit pour mettre à jour les deux listes.
+
 Usage :
   python3 tools/collecter_tirages.py                  # tirages, collage + Ctrl-D
   python3 tools/collecter_tirages.py fichier.txt
@@ -56,8 +61,27 @@ def fusionner(fichier: Path, mots: set, etiquette: str) -> None:
     print(f"+{len(nouveaux)} {etiquette} → {fichier.relative_to(RACINE)} ({len(fusion)} au total)")
 
 
+MOTIF_SECTION = re.compile(r"^#{2,}\s*(TIRAGES|NOIRS)\s*#{2,}\s*$", re.MULTILINE | re.IGNORECASE)
+
+
 def collecter(texte: str) -> None:
     fusionner(FICHIER, extraire_mots(texte), "tirages")
+
+
+def collecter_combine(texte: str) -> int:
+    """Route les sections ### TIRAGES ### / ### NOIRS ### vers les bons fichiers.
+
+    Renvoie le nombre de sections reconnues (0 si aucun marqueur).
+    """
+    morceaux = MOTIF_SECTION.split(texte)
+    sections = {}
+    for i in range(1, len(morceaux) - 1, 2):
+        sections[morceaux[i].upper()] = sections.get(morceaux[i].upper(), "") + morceaux[i + 1]
+    if "TIRAGES" in sections:
+        fusionner(FICHIER, extraire_mots(sections["TIRAGES"]), "tirages")
+    if "NOIRS" in sections:
+        fusionner(FICHIER_NOIRS, extraire_mots(sections["NOIRS"]), "mots refusés")
+    return len(sections)
 
 
 def collecter_noirs(texte: str) -> None:
@@ -101,6 +125,8 @@ def main() -> int:
     else:
         print("Coller les mots puis Ctrl-D (Ctrl-Z sous Windows) :")
         texte = sys.stdin.read()
+    if collecter_combine(texte):
+        return 0
     if mode_noirs:
         collecter_noirs(texte)
     else:
