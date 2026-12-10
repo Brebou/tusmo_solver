@@ -134,7 +134,6 @@ Objectif : apprendre à mieux jouer. L'utilisateur joue, le coach observe.
 
 ## Piste suivante : arbre de décision précalculé (tractable)
 
-## Piste suivante : arbre de décision précalculé (tractable)
 
 L'arbre complet des parties est à portée : les feuilles sont les candidats
 (chaque solution a un unique chemin de feedbacks), donc l'arbre est un trie des
