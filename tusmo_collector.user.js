@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Collector v6.9
 // @namespace    https://tusmo.fr/
-// @version      7.3-collect
+// @version      7.4-collect
 // @description  Collecteur de solutions Tusmo : résout vite sans jamais perdre, enregistre chaque mot trouvé (mode infini) pour le banc d'essai
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -1201,13 +1201,25 @@
           // 2 toasts pour le même mot = refus serveur définitif (le toast
           // « mot inconnu » n'apparaît que sur un rejet) ; le compteur
           // « sans évolution » reste le filet de secours.
-          if (essaisSansEvolution >= SANS_EVOLUTION_MAX || toastsMot >= 2) {
+          // 3 signaux de refus, il suffit d'un seul : grille figée, toasts
+          // « mot inconnu », ou REJECT_AFTER propositions (Entrée) sans
+          // validation — ce dernier compteur est immunisé contre une lecture
+          // de grille instable (signature qui oscille = compteur d'essais
+          // réinitialisé en boucle = jamais de ban = reproposition infinie).
+          if (essaisSansEvolution >= SANS_EVOLUTION_MAX || toastsMot >= 2 || proposalCount >= REJECT_AFTER) {
             bannirMot(lastSentWord);
             await clearCurrentLine();
             lastSentWord = null;
             proposalCount = 0;
             essaisSansEvolution = 0;
             signatureReference = null;
+            motEnTest = null;
+            // Réarmer le compteur de stagnation : le mot refusé n'est jamais
+            // devenu une tentative, la grille n'a donc pas changé — sans ce
+            // réarmement, la boucle « effacement forcé » tournait en rond
+            // et le bot ne reproposait plus jamais rien (bloqué après chaque
+            // bannissement).
+            lastAttemptCount = -1;
           } else {
             // On laisse le temps à la validation en scrutant la grille toutes
             // les 20 ms (au lieu d'attendre une durée fixe) : on repart dès
@@ -1369,7 +1381,7 @@
     panel.style.cssText = `position:fixed;top:10px;right:10px;z-index:99999;background:#1e1e2e;color:#fff;padding:10px 14px;border-radius:10px;font:13px/1.5 monospace;max-width:350px;box-shadow:0 4px 14px rgba(0,0,0,.4)`;
 
     const title = document.createElement('div');
-    title.textContent = 'Tusmo Collector v7.3';
+    title.textContent = 'Tusmo Collector v7.4';
     title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move';
 
     const state = document.createElement('div');
