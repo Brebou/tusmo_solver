@@ -65,3 +65,56 @@ coup/partie mais coûte ~70× plus cher en temps de décision.
   −0.24 coup/partie en moyenne).
 - Auto/boting : `current-pf` (qualité de current, pire cas plafonné).
 - La suite logique : ouvreurs précalculés + fréquences d'usage, puis re-benchmark.
+
+## Itération 2 — dictionnaires séparés, eatt, ouvreurs (mesuré)
+
+Modélisation affinée : les **guesses** viennent du dictionnaire complet, les
+**candidats-solutions** d'une liste restreinte aux formes non finies
+(`tools/filtrer_conjugaisons.py`). Hypothèse vérifiée sur 122 tirages réels
+tusmo.xyz (data/tirages_reels_tusmo.json) : jamais de forme finie. Filtre
+conservatif par suffixes sans collision orthographique : −22 à −24 % de
+candidats, 0 tirage réel attrapé.
+
+| algo (coeur, 500 parties) | victoires | coups moy. | décision moy. | p95 |
+|---|---|---|---|---|
+| current (v6.5) | 500/500 | 2.906 | 1.3 ms | 4 ms |
+| current-safe (endgame minimax) | 500/500 | 2.892 | 1.4 ms | 4 ms |
+| eatt | 500/500 | 2.792 | 89 ms | 415 ms |
+| openers1-eatt | 500/500 | 2.820 | 7.3 ms | 42 ms |
+
+Scénario dur (100 parties 9 lettres, etendu) :
+
+| algo | victoires | coups moy. | décision moy. | p95 |
+|---|---|---|---|---|
+| current | 100/100 | 2.780 | 2.8 ms | 7 ms |
+| openers1-eatt | 100/100 | **2.710** | 16 ms | 151 ms |
+
+- **eatt** (tentatives attendues) : E[A|g] = 1 + Σ p(fb)·f(N_fb) − bonus victoire
+  immédiate si g candidat. Le basculement surrogat→candidat est dynamique.
+- **Garantie de victoire** : un guess qui laisse une classe de feedback plus
+  grande que les coups restants n'est choisi que s'il n'existe aucune
+  alternative sûre (cas des grappes type relayates/relatates/… : sans ça,
+  jouer un candidat d'une grappe de 5 avec 4 coups = 20 % de perte).
+- **Ouvreurs** (tools/openers.mjs → data/ouvreurs.json) : meilleur mot
+  d'ouverture par (longueur, lettre) + mot précalculé pour les 10 classes de
+  feedback les plus probables. Décision à coût nul ; classes rares = peu de
+  candidats = décision live rapide. Paire fixe systématique = moins bon
+  (le 2e mot doit s'adapter au feedback réel).
+- **Fréquence** (data/fr_freq.txt, 50k rangs) : départage des quasi-ex æquo
+  uniquement, jamais prioritaire (mots rares plus fréquents en ligue haute).
+- **tusmo_collector.user.js** : variante de collecte — auto rapide, endgame sans
+  perte, minimax à codes entiers, liste coeur, enregistrement des solutions
+  trouvées (bouton 📋 pour l'export vers `benchmark.mjs --solutions`).
+
+## Piste suivante : arbre de décision précalculé (tractable)
+
+L'arbre complet des parties est à portée : les feuilles sont les candidats
+(chaque solution a un unique chemin de feedbacks), donc l'arbre est un trie des
+préfixes de feedbacks — taille ≈ Σ (états distincts par niveau), bornée par
+6 × nb_candidats par (longueur, lettre). Coût de construction estimé :
+Σ_niveaux prefilter × Σ|restants| ≈ prefilter × nb_candidats × 6 feedbacks par
+(k, lettre) ≈ 60M, soit ~10–30 min pour tout le dictionnaire. À l'exécution :
+O(profondeur) en lookup pur, jeu parfait (espérance minimale exacte, y compris
+le cas des grappes). À faire : DP exact par état (remplace f(N) heuristique de
+eatt), pondération fréquence optionnelle, fallback solveur live si le mot stocké
+a été banni.

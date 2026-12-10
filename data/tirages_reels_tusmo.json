@@ -1,0 +1,734 @@
+[
+ {
+  "solution": "TROUEE",
+  "length": 6,
+  "letter": "T",
+  "source": "improvement_runs/run_02_games.jsonl"
+ },
+ {
+  "solution": "ROUBLES",
+  "length": 7,
+  "letter": "R",
+  "source": "improvement_runs/run_02_games.jsonl"
+ },
+ {
+  "solution": "ENNOYAGE",
+  "length": 8,
+  "letter": "E",
+  "source": "improvement_runs/run_02_games.jsonl"
+ },
+ {
+  "solution": "RECTAUX",
+  "length": 7,
+  "letter": "R",
+  "source": "improvement_runs/run_02_games.jsonl"
+ },
+ {
+  "solution": "MIOCHE",
+  "length": 6,
+  "letter": "M",
+  "source": "improvement_runs/run_02_games.jsonl"
+ },
+ {
+  "solution": "CREANCE",
+  "length": 7,
+  "letter": "C",
+  "source": "improvement_runs/run_02_games.jsonl"
+ },
+ {
+  "solution": "EPRISE",
+  "length": 6,
+  "letter": "E",
+  "source": "improvement_runs/run_02_games.jsonl"
+ },
+ {
+  "solution": "BRUSHING",
+  "length": 8,
+  "letter": "B",
+  "source": "improvement_runs/run_02_games.jsonl"
+ },
+ {
+  "solution": "CHAGRINS",
+  "length": 8,
+  "letter": "C",
+  "source": "improvement_runs/run_02_games.jsonl"
+ },
+ {
+  "solution": "SCANNER",
+  "length": 7,
+  "letter": "S",
+  "source": "improvement_runs/run_02_games.jsonl"
+ },
+ {
+  "solution": "AMORCES",
+  "length": 7,
+  "letter": "A",
+  "source": "improvement_runs/run_01_games.jsonl"
+ },
+ {
+  "solution": "NASALISEE",
+  "length": 9,
+  "letter": "N",
+  "source": "improvement_runs/run_01_games.jsonl"
+ },
+ {
+  "solution": "ORALISES",
+  "length": 8,
+  "letter": "O",
+  "source": "improvement_runs/run_01_games.jsonl"
+ },
+ {
+  "solution": "ARGENTINE",
+  "length": 9,
+  "letter": "A",
+  "source": "improvement_runs/run_01_games.jsonl"
+ },
+ {
+  "solution": "VIVANTE",
+  "length": 7,
+  "letter": "V",
+  "source": "improvement_runs/run_01_games.jsonl"
+ },
+ {
+  "solution": "RECALES",
+  "length": 7,
+  "letter": "R",
+  "source": "improvement_runs/run_01_games.jsonl"
+ },
+ {
+  "solution": "ENTOURES",
+  "length": 8,
+  "letter": "E",
+  "source": "improvement_runs/run_01_games.jsonl"
+ },
+ {
+  "solution": "AMBIANTS",
+  "length": 8,
+  "letter": "A",
+  "source": "improvement_runs/run_01_games.jsonl"
+ },
+ {
+  "solution": "ROTATOIRE",
+  "length": 9,
+  "letter": "R",
+  "source": "improvement_runs/run_01_games.jsonl"
+ },
+ {
+  "solution": "PACTOLE",
+  "length": 7,
+  "letter": "P",
+  "source": "improvement_runs/run_01_games.jsonl"
+ },
+ {
+  "solution": "HENNE",
+  "length": 5,
+  "letter": "H",
+  "source": "improvement_runs/run_05_games.jsonl"
+ },
+ {
+  "solution": "CHARLOTS",
+  "length": 8,
+  "letter": "C",
+  "source": "improvement_runs/run_05_games.jsonl"
+ },
+ {
+  "solution": "AUREOLEES",
+  "length": 9,
+  "letter": "A",
+  "source": "improvement_runs/run_05_games.jsonl"
+ },
+ {
+  "solution": "FARCIS",
+  "length": 6,
+  "letter": "F",
+  "source": "improvement_runs/run_05_games.jsonl"
+ },
+ {
+  "solution": "CANIN",
+  "length": 5,
+  "letter": "C",
+  "source": "improvement_runs/run_05_games.jsonl"
+ },
+ {
+  "solution": "BAVARDS",
+  "length": 7,
+  "letter": "B",
+  "source": "improvement_runs/run_05_games.jsonl"
+ },
+ {
+  "solution": "PARSEMEES",
+  "length": 9,
+  "letter": "P",
+  "source": "improvement_runs/run_05_games.jsonl"
+ },
+ {
+  "solution": "QUOTIENTS",
+  "length": 9,
+  "letter": "Q",
+  "source": "improvement_runs/run_05_games.jsonl"
+ },
+ {
+  "solution": "CLOITRES",
+  "length": 8,
+  "letter": "C",
+  "source": "improvement_runs/run_05_games.jsonl"
+ },
+ {
+  "solution": "MOCASSINS",
+  "length": 9,
+  "letter": "M",
+  "source": "improvement_runs/run_05_games.jsonl"
+ },
+ {
+  "solution": "ISRAELIEN",
+  "length": 9,
+  "letter": "I",
+  "source": "improvement_runs/run_04_games.jsonl"
+ },
+ {
+  "solution": "RENVOI",
+  "length": 6,
+  "letter": "R",
+  "source": "improvement_runs/run_04_games.jsonl"
+ },
+ {
+  "solution": "LISSES",
+  "length": 6,
+  "letter": "L",
+  "source": "improvement_runs/run_04_games.jsonl"
+ },
+ {
+  "solution": "STYLISER",
+  "length": 8,
+  "letter": "S",
+  "source": "improvement_runs/run_04_games.jsonl"
+ },
+ {
+  "solution": "PARTIR",
+  "length": 6,
+  "letter": "P",
+  "source": "improvement_runs/run_04_games.jsonl"
+ },
+ {
+  "solution": "FLECHIR",
+  "length": 7,
+  "letter": "F",
+  "source": "improvement_runs/run_04_games.jsonl"
+ },
+ {
+  "solution": "POSSESSIF",
+  "length": 9,
+  "letter": "P",
+  "source": "improvement_runs/run_04_games.jsonl"
+ },
+ {
+  "solution": "LOUTRES",
+  "length": 7,
+  "letter": "L",
+  "source": "improvement_runs/run_04_games.jsonl"
+ },
+ {
+  "solution": "REMBALLEE",
+  "length": 9,
+  "letter": "R",
+  "source": "improvement_runs/run_03_games.jsonl"
+ },
+ {
+  "solution": "RECRUE",
+  "length": 6,
+  "letter": "R",
+  "source": "improvement_runs/run_03_games.jsonl"
+ },
+ {
+  "solution": "PASTORALE",
+  "length": 9,
+  "letter": "P",
+  "source": "improvement_runs/run_03_games.jsonl"
+ },
+ {
+  "solution": "LICORNE",
+  "length": 7,
+  "letter": "L",
+  "source": "improvement_runs/run_03_games.jsonl"
+ },
+ {
+  "solution": "SAVEUR",
+  "length": 6,
+  "letter": "S",
+  "source": "improvement_runs/run_03_games.jsonl"
+ },
+ {
+  "solution": "DETERGENT",
+  "length": 9,
+  "letter": "D",
+  "source": "improvement_runs/run_03_games.jsonl"
+ },
+ {
+  "solution": "ASSAINIES",
+  "length": 9,
+  "letter": "A",
+  "source": "improvement_runs/run_03_games.jsonl"
+ },
+ {
+  "solution": "SECANTES",
+  "length": 8,
+  "letter": "S",
+  "source": "improvement_runs/run_03_games.jsonl"
+ },
+ {
+  "solution": "GRANULEUX",
+  "length": 9,
+  "letter": "G",
+  "source": "improvement_runs/run_03_games.jsonl"
+ },
+ {
+  "solution": "FAMEUSE",
+  "length": 7,
+  "letter": "F",
+  "source": "improvement_runs/run_03_games.jsonl"
+ },
+ {
+  "solution": "RAPPROCHE",
+  "length": 9,
+  "letter": "R",
+  "source": "improvement_runs/run_06_games.jsonl"
+ },
+ {
+  "solution": "RECENSEE",
+  "length": 8,
+  "letter": "R",
+  "source": "improvement_runs/run_06_games.jsonl"
+ },
+ {
+  "solution": "CONDAMNER",
+  "length": 9,
+  "letter": "C",
+  "source": "improvement_runs/run_06_games.jsonl"
+ },
+ {
+  "solution": "CHIENS",
+  "length": 6,
+  "letter": "C",
+  "source": "improvement_runs/run_06_games.jsonl"
+ },
+ {
+  "solution": "EROTISMES",
+  "length": 9,
+  "letter": "E",
+  "source": "improvement_runs/run_06_games.jsonl"
+ },
+ {
+  "solution": "RECTEUR",
+  "length": 7,
+  "letter": "R",
+  "source": "improvement_runs/modes_validation/daily/run_01_games.jsonl"
+ },
+ {
+  "solution": "POIGNANTS",
+  "length": 9,
+  "letter": "P",
+  "source": "improvement_runs/modes_validation/infinite/run_01_games.jsonl"
+ },
+ {
+  "solution": "ACCELERER",
+  "length": 9,
+  "letter": "A",
+  "source": "improvement_runs/modes_validation/infinite/run_01_games.jsonl"
+ },
+ {
+  "solution": "PARIEUSE",
+  "length": 8,
+  "letter": "P",
+  "source": "improvement_runs/modes_validation/infinite/run_01_games.jsonl"
+ },
+ {
+  "solution": "GENCIVE",
+  "length": 7,
+  "letter": "G",
+  "source": "improvement_runs/modes_validation/infinite/run_01_games.jsonl"
+ },
+ {
+  "solution": "COUDRE",
+  "length": 6,
+  "letter": "C",
+  "source": "improvement_runs/modes_validation/infinite/run_01_games.jsonl"
+ },
+ {
+  "solution": "OBSTINEES",
+  "length": 9,
+  "letter": "O",
+  "source": "improvement_runs/modes_validation/infinite/run_01_games.jsonl"
+ },
+ {
+  "solution": "COINS",
+  "length": 5,
+  "letter": "C",
+  "source": "improvement_runs/modes_validation/infinite/run_01_games.jsonl"
+ },
+ {
+  "solution": "SOUPERS",
+  "length": 7,
+  "letter": "S",
+  "source": "improvement_runs/modes_validation/infinite/run_01_games.jsonl"
+ },
+ {
+  "solution": "CRUAUTE",
+  "length": 7,
+  "letter": "C",
+  "source": "improvement_runs/modes_validation/infinite/run_01_games.jsonl"
+ },
+ {
+  "solution": "DESCENTES",
+  "length": 9,
+  "letter": "D",
+  "source": "improvement_runs/entropy_pure/run_01_games.jsonl"
+ },
+ {
+  "solution": "ENROLES",
+  "length": 7,
+  "letter": "E",
+  "source": "improvement_runs/entropy_pure/run_01_games.jsonl"
+ },
+ {
+  "solution": "VENIEL",
+  "length": 6,
+  "letter": "V",
+  "source": "improvement_runs/entropy_pure/run_01_games.jsonl"
+ },
+ {
+  "solution": "GAGES",
+  "length": 5,
+  "letter": "G",
+  "source": "improvement_runs/entropy_pure/run_01_games.jsonl"
+ },
+ {
+  "solution": "SURGELEE",
+  "length": 8,
+  "letter": "S",
+  "source": "improvement_runs/entropy_pure/run_01_games.jsonl"
+ },
+ {
+  "solution": "BAILLES",
+  "length": 7,
+  "letter": "B",
+  "source": "improvement_runs/entropy_pure/run_01_games.jsonl"
+ },
+ {
+  "solution": "GRAINE",
+  "length": 6,
+  "letter": "G",
+  "source": "improvement_runs/entropy_pure/run_01_games.jsonl"
+ },
+ {
+  "solution": "CANTIQUE",
+  "length": 8,
+  "letter": "C",
+  "source": "improvement_runs/entropy_pure/run_01_games.jsonl"
+ },
+ {
+  "solution": "IMITES",
+  "length": 6,
+  "letter": "I",
+  "source": "improvement_runs/entropy_pure/run_01_games.jsonl"
+ },
+ {
+  "solution": "PACEMAKER",
+  "length": 9,
+  "letter": "P",
+  "source": "improvement_runs/alternated/run_02_games.jsonl"
+ },
+ {
+  "solution": "DELABRER",
+  "length": 8,
+  "letter": "D",
+  "source": "improvement_runs/alternated/run_02_games.jsonl"
+ },
+ {
+  "solution": "PARURE",
+  "length": 6,
+  "letter": "P",
+  "source": "improvement_runs/alternated/run_02_games.jsonl"
+ },
+ {
+  "solution": "RECONNUES",
+  "length": 9,
+  "letter": "R",
+  "source": "improvement_runs/alternated/run_02_games.jsonl"
+ },
+ {
+  "solution": "FONDUES",
+  "length": 7,
+  "letter": "F",
+  "source": "improvement_runs/alternated/run_02_games.jsonl"
+ },
+ {
+  "solution": "JUBILE",
+  "length": 6,
+  "letter": "J",
+  "source": "improvement_runs/alternated/run_02_games.jsonl"
+ },
+ {
+  "solution": "SERPENTS",
+  "length": 8,
+  "letter": "S",
+  "source": "improvement_runs/alternated/run_02_games.jsonl"
+ },
+ {
+  "solution": "EMPATTEES",
+  "length": 9,
+  "letter": "E",
+  "source": "improvement_runs/alternated/run_02_games.jsonl"
+ },
+ {
+  "solution": "PETARDS",
+  "length": 7,
+  "letter": "P",
+  "source": "improvement_runs/alternated/run_02_games.jsonl"
+ },
+ {
+  "solution": "COSTAUDE",
+  "length": 8,
+  "letter": "C",
+  "source": "improvement_runs/alternated/run_02_games.jsonl"
+ },
+ {
+  "solution": "ACCUSEES",
+  "length": 8,
+  "letter": "A",
+  "source": "improvement_runs/alternated/run_01_games.jsonl"
+ },
+ {
+  "solution": "INFEODER",
+  "length": 8,
+  "letter": "I",
+  "source": "improvement_runs/alternated/run_01_games.jsonl"
+ },
+ {
+  "solution": "ALIZES",
+  "length": 6,
+  "letter": "A",
+  "source": "improvement_runs/alternated/run_01_games.jsonl"
+ },
+ {
+  "solution": "CINGLANTS",
+  "length": 9,
+  "letter": "C",
+  "source": "improvement_runs/alternated/run_01_games.jsonl"
+ },
+ {
+  "solution": "PERCU",
+  "length": 5,
+  "letter": "P",
+  "source": "improvement_runs/alternated/run_01_games.jsonl"
+ },
+ {
+  "solution": "SATURE",
+  "length": 6,
+  "letter": "S",
+  "source": "improvement_runs/alternated/run_01_games.jsonl"
+ },
+ {
+  "solution": "ALOUETTE",
+  "length": 8,
+  "letter": "A",
+  "source": "improvement_runs/alternated/run_01_games.jsonl"
+ },
+ {
+  "solution": "BLAIRER",
+  "length": 7,
+  "letter": "B",
+  "source": "improvement_runs/alternated/run_01_games.jsonl"
+ },
+ {
+  "solution": "BEAUFORT",
+  "length": 8,
+  "letter": "B",
+  "source": "improvement_runs/alternated/run_01_games.jsonl"
+ },
+ {
+  "solution": "DIGERER",
+  "length": 7,
+  "letter": "D",
+  "source": "improvement_runs/alternated/run_05_games.jsonl"
+ },
+ {
+  "solution": "MANOIR",
+  "length": 6,
+  "letter": "M",
+  "source": "improvement_runs/alternated/run_05_games.jsonl"
+ },
+ {
+  "solution": "DEVOREUSE",
+  "length": 9,
+  "letter": "D",
+  "source": "improvement_runs/alternated/run_05_games.jsonl"
+ },
+ {
+  "solution": "PELLE",
+  "length": 5,
+  "letter": "P",
+  "source": "improvement_runs/alternated/run_05_games.jsonl"
+ },
+ {
+  "solution": "GALERES",
+  "length": 7,
+  "letter": "G",
+  "source": "improvement_runs/alternated/run_05_games.jsonl"
+ },
+ {
+  "solution": "SINUSITE",
+  "length": 8,
+  "letter": "S",
+  "source": "improvement_runs/alternated/run_05_games.jsonl"
+ },
+ {
+  "solution": "RECEVEUR",
+  "length": 8,
+  "letter": "R",
+  "source": "improvement_runs/alternated/run_05_games.jsonl"
+ },
+ {
+  "solution": "ARABES",
+  "length": 6,
+  "letter": "A",
+  "source": "improvement_runs/alternated/run_05_games.jsonl"
+ },
+ {
+  "solution": "TRUQUEES",
+  "length": 8,
+  "letter": "T",
+  "source": "improvement_runs/alternated/run_05_games.jsonl"
+ },
+ {
+  "solution": "SOUBRETTE",
+  "length": 9,
+  "letter": "S",
+  "source": "improvement_runs/alternated/run_05_games.jsonl"
+ },
+ {
+  "solution": "SCHEMAS",
+  "length": 7,
+  "letter": "S",
+  "source": "improvement_runs/alternated/run_04_games.jsonl"
+ },
+ {
+  "solution": "CADEAUX",
+  "length": 7,
+  "letter": "C",
+  "source": "improvement_runs/alternated/run_04_games.jsonl"
+ },
+ {
+  "solution": "CULBUTES",
+  "length": 8,
+  "letter": "C",
+  "source": "improvement_runs/alternated/run_04_games.jsonl"
+ },
+ {
+  "solution": "PHALANGE",
+  "length": 8,
+  "letter": "P",
+  "source": "improvement_runs/alternated/run_04_games.jsonl"
+ },
+ {
+  "solution": "PRETENDRE",
+  "length": 9,
+  "letter": "P",
+  "source": "improvement_runs/alternated/run_04_games.jsonl"
+ },
+ {
+  "solution": "BOUCAN",
+  "length": 6,
+  "letter": "B",
+  "source": "improvement_runs/alternated/run_04_games.jsonl"
+ },
+ {
+  "solution": "COMMUNS",
+  "length": 7,
+  "letter": "C",
+  "source": "improvement_runs/alternated/run_04_games.jsonl"
+ },
+ {
+  "solution": "BAILLEURS",
+  "length": 9,
+  "letter": "B",
+  "source": "improvement_runs/alternated/run_04_games.jsonl"
+ },
+ {
+  "solution": "FLINGUEES",
+  "length": 9,
+  "letter": "F",
+  "source": "improvement_runs/alternated/run_04_games.jsonl"
+ },
+ {
+  "solution": "GRACE",
+  "length": 5,
+  "letter": "G",
+  "source": "improvement_runs/alternated/run_03_games.jsonl"
+ },
+ {
+  "solution": "DEGAINEE",
+  "length": 8,
+  "letter": "D",
+  "source": "improvement_runs/alternated/run_03_games.jsonl"
+ },
+ {
+  "solution": "RAVIS",
+  "length": 5,
+  "letter": "R",
+  "source": "improvement_runs/alternated/run_03_games.jsonl"
+ },
+ {
+  "solution": "FAUBOURG",
+  "length": 8,
+  "letter": "F",
+  "source": "improvement_runs/alternated/run_03_games.jsonl"
+ },
+ {
+  "solution": "HOMICIDES",
+  "length": 9,
+  "letter": "H",
+  "source": "improvement_runs/alternated/run_03_games.jsonl"
+ },
+ {
+  "solution": "POULETTES",
+  "length": 9,
+  "letter": "P",
+  "source": "improvement_runs/alternated/run_03_games.jsonl"
+ },
+ {
+  "solution": "REPARLER",
+  "length": 8,
+  "letter": "R",
+  "source": "improvement_runs/alternated/run_03_games.jsonl"
+ },
+ {
+  "solution": "AMITIES",
+  "length": 7,
+  "letter": "A",
+  "source": "improvement_runs/alternated/run_03_games.jsonl"
+ },
+ {
+  "solution": "BALIVERNE",
+  "length": 9,
+  "letter": "B",
+  "source": "improvement_runs/alternated/run_03_games.jsonl"
+ },
+ {
+  "solution": "BOUSILLES",
+  "length": 9,
+  "letter": "B",
+  "source": "improvement_runs/alternated/run_03_games.jsonl"
+ },
+ {
+  "solution": "PREPARER",
+  "length": 8,
+  "letter": "P",
+  "source": "latency_checks/run_02_games.jsonl"
+ },
+ {
+  "solution": "SUICIDEE",
+  "length": 8,
+  "letter": "S",
+  "source": "latency_checks/run_01_games.jsonl"
+ }
+]
