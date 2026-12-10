@@ -39,6 +39,7 @@
   const TOKEN_KEY = 'tusmo_github_token';
   const SYNC_SEUIL = 20; // sync auto tous les N nouveaux tirages
   const SYNC_KEY = 'tusmo_tirages_synces';
+  const SYNC_TIME_KEY = 'tusmo_derniere_sync';
   const CANDIDATE_BONUS = 1.2;
   const MAX_ATTEMPTS = 6;
   let DELAY_MIN = 200;
@@ -267,6 +268,7 @@
       const nouveaux = fusion.length - distants.length;
       if (nouveaux === 0) {
         localStorage.setItem(SYNC_KEY, JSON.stringify(locaux));
+        localStorage.setItem(SYNC_TIME_KEY, String(Date.now()));
         log('✅ Tirages déjà à jour sur GitHub');
         return;
       }
@@ -278,6 +280,8 @@
       if (sha) corps.sha = sha;
       await ghApi('PUT', corps);
       localStorage.setItem(SYNC_KEY, JSON.stringify(locaux));
+      localStorage.setItem(SYNC_TIME_KEY, String(Date.now()));
+      updateSyncBtn();
       log(`⬆️ ${nouveaux} tirages envoyés sur GitHub (${fusion.length} au total)`);
     } catch (e) {
       log('❌ Sync tirages:', e.message);
@@ -1055,10 +1059,31 @@
   }
 
   // ==================== UI PANEL ====================
-  let autoBtn, pauseBtn, banBtn, solBtn;
+  let autoBtn, pauseBtn, banBtn, solBtn, syncBtn;
 
   function updateSolBtn() {
     if (solBtn) solBtn.textContent = `📋 ${solutionsEnregistrees().length} solutions`;
+    updateSyncBtn();
+  }
+
+  function updateSyncBtn() {
+    if (syncBtn) syncBtn.textContent = `⬆️ Sync (${nbNonSynces()})`;
+  }
+
+  // Ligne d'état de la collecte, affichée en tête du panneau.
+  function etatCollecte() {
+    const n = solutionsEnregistrees().length;
+    const attente = nbNonSynces();
+    let txt = `📋 ${n} collecté(s) · ⬆️ ${attente} en attente`;
+    if (!chargerToken()) txt += ' · 🔑 absent';
+    const t = parseInt(localStorage.getItem(SYNC_TIME_KEY) || '0');
+    if (t) {
+      const d = new Date(t);
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mm = String(d.getMinutes()).padStart(2, '0');
+      txt += ` · sync ${hh}:${mm}`;
+    }
+    return txt;
   }
 
   function updateBanBtn() {
@@ -1070,7 +1095,7 @@
     panel.style.cssText = `position:fixed;top:10px;right:10px;z-index:99999;background:#1e1e2e;color:#fff;padding:10px 14px;border-radius:10px;font:13px/1.5 monospace;max-width:350px;box-shadow:0 4px 14px rgba(0,0,0,.4)`;
 
     const title = document.createElement('div');
-    title.textContent = 'Tusmo Solver v6.5 ';
+    title.textContent = 'Tusmo Collector v6.6';
     title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move';
 
     const state = document.createElement('div');
@@ -1143,8 +1168,9 @@
     }, '#2e9e4f');
     btnRow1.appendChild(solBtn);
 
-    const syncBtn = mkBtn(`⬆️ Sync (${nbNonSynces()})`, () => {
-      syncTirages().then(() => { syncBtn.textContent = `⬆️ Sync (${nbNonSynces()})`; });
+    syncBtn = mkBtn(`⬆️ Sync (${nbNonSynces()})`, () => {
+      syncBtn.textContent = '⬆️ Sync…';
+      syncTirages().then(updateSyncBtn);
     }, '#8e44ad');
     btnRow1.appendChild(syncBtn);
 
@@ -1220,17 +1246,18 @@
   function refresh() {
     const el = document.getElementById('ts-state');
     if (!el) return;
+    const collecte = etatCollecte() + '\n';
     if (!tousLesMots.length) {
-      el.textContent = 'Chargement de la liste de mots…';
+      el.textContent = collecte + 'Chargement de la liste de mots…';
       return;
     }
     const grid = readGrid();
     if (!grid || grid.startLetter === null) {
-      el.textContent = 'Grille non détectée';
+      el.textContent = collecte + 'Grille non détectée';
       return;
     }
     const ico = { 1: '🟦', 2: '🟨', 0: '🟥' };
-    let txt = `Mode: ${MODE} · ${grid.k} lettres — départ « ${grid.startLetter} »\n`;
+    let txt = collecte + `Mode: ${MODE} · ${grid.k} lettres — départ « ${grid.startLetter} »\n`;
     if (autoPaused) txt = `⏸ PAUSE\n${txt}`;
     if (MODE === 'auto') txt = `Délai: ${DELAY_MIN}-${DELAY_MAX}ms\n${txt}`;
     if (!grid.attempts.length) txt += '(aucun essai)\n';
