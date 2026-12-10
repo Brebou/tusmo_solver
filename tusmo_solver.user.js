@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Solver v6.5 
 // @namespace    https://tusmo.fr/
-// @version      6.9
+// @version      7.0
 // @description  Solveur Tusmo : détection robuste, bannissement par compteur de propositions (Entrée), ouvreurs précalculés puis eatt avec garantie de victoire
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -79,6 +79,7 @@
   let dernierToast = 0;          // anti-doublon (le toast peut rester visible à l'écran)
   let ligneStable = null;        // signature de la dernière ligne validée lue (anti-animation)
   let attenteStabilisation = 0;      // plafond de ré-lectures si la ligne ne se stabilise pas
+  let popupPrecedente = false;   // état popup au poll précédent (reprise à froid après fermeture)
   let feedbackCache = new Map();
 
   // ==================== UTILS ====================
@@ -260,11 +261,37 @@
     return s[Math.floor(s.length / 2)];
   }
 
+  // Fenêtres contextuelles du jeu (modales, lexique, stats…) : tant qu'une
+  // popup est ouverte, le clavier peut être avalé et la popup peut contenir
+  // ses propres grilles/cellules → lecture faussée, refus fantômes, bannissements
+  // de mots pourtant valides. On les détecte et on ne lit plus ni n'agit.
+  const SELECTEUR_POPUP = 'dialog[open], [role="dialog"], [class*="modal" i], [class*="popup" i], [class*="overlay" i]';
+
+  function popupVisible(el) {
+    const r = el.getBoundingClientRect();
+    if (r.width < 10 || r.height < 10) return false;
+    let cs;
+    try { cs = getComputedStyle(el); } catch (e) { return false; }
+    return cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') > 0.05;
+  }
+
+  function popupOuverte() {
+    for (const el of document.querySelectorAll(SELECTEUR_POPUP)) {
+      if (popupVisible(el)) return true;
+    }
+    return false;
+  }
+
+  function horsPopup(el) {
+    return !el.closest(SELECTEUR_POPUP);
+  }
+
   function collectCells() {
 
       const cells = [...document.querySelectorAll('.cell-content')];
     if (cells.length >= 8) {
       return cells.filter(c => {
+        if (!horsPopup(c)) return false;
         const r = c.getBoundingClientRect();
         return r.width > 5 && r.top < window.innerHeight + 100 && r.bottom > -100;
       });
@@ -274,6 +301,7 @@
     for (const el of document.querySelectorAll('div, span')) {
       const txt = (el.textContent || '').trim();
       if (txt.length > 2) continue;
+      if (!horsPopup(el)) continue;
       const r = el.getBoundingClientRect();
       if (r.width < 18 || r.width > 100 || r.height < 18 || r.height > 100) continue;
       if (r.top > window.innerHeight + 100 || r.bottom < -100) continue;
@@ -1046,6 +1074,29 @@
     autoBusy = true;
 
     try {
+      // Popup ouverte → on ne lit pas, on ne tape pas, on ne conclut RIEN
+      // (ni refus, ni stagnation, ni bannissement) : les lectures seraient
+      // faussées par le contenu de la popup et le clavier peut être avalé.
+      const popup = popupOuverte();
+      if (popup !== popupPrecedente) {
+        popupPrecedente = popup;
+        if (!popup) {
+          // Fermeture : on repart d'un état frais, sans bannir sur la foi de
+          // lectures faites pendant l'ouverture.
+          stagnationCount = 0;
+          essaisSansEvolution = 0;
+          signatureReference = null;
+          motEnTest = null;
+          lastAttemptCount = -1;
+          log('🔄 Popup fermée : reprise sur un état frais');
+        }
+      }
+      if (popup) {
+        autoBusy = false;
+        autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 50 : 200);
+        return;
+      }
+
       let grid = readGrid();
       if (!grid || grid.startLetter === null) {
         autoBusy = false;
@@ -1228,7 +1279,7 @@
     panel.style.cssText = `position:fixed;top:10px;right:10px;z-index:99999;background:#1e1e2e;color:#fff;padding:10px 14px;border-radius:10px;font:13px/1.5 monospace;max-width:350px;box-shadow:0 4px 14px rgba(0,0,0,.4)`;
 
     const title = document.createElement('div');
-    title.textContent = 'Tusmo Solver v6.9 ';
+    title.textContent = 'Tusmo Solver v7.0 ';
     title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move';
 
     const state = document.createElement('div');

@@ -420,7 +420,7 @@ async function main() {
   const args = parseArgs(process.argv);
   const chemin = cheminListe(args.list);
   const mots = chargerMots(chemin);
-  const jouables = mots.filter(m => m.w.length >= 6 && m.w.length <= 9);
+  const jouables = mots.filter(m => m.w.length >= (args.k || 6) && m.w.length <= 9);
   console.error(`Guesses : ${chemin} (${mots.length} mots, ${jouables.length} jouables 6-9)`);
 
   const cheminSol = cheminListe(args.solList);
@@ -452,7 +452,7 @@ async function main() {
   // Pools par (longueur, première lettre)
   const pools = new Map(), cands = new Map();
   for (const m of mots) {
-    if (m.w.length < 6 || m.w.length > 9) continue;
+    if (m.w.length < Math.min(6, args.k || 6) || m.w.length > 9) continue;
     const cle = `${m.w.length}${m.w[0]}`;
     if (!pools.has(cle)) pools.set(cle, []);
     pools.get(cle).push(m);
