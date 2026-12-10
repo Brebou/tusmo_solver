@@ -244,6 +244,7 @@ function exactMinimax(W, S, k) {
 
 function entropyWord(pool, remaining, k, maxPairs, freq) {
   if (!remaining.length) return null;
+  if (remaining.length === 1) return remaining[0];
   const W = prefiltrer(pool, remaining, k, maxPairs);
   const nClasses = 3 ** k;
   const classes = new Int32Array(nClasses);
@@ -251,7 +252,10 @@ function entropyWord(pool, remaining, k, maxPairs, freq) {
   const tie = departageFreq(freq);
   let best = null, bestScore = -Infinity;
   for (const m of W) {
-    const H = entropie(m, remaining, k, classes) + (candidats.has(m.w) ? 1e-6 : 0);
+    // Bonus candidat 0.03 > zone d'égalité 0.02 : à entropie égale, un candidat
+    // gagne toujours (sinon le départage peut retenir un mot hors candidats —
+    // et à N faible tous les H valent 0 → boucle sur un mot non-candidat).
+    const H = entropie(m, remaining, k, classes) + (candidats.has(m.w) ? 0.03 : 0);
     if (H > bestScore + 0.02) { bestScore = H; best = m; }
     else if (H > bestScore - 0.02) {
       const choix = tie([best || m, m]);
