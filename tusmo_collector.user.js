@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Collector v6.9
 // @namespace    https://tusmo.fr/
-// @version      7.0-collect
+// @version      7.2-collect
 // @description  Collecteur de solutions Tusmo : résout vite sans jamais perdre, enregistre chaque mot trouvé (mode infini) pour le banc d'essai
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -31,6 +31,15 @@
   // vert) sont enregistrés, et un éventuel mot invalide est banni après
   // REJECT_AFTER propositions par le mécanisme existant.
   const urlListe = () => WORDS_URL_ETENDU;
+  const SOLUTIONS_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/mots_solutions_etendu.txt';
+  const OUVREURS_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/ouvreurs.json';
+  const FREQ_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/fr_freq.txt';
+  const MAX_PAIRS = 3000000;
+  const EATT_BITS = 8;
+  // Biais de fréquence : le score (E, minimisé) d'un mot rare est majoré jusqu'à
+  // (1 + EATT_FREQ_BIAS) ×, celui du mot le plus fréquent encore possible reste
+  // à 1 × — les mots courants sont favorisés sans casser la garantie de victoire.
+  const EATT_FREQ_BIAS = 0.05;
   const SOLUTIONS_KEY = 'tusmo_solutions_infini';
   const CANDIDATE_BONUS = 1.2;
   const MAX_ATTEMPTS = 6;
@@ -50,6 +59,10 @@
   // ==================== GLOBAL STATE ====================
   let tousLesMots = [];
   let motsCandidats = [];
+  let motsSolutions = [];         // candidats "solutions" (jamais de verbe conjugué)
+  let codesMots = new Map();      // mot -> Uint8Array (lettres codées 0..25)
+  let TABLE_OUVREURS = null;      // openers précalculés (data/ouvreurs.json)
+  let FREQ = null;                // rang de fréquence (départage des quasi ex æquo)
   let motsInterdits = new Set();  // mots refusés par Tusmo, persistés entre les sessions
   let autoBusy = false;
   let autoPaused = false;
@@ -70,6 +83,7 @@
   let dernierToast = 0;          // anti-doublon (le toast peut rester visible à l'écran)
   let ligneStable = null;        // signature de la dernière ligne validée lue (anti-animation)
   let attenteStabilisation = 0;      // plafond de ré-lectures si la ligne ne se stabilise pas
+  let popupPrecedente = false;   // état popup au poll précédent (reprise à froid après fermeture)
   let feedbackCache = new Map();
 
   // ==================== UTILS ====================
@@ -104,7 +118,36 @@
         .filter(m => !motsInterdits.has(m))
         .sort();
       motsCandidats = [...tousLesMots];
+      codesMots = new Map();
       log(`📚 Total mots chargés: ${tousLesMots.length}`);
+
+      // Dictionnaires de la stratégie eatt. En cas d'échec le solveur retombe
+      // sur l'ancienne stratégie (heuristique + minimax).
+      try {
+        const solTxt = await gmFetch(SOLUTIONS_URL);
+        motsSolutions = solTxt.split(/\r?\n/)
+          .map(w => w.trim().toLowerCase())
+          .filter(Boolean)
+          .filter(m => /^[a-z]+$/.test(m))
+          .filter(m => !motsInterdits.has(m))
+          .sort();
+        log(`📚 Candidats solutions: ${motsSolutions.length}`);
+      } catch (e) {
+        log('⚠️ Liste des solutions indisponible:', e);
+        motsSolutions = [];
+      }
+      TABLE_OUVREURS = null;
+      try { TABLE_OUVREURS = JSON.parse(await gmFetch(OUVREURS_URL)); }
+      catch (e) { log('⚠️ Ouvreurs précalculés indisponibles:', e); }
+      FREQ = null;
+      try {
+        FREQ = new Map();
+        (await gmFetch(FREQ_URL)).split(/\r?\n/).forEach((ligne, i) => {
+          const mot = ligne.split(' ')[0].trim().toLowerCase();
+          if (mot && !FREQ.has(mot)) FREQ.set(mot, i + 1);
+        });
+        log(`📖 Fréquences chargées: ${FREQ.size}`);
+      } catch (e) { log('⚠️ Fréquences indisponibles:', e); }
     } catch (e) {
       log(`❌ Échec chargement des mots:`, e);
     }
@@ -222,11 +265,37 @@
     return s[Math.floor(s.length / 2)];
   }
 
+  // Fenêtres contextuelles du jeu (modales, lexique, stats…) : tant qu'une
+  // popup est ouverte, le clavier peut être avalé et la popup peut contenir
+  // ses propres grilles/cellules → lecture faussée, refus fantômes, bannissements
+  // de mots pourtant valides. On les détecte et on ne lit plus ni n'agit.
+  const SELECTEUR_POPUP = 'dialog[open], [role="dialog"], [class*="modal" i], [class*="popup" i], [class*="overlay" i]';
+
+  function popupVisible(el) {
+    const r = el.getBoundingClientRect();
+    if (r.width < 10 || r.height < 10) return false;
+    let cs;
+    try { cs = getComputedStyle(el); } catch (e) { return false; }
+    return cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') > 0.05;
+  }
+
+  function popupOuverte() {
+    for (const el of document.querySelectorAll(SELECTEUR_POPUP)) {
+      if (popupVisible(el)) return true;
+    }
+    return false;
+  }
+
+  function horsPopup(el) {
+    return !el.closest(SELECTEUR_POPUP);
+  }
+
   function collectCells() {
 
       const cells = [...document.querySelectorAll('.cell-content')];
     if (cells.length >= 8) {
       return cells.filter(c => {
+        if (!horsPopup(c)) return false;
         const r = c.getBoundingClientRect();
         return r.width > 5 && r.top < window.innerHeight + 100 && r.bottom > -100;
       });
@@ -236,6 +305,7 @@
     for (const el of document.querySelectorAll('div, span')) {
       const txt = (el.textContent || '').trim();
       if (txt.length > 2) continue;
+      if (!horsPopup(el)) continue;
       const r = el.getBoundingClientRect();
       if (r.width < 18 || r.width > 100 || r.height < 18 || r.height > 100) continue;
       if (r.top > window.innerHeight + 100 || r.bottom < -100) continue;
@@ -677,30 +747,223 @@
   }
   const FEEDBACK_SCRATCH = new Int32Array(26);
 
+  // ============================================================
+  // ========= MOTEUR EATT (portage fidèle du benchmark) ========
+  // ============================================================
+  function codeDe(mot) {
+    let c = codesMots.get(mot);
+    if (!c) {
+      c = Uint8Array.from(mot, ch => ch.charCodeAt(0) - 97);
+      codesMots.set(mot, c);
+    }
+    return c;
+  }
+
+  // Variante Uint8Array (lettres codées 0..25) pour le moteur eatt ;
+  // feedbackCode ci-dessus reste sur les strings pour exactMinimax.
+  function feedbackCodeBinaire(g, s, k) {
+    FEEDBACK_SCRATCH.fill(0);
+    let code = 0, pow = 1;
+    for (let i = 0; i < k; i++) {
+      if (g[i] === s[i]) code += 2 * pow;
+      else FEEDBACK_SCRATCH[s[i]]++;
+      pow *= 3;
+    }
+    pow = 1;
+    for (let i = 0; i < k; i++) {
+      if (g[i] !== s[i] && FEEDBACK_SCRATCH[g[i]] > 0) { FEEDBACK_SCRATCH[g[i]]--; code += pow; }
+      pow *= 3;
+    }
+    return code;
+  }
+
+  // Code d'une tentative lue dans la grille (états userscript : 1 bien placée,
+  // 2 mal placée, 0 absente) → chiffres base 3 (2, 1, 0).
+  function codeDeTentative(attempt) {
+    let code = 0, pow = 1;
+    for (let i = 0; i < attempt.word.length; i++) {
+      const st = attempt.result[i];
+      code += (st === 1 ? 2 : st === 2 ? 1 : 0) * pow;
+      pow *= 3;
+    }
+    return code;
+  }
+
+  function filtreParCode(remaining, guess, code, k) {
+    const g = codeDe(guess);
+    const out = [];
+    for (const m of remaining) {
+      if (feedbackCodeBinaire(g, codeDe(m), k) === code) out.push(m);
+    }
+    return out;
+  }
+
+  function statsFrequence(remaining, k) {
+    const letterFreq = new Array(26).fill(0);
+    const bigramFreq = Object.create(null);
+    for (const s of remaining) {
+      for (let i = 0; i < k; i++) letterFreq[IDX[s[i]]]++;
+      for (let i = 0; i < k - 1; i++) {
+        const bg = s.slice(i, i + 2);
+        bigramFreq[bg] = (bigramFreq[bg] || 0) + 1;
+      }
+    }
+    return { letterFreq, bigramFreq };
+  }
+
+  function scoreHeuristique(w, k, letterFreq, bigramFreq) {
+    let sc = 0;
+    const seen = new Set();
+    for (let i = 0; i < k; i++) {
+      const c = w[i];
+      if (!seen.has(c)) { sc += letterFreq[IDX[c]]; seen.add(c); }
+    }
+    for (let i = 0; i < k - 1; i++) sc += (bigramFreq[w.slice(i, i + 2)] || 0) * 0.5;
+    return sc;
+  }
+
+  // Préfiltrage : garde les N meilleurs mots de W selon le score heuristique,
+  // de sorte que |W'|×|S| <= MAX_PAIRS.
+  function prefiltrer(pool, remaining, k, budget) {
+    const n = Math.max(1, Math.floor(budget / Math.max(1, remaining.length)));
+    if (pool.length <= n) return pool;
+    const { letterFreq, bigramFreq } = statsFrequence(remaining, k);
+    const scored = pool.map(w => ({ w, sc: scoreHeuristique(w, k, letterFreq, bigramFreq) }));
+    scored.sort((a, b) => b.sc - a.sc);
+    return scored.slice(0, n).map(x => x.w);
+  }
+
+  // Critère des tentatives attendues : E[A|g] = 1 + Σ p(fb)·f(N_fb) − (g candidat ? 1/N : 0)
+  // avec f(N) ≈ 1 + log2(N)/EATT_BITS. Le terme −1/N récompense la victoire
+  // immédiate : la bascule surrogat → candidat est DYNAMIQUE (pas de seuil codé
+  // en dur). Garantie de victoire : un guess n'est retenu (s'il existe) que si le
+  // pire de ses classes de feedback hors victoire tient dans les coups restants —
+  // sinon la ligne risque une perte évitable (grappes type relayates/relatates).
+  function eattWord(pool, remaining, k, attemptsLeft) {
+    const W = prefiltrer(pool, remaining, k, MAX_PAIRS);
+    const nClasses = 3 ** k;
+    const classes = new Int32Array(nClasses);
+    const toutVert = nClasses - 1;
+    const N = remaining.length;
+    const invN = 1 / N;
+    const candidats = new Set(remaining);
+    const f = (n) => (n <= 1 ? 1 : 1 + Math.log2(n) / EATT_BITS);
+    const rang = (m) => FREQ ? (FREQ.get(m) ?? 1000000) : 0;
+    // Rang du mot le plus fréquent encore possible : référence du biais.
+    let rangBest = Infinity;
+    if (FREQ && EATT_FREQ_BIAS > 0) {
+      for (const s of remaining) {
+        const r = FREQ.get(s);
+        if (r !== undefined && r < rangBest) rangBest = r;
+      }
+    }
+    const EPS = 0.01;
+    let best = null, bestE = Infinity, bestRang = Infinity;
+    let bestSafe = null, bestSafeE = Infinity, bestSafeRang = Infinity;
+    for (const m of W) {
+      classes.fill(0);
+      const g = codeDe(m);
+      for (const s of remaining) classes[feedbackCodeBinaire(g, codeDe(s), k)]++;
+      let E = 1;
+      let maxLose = 0;
+      for (let c = 0; c < nClasses; c++) {
+        const cnt = classes[c];
+        if (!cnt) continue;
+        E += (cnt * invN) * f(cnt);
+        if (c !== toutVert && cnt > maxLose) maxLose = cnt;
+      }
+      const garanti = maxLose <= attemptsLeft - 1;
+      if (candidats.has(m)) E -= invN;
+      const r = rang(m);
+      // Score ajusté : pénalité croissante avec la rareté relative au mot le
+      // plus fréquent encore possible (facteur 1 × pour lui, jusqu'à 1.5 ×).
+      let Eaj = E;
+      if (rangBest !== Infinity) {
+        const ratio = r <= rangBest ? 1 : rangBest / r;
+        Eaj = E * (1 + EATT_FREQ_BIAS * (1 - ratio));
+      }
+      if (garanti) {
+        if (bestSafe === null || Eaj < bestSafeE - EPS) { bestSafeE = Eaj; bestSafeRang = r; bestSafe = m; }
+        else if (Eaj < bestSafeE + EPS && r < bestSafeRang) { bestSafeE = Math.min(bestSafeE, Eaj); bestSafeRang = r; bestSafe = m; }
+      }
+      if (best === null || Eaj < bestE - EPS) { bestE = Eaj; bestRang = r; best = m; }
+      else if (Eaj < bestE + EPS && r < bestRang) { bestE = Math.min(bestE, Eaj); bestRang = r; best = m; }
+    }
+    return bestSafe !== null ? bestSafe : best;
+  }
+
+  // Fin de partie garantie : si candidats ≤ coups disponibles, ne jouer que des
+  // candidats — chaque candidat joué et perdu s'élimine lui-même, donc la
+  // solution est trouvée au plus tard au dernier coup disponible. Sinon
+  // surrogat maximisant l'information attendue.
+  function eattGarantie(pool, remaining, k, attemptsLeft) {
+    if (remaining.length <= attemptsLeft) {
+      if (remaining.length === 1) return remaining[0];
+      return eattWord(remaining, remaining, k, attemptsLeft);
+    }
+    return eattWord(pool, remaining, k, attemptsLeft);
+  }
+
+  function motDeTable(k, lettre) {
+    if (!TABLE_OUVREURS) return null;
+    const paire = TABLE_OUVREURS[`${k}${lettre}`];
+    return (paire && paire.w1) || null;
+  }
+
+  function motDeClasse(k, lettre, code) {
+    if (!TABLE_OUVREURS) return null;
+    const paire = TABLE_OUVREURS[`${k}${lettre}`];
+    return (paire && paire[String(code)]) || null;
+  }
+
   // ==================== CORE SOLVER LOGIC ====================
+  let cacheGuess = { cle: null, mot: null };
+
   function getNextGuess(grid, excludedWords) {
       const { k, startLetter, attempts } = grid;
-      const attemptsLeft = MAX_ATTEMPTS - attempts.length;
       const allExcluded = new Set([...excludedWords, ...rejectedWords]);
+      const cle = `${k}|${startLetter}|${attempts.map(a => a.word + codeDeTentative(a)).join(',')}`;
+      if (cacheGuess.cle === cle) return cacheGuess.mot;
+      const attemptsLeft = MAX_ATTEMPTS - attempts.length;
       const pool = motsCandidats.filter(m => m.length === k && m[0] === startLetter && !allExcluded.has(m));
       if (!pool.length) return null;
-      const { mots: remaining } = filtrerCandidats(pool, grid);
+      let remaining = motsSolutions.filter(m => m.length === k && m[0] === startLetter && !allExcluded.has(m));
+      for (const a of attempts) {
+        remaining = filtreParCode(remaining, a.word, codeDeTentative(a), k);
+        if (!remaining.length) break;
+      }
+      // La vraie solution n'est pas dans le dictionnaire solutions (mot hors
+      // liste) → repli sur l'ancien filtrage lettre à lettre.
+      if (!remaining.length) {
+          const { mots } = filtrerCandidats(pool, grid);
+          remaining = mots;
+      }
       if (!remaining.length) return null;
-      // === STRATÉGIE SIMPLE ===
-      // 1. 2 premiers coups : heuristique
-      if (attempts.length < 2) {
+      const mot = choisirMot(pool, remaining, attempts, attemptsLeft, k, startLetter);
+      cacheGuess = { cle, mot };
+      return mot;
+  }
+
+  // === STRATÉGIE (portage de openers1-eatt, cf. tools/benchmark.mjs) ===
+  // 1er coup : ouverture précalculée (décision à coût nul).
+  // 2e coup : mot précalculé pour les 10 classes de feedback les plus probables
+  //           (coût nul), décision live sinon (classe rare = peu de candidats =
+  //           rapide). Ensuite : eatt avec garantie de victoire, bascule
+  //           surrogat/candidat dynamique selon l'état de la partie.
+  function choisirMot(pool, remaining, attempts, attemptsLeft, k, startLetter) {
+      if (attempts.length === 0) {
+          const w1 = motDeTable(k, startLetter);
+          if (w1 && pool.includes(w1)) return w1;
           return heuristicWord(pool, remaining, k);
       }
-      // 2. Ensuite :
-      //    - Si candidats > coups restants ET il reste des coups → discrimination (Minimax)
-      //    - Sinon → endgame sans perte : jouer des candidats uniquement (chaque
-      //      candidat joué et perdu s'élimine lui-même → victoire assurée au dernier
-      //      coup) ; mini-minimax sur les candidats pour départager.
-      if (remaining.length > attemptsLeft && attemptsLeft > 0) {
-          return exactMinimax(pool, remaining, k);
+      if (attempts.length === 1) {
+          const w2 = motDeClasse(k, startLetter, codeDeTentative(attempts[0]));
+          if (w2 && pool.includes(w2)) return w2;
       }
-      if (remaining.length === 1) return remaining[0];
-      return exactMinimax(remaining, remaining, k);
+      if (motsSolutions.length) return eattGarantie(pool, remaining, k, attemptsLeft);
+      // Repli si le dictionnaire solutions n'a pas pu être chargé
+      if (remaining.length > attemptsLeft && attemptsLeft > 0) return exactMinimax(pool, remaining, k);
+      return heuristicWord(remaining, remaining, k);
   }
 
   function solverState(grid, excludedWords = new Set()) {
@@ -850,6 +1113,29 @@
     autoBusy = true;
 
     try {
+      // Popup ouverte → on ne lit pas, on ne tape pas, on ne conclut RIEN
+      // (ni refus, ni stagnation, ni bannissement) : les lectures seraient
+      // faussées par le contenu de la popup et le clavier peut être avalé.
+      const popup = popupOuverte();
+      if (popup !== popupPrecedente) {
+        popupPrecedente = popup;
+        if (!popup) {
+          // Fermeture : on repart d'un état frais, sans bannir sur la foi de
+          // lectures faites pendant l'ouverture.
+          stagnationCount = 0;
+          essaisSansEvolution = 0;
+          signatureReference = null;
+          motEnTest = null;
+          lastAttemptCount = -1;
+          log('🔄 Popup fermée : reprise sur un état frais');
+        }
+      }
+      if (popup) {
+        autoBusy = false;
+        autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 50 : 200);
+        return;
+      }
+
       let grid = readGrid();
       if (!grid || grid.startLetter === null) {
         autoBusy = false;
@@ -1048,7 +1334,7 @@
     panel.style.cssText = `position:fixed;top:10px;right:10px;z-index:99999;background:#1e1e2e;color:#fff;padding:10px 14px;border-radius:10px;font:13px/1.5 monospace;max-width:350px;box-shadow:0 4px 14px rgba(0,0,0,.4)`;
 
     const title = document.createElement('div');
-    title.textContent = 'Tusmo Collector v7.0';
+    title.textContent = 'Tusmo Collector v7.2';
     title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move';
 
     const state = document.createElement('div');

@@ -47,7 +47,7 @@ function mulberry32(seed) {
 }
 
 function parseArgs(argv) {
-  const args = { list: 'coeur', solList: null, n: 200, algos: 'current,eatt,openers1-eatt', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, out: null, bits: 8, freq: true, trace: false };
+  const args = { list: 'coeur', solList: null, n: 200, algos: 'current,eatt,openers1-eatt', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, out: null, bits: 8, freq: true, trace: false, freqBias: 0 };
   for (let i = 2; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === '--list') args.list = argv[++i];
@@ -62,6 +62,7 @@ function parseArgs(argv) {
     else if (flag === '--out') args.out = argv[++i];
     else if (flag === '--bits') args.bits = parseFloat(argv[++i]);
     else if (flag === '--no-freq') args.freq = false;
+    else if (flag === '--freq-bias') args.freqBias = parseFloat(argv[++i]);
     else if (flag === '--trace') args.trace = true;
     else { console.error(`Option inconnue : ${flag}`); process.exit(1); }
   }
@@ -260,6 +261,8 @@ function entropyWord(pool, remaining, k, maxPairs, freq) {
 // restants après ce coup — sinon la ligne risque une perte évitable (cas des
 // grappes de mots quasi identiques, cf. relayates/relatates/…).
 const TOUT_VERT = null; // calculé par appel selon k
+let FREQ_BIAS = 0; // intensité du biais de fréquence (--freq-bias)
+
 function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99) {
   if (!remaining.length) return null;
   const W = prefiltrer(pool, remaining, k, maxPairs);
@@ -271,6 +274,17 @@ function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99) {
   const candidats = new Set(remaining.map(x => x.w));
   const f = (n) => (n <= 1 ? 1 : 1 + Math.log2(n) / bits);
   const tie = departageFreq(freq);
+  // Biais de fréquence : le score (E, minimisé) des mots rares est majoré
+  // jusqu'à (1 + FREQ_BIAS) ×, celui du mot le plus fréquent encore possible
+  // reste à 1 × — les mots fréquents sont favorisés sans changer l'ordre des
+  // écarts d'information dominants.
+  let rangBest = Infinity;
+  if (freq && FREQ_BIAS > 0) {
+    for (const s of remaining) {
+      const r = freq.get(s.w);
+      if (r !== undefined && r < rangBest) rangBest = r;
+    }
+  }
   let best = null, bestE = Infinity, bestRank = Infinity;
   let bestSafe = null, bestSafeE = Infinity, bestSafeRank = Infinity;
   const EPS = 0.01;
@@ -289,17 +303,22 @@ function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99) {
     const garanti = maxLose <= attemptsLeft - 1;
     if (candidats.has(m.w)) E -= invN;
     const rank = freq ? (freq.get(m.w) ?? 1000000) : 0;
+    let Eaj = E;
+    if (rangBest !== Infinity) {
+      const ratio = rank <= rangBest ? 1 : rangBest / rank;
+      Eaj = E * (1 + FREQ_BIAS * (1 - ratio));
+    }
     if (garanti) {
-      if (bestSafe === null || E < bestSafeE - EPS) {
-        bestSafeE = E; bestSafeRank = rank; bestSafe = m;
-      } else if (E < bestSafeE + EPS && rank < bestSafeRank) {
-        bestSafeE = Math.min(bestSafeE, E); bestSafeRank = rank; bestSafe = m;
+      if (bestSafe === null || Eaj < bestSafeE - EPS) {
+        bestSafeE = Eaj; bestSafeRank = rank; bestSafe = m;
+      } else if (Eaj < bestSafeE + EPS && rank < bestSafeRank) {
+        bestSafeE = Math.min(bestSafeE, Eaj); bestSafeRank = rank; bestSafe = m;
       }
     }
-    if (best === null || E < bestE - EPS) {
-      bestE = E; bestRank = rank; best = m;
-    } else if (E < bestE + EPS && rank < bestRank) {
-      bestE = Math.min(bestE, E); bestRank = rank; best = m;
+    if (best === null || Eaj < bestE - EPS) {
+      bestE = Eaj; bestRank = rank; best = m;
+    } else if (Eaj < bestE + EPS && rank < bestRank) {
+      bestE = Math.min(bestE, Eaj); bestRank = rank; best = m;
     }
   }
   return bestSafe !== null ? bestSafe : best;
@@ -420,7 +439,7 @@ async function main() {
   const args = parseArgs(process.argv);
   const chemin = cheminListe(args.list);
   const mots = chargerMots(chemin);
-  const jouables = mots.filter(m => m.w.length >= 6 && m.w.length <= 9);
+  const jouables = mots.filter(m => m.w.length >= (args.k || 6) && m.w.length <= 9);
   console.error(`Guesses : ${chemin} (${mots.length} mots, ${jouables.length} jouables 6-9)`);
 
   const cheminSol = cheminListe(args.solList);
@@ -452,7 +471,7 @@ async function main() {
   // Pools par (longueur, première lettre)
   const pools = new Map(), cands = new Map();
   for (const m of mots) {
-    if (m.w.length < 6 || m.w.length > 9) continue;
+    if (m.w.length < Math.min(6, args.k || 6) || m.w.length > 9) continue;
     const cle = `${m.w.length}${m.w[0]}`;
     if (!pools.has(cle)) pools.set(cle, []);
     pools.get(cle).push(m);
@@ -471,6 +490,7 @@ async function main() {
   const freq = chargerFreq(args.freq);
   if (freq) console.error(`Fréquences : ${freq.size} mots (départage des quasi-ex æquo)`);
   const opts = { maxPairs: args.maxPairs, bits: args.bits, freq };
+  FREQ_BIAS = args.freqBias;
 
   const algoNoms = args.algos.split(',').map(s => s.trim()).filter(Boolean);
   const inconnus = algoNoms.filter(a => !STRATEGIES[a]);

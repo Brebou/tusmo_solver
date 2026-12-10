@@ -107,13 +107,13 @@ function main() {
 
   const pools = new Map(), cands = new Map();
   for (const m of guesses) {
-    if (m.w.length < 6 || m.w.length > 9) continue;
+    if (m.w.length < 5 || m.w.length > 9) continue;
     const cle = `${m.w.length}${m.w[0]}`;
     if (!pools.has(cle)) pools.set(cle, []);
     pools.get(cle).push(m);
   }
   for (const m of guesses) {
-    if (m.w.length < 6 || m.w.length > 9 || !sols.has(m.w)) continue;
+    if (m.w.length < 5 || m.w.length > 9 || !sols.has(m.w)) continue;
     const cle = `${m.w.length}${m.w[0]}`;
     if (!cands.has(cle)) cands.set(cle, []);
     cands.get(cle).push(m);
@@ -122,7 +122,7 @@ function main() {
   const table = {};
   let fait = 0;
   const t0 = performance.now();
-  for (let k = 6; k <= 9; k++) {
+  for (let k = 5; k <= 9; k++) {
     for (let li = 0; li < 26; li++) {
       const cle = `${k}abcdefghijklmnopqrstuvwxyz`[0] + 'abcdefghijklmnopqrstuvwxyz'[li];
       const cand = cands.get(cle);
