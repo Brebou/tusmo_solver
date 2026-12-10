@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Solver v6.5 
 // @namespace    https://tusmo.fr/
-// @version      6.7
+// @version      6.8
 // @description  Solveur Tusmo : détection robuste, bannissement par compteur de propositions (Entrée), ouvreurs précalculés puis eatt avec garantie de victoire
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -237,6 +237,7 @@
       try { bg = getComputedStyle(el).backgroundColor; } catch (e) { continue; }
       const m = bg && bg.match(/[\d.]+/g);
       if (!m || m.length < 3) continue;
+      if (m.length >= 4 && Number(m[3]) === 0) continue;  // fond transparent = aucun état (ligne de saisie non colorée)
       const [r, g, b] = m.map(Number);
       if (r > 90 && g > 120 && b < 120) return 2;         // jaune / ocre
       if (r > 120 && r > g + 40 && r > b + 40) return 1;   // rouge (bien placée)
@@ -369,9 +370,13 @@
       if (startLetter === null && letters[0]) startLetter = letters[0];
       const word = letters.join('');
       const states = row.map(c => cellState(c.el));
-      if (states.includes(-2)) {
+      if (states.includes(-2) || (!states.some(s => s >= 0) && word.length > 1)) {
         // ligne de saisie en cours → pas une tentative, mais on mémorise
-        // son contenu (lettres restées après un refus de Tusmo)
+        // son contenu (lettres restées après un refus de Tusmo). Le cas
+        // « lettres sans AUCUN état coloré » couvre la ligne de saisie dont
+        // le fond est transparent après un refus : sans cela elle était lue
+        // comme « absente » partout → mot refusé pris pour une tentative →
+        // filtrage fantôme de tous les candidats.
         activeLine = word;
         continue;
       }
@@ -1025,7 +1030,11 @@
       // en mémoire → resoumis à la manche suivante → spam sans fin.
       if (lastSentWord) {
         const wordInAttempts = grid.attempts.some(a => a.word === lastSentWord);
-        if (!wordInAttempts) {
+        // Les lettres sont toujours dans la ligne de saisie → le mot n'est
+        // PAS validé (il ne doit ni être traité comme tel, ni filtrer les
+        // candidats) : on passe par le chemin refus/reproposition.
+        const encoreEnSaisie = grid.activeLine === lastSentWord;
+        if (!wordInAttempts || encoreEnSaisie) {
           // Le mot envoyé n'est pas (encore) validé. Détection du refus par
           // OBSERVATION de la grille, pas par un compteur d'Entrée (celui-ci
           // était remis à zéro par la moindre lecture ratée → boucle de rejet
@@ -1181,7 +1190,7 @@
     panel.style.cssText = `position:fixed;top:10px;right:10px;z-index:99999;background:#1e1e2e;color:#fff;padding:10px 14px;border-radius:10px;font:13px/1.5 monospace;max-width:350px;box-shadow:0 4px 14px rgba(0,0,0,.4)`;
 
     const title = document.createElement('div');
-    title.textContent = 'Tusmo Solver v6.7 ';
+    title.textContent = 'Tusmo Solver v6.8 ';
     title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move';
 
     const state = document.createElement('div');
