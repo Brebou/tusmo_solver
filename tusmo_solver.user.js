@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Solver v6.5 
 // @namespace    https://tusmo.fr/
-// @version      7.0
+// @version      7.1
 // @description  Solveur Tusmo : détection robuste, bannissement par compteur de propositions (Entrée), ouvreurs précalculés puis eatt avec garantie de victoire
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -37,6 +37,10 @@
   // Budget |W|×|S| du préfiltrage eatt et granularité de f(N) = 1 + log2(N)/bits
   const MAX_PAIRS = 3000000;
   const EATT_BITS = 8;
+  // Biais de fréquence : le score (E, minimisé) d'un mot rare est majoré jusqu'à
+  // (1 + EATT_FREQ_BIAS) ×, celui du mot le plus fréquent encore possible reste
+  // à 1 × — les mots courants sont favorisés sans casser la garantie de victoire.
+  const EATT_FREQ_BIAS = 0.5;
   const SOLUTIONS_KEY = 'tusmo_solutions_infini';
   const CANDIDATE_BONUS = 1.2;
   const MAX_ATTEMPTS = 6;
@@ -824,6 +828,14 @@
     const candidats = new Set(remaining);
     const f = (n) => (n <= 1 ? 1 : 1 + Math.log2(n) / EATT_BITS);
     const rang = (m) => FREQ ? (FREQ.get(m) ?? 1000000) : 0;
+    // Rang du mot le plus fréquent encore possible : référence du biais.
+    let rangBest = Infinity;
+    if (FREQ && EATT_FREQ_BIAS > 0) {
+      for (const s of remaining) {
+        const r = FREQ.get(s);
+        if (r !== undefined && r < rangBest) rangBest = r;
+      }
+    }
     const EPS = 0.01;
     let best = null, bestE = Infinity, bestRang = Infinity;
     let bestSafe = null, bestSafeE = Infinity, bestSafeRang = Infinity;
@@ -842,12 +854,19 @@
       const garanti = maxLose <= attemptsLeft - 1;
       if (candidats.has(m)) E -= invN;
       const r = rang(m);
-      if (garanti) {
-        if (bestSafe === null || E < bestSafeE - EPS) { bestSafeE = E; bestSafeRang = r; bestSafe = m; }
-        else if (E < bestSafeE + EPS && r < bestSafeRang) { bestSafeE = Math.min(bestSafeE, E); bestSafeRang = r; bestSafe = m; }
+      // Score ajusté : pénalité croissante avec la rareté relative au mot le
+      // plus fréquent encore possible (facteur 1 × pour lui, jusqu'à 1.5 ×).
+      let Eaj = E;
+      if (rangBest !== Infinity) {
+        const ratio = r <= rangBest ? 1 : rangBest / r;
+        Eaj = E * (1 + EATT_FREQ_BIAS * (1 - ratio));
       }
-      if (best === null || E < bestE - EPS) { bestE = E; bestRang = r; best = m; }
-      else if (E < bestE + EPS && r < bestRang) { bestE = Math.min(bestE, E); bestRang = r; best = m; }
+      if (garanti) {
+        if (bestSafe === null || Eaj < bestSafeE - EPS) { bestSafeE = Eaj; bestSafeRang = r; bestSafe = m; }
+        else if (Eaj < bestSafeE + EPS && r < bestSafeRang) { bestSafeE = Math.min(bestSafeE, Eaj); bestSafeRang = r; bestSafe = m; }
+      }
+      if (best === null || Eaj < bestE - EPS) { bestE = Eaj; bestRang = r; best = m; }
+      else if (Eaj < bestE + EPS && r < bestRang) { bestE = Math.min(bestE, Eaj); bestRang = r; best = m; }
     }
     return bestSafe !== null ? bestSafe : best;
   }
@@ -1279,7 +1298,7 @@
     panel.style.cssText = `position:fixed;top:10px;right:10px;z-index:99999;background:#1e1e2e;color:#fff;padding:10px 14px;border-radius:10px;font:13px/1.5 monospace;max-width:350px;box-shadow:0 4px 14px rgba(0,0,0,.4)`;
 
     const title = document.createElement('div');
-    title.textContent = 'Tusmo Solver v7.0 ';
+    title.textContent = 'Tusmo Solver v7.1 ';
     title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move';
 
     const state = document.createElement('div');
