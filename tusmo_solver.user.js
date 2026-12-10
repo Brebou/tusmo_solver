@@ -36,7 +36,7 @@
   const FREQ_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/fr_freq.txt';
   // Budget |W|×|S| du préfiltrage eatt et granularité de f(N) = 1 + log2(N)/bits
   const MAX_PAIRS = 3000000;
-  const EATT_BITS = 8;
+  const EATT_BITS = 12;
   // Biais de fréquence DYNAMIQUE : le score (E, minimisé) d'un mot rare est
   // majoré jusqu'à (1 + biais) ×, celui du mot le plus fréquent encore possible
   // reste à 1 ×. À l'ouverture (coup 1) le biais est quasi nul — l'ouverture

@@ -146,3 +146,99 @@ O(profondeur) en lookup pur, jeu parfait (espérance minimale exacte, y compris
 le cas des grappes). À faire : DP exact par état (remplace f(N) heuristique de
 eatt), pondération fréquence optionnelle, fallback solveur live si le mot stocké
 a été banni.
+
+## Campagne de benchmark (870 mots réels + tirages aléatoires)
+
+Banc : `tools/benchmark.mjs`, rejoue exactement les 870 solutions collectées
+(`--solutions`), statistiques de vitesse moy/méd/écart-type/p95/max par
+décision, échauffement JIT par algorithme. Tirage aléatoire de généralisation :
+3 × 400 mots tirés de cœur-sol (graines 1–3).
+
+### Phase 1 — algorithmes
+
+| Algorithme | Victoires | Coups moy. | Décision moy | Méd | p95 | Max |
+|---|---|---|---|---|---|---|
+| **openers1-eatt** (production) | 760/760 | **2.707** | 5.3 ms | 0.014 ms | 27 ms | 221 ms |
+| openers1only-eatt | 760/760 | 2.732 | 7.1 ms | 0.016 ms | 43 ms | 221 ms |
+| eatt (from scratch) | 760/760 | 2.754 | 164 ms | 5.1 ms | 793 ms | 1.2 s |
+| eatt-nocand (sans bonus candidat) | 500/500 | 2.800 | — | — | — | — |
+| eatt-noguarantee | 500/500 | 2.758 | — | — | — | — |
+| current (v6.5, heuristique+minimax) | 400/400 | 2.975 | 1.4 ms | 0.84 ms | 4.5 ms | 8 ms |
+| entropy-all (avant fix) | 3/500 | 6.97 | — | — | — | — |
+
+Lectures :
+- La table d'ouvreurs économise ~0.05 coup vs eatt from scratch ET divise la
+  médiane de décision par ~350 (0.014 ms vs 5 ms) : garder openers1-eatt.
+- La table de classes du 2ᵉ coup (openers1 vs openers1only) vaut 0.025 coup.
+- Le bonus candidat −1/N vaut ~0.04 coup : à garder.
+- La garantie de victoire ne coûte quasiment rien en moyenne (2.754 vs 2.758,
+  échantillons différents) et élimine les défaites : à garder absolument.
+- Généralisation (3 × 400 aléatoires) : openers1-eatt 2.803–2.817 vs current
+  2.900–2.923 → la production garde ~0.10 coup sur un tirage non biaisé.
+
+### Phase 2 — biais de fréquence (sweep sur openers1-eatt, 870 réels)
+
+Fixe : 0 → 2.725 · 0.025 → 2.717 · 0.05 → 2.707 · 0.15 → 2.705 · 0.2 → 2.705.
+Dynamique : 0.01/0.1 → 2.707 · 0.025/0.15 → 2.705 · 0/0.15 → 2.705 · 0/0.2 →
+2.705 · 0/0.05 → 2.707 · sans fréquence → 2.725.
+
+Zone utile : biais du coup 2+ entre 0.1 et 0.2 (gain ~0.02 vs zéro biais) ;
+le biais d'ouverture doit rester ≤ 0.025 (0.025/0.1 → 2.707, pas mieux).
+Le programme dynamique actuel 0.01/0.1 est au niveau du meilleur — conservé.
+
+### Phase 3 — bits du critère f(N) = 1 + log2(N)/bits
+
+4 → 2.721 · 6 → 2.709 · 8 → 2.707 · **12 → 2.703** · 16 → 2.700 · 32 → 2.699.
+Coût vitesse nul. **Adopté : bits = 12** (solveur, coach, défaut du banc).
+
+### Phase 4 — prior bayésien de fréquence (openers1-prior)
+
+α 0.25 → **2.697** · α 0.5 → 2.696 · α 0.75 → 2.701 · α 1.0 → 2.705.
+Gain ~0.01 coup vs openers1-eatt, coût ~+1 ms/décision. Après le correctif
+anti-impasse, l'écart prior/eatt tombe dans le bruit (2.713 vs 2.714 réels ;
+2.811 vs 2.809 aléatoires). Non adopté en production pour l'instant (complexité
+supplémentaire pour un gain marginal) — disponible dans le banc via
+`--algos openers1-prior --prior-alpha 0.25`.
+
+### Phase 5 — budget maxPairs (liste étendue, 400 réels)
+
+500k → 2.830 (10.4 ms) · 1M → 2.830 (12.1 ms) · 3M → 2.830 (12.2 ms) ·
+10M → 2.830 (12.3 ms). Qualité identique : le préfiltre heuristique capture déjà
+les bons mots. 500k–1M suffisent ; 3M conservé en production (marge).
+
+### Bug corrigé : entropy-all bouclait (3/500 → 100/100)
+
+Quand |restants| = 1, toutes les entropies valent 0 et le bonus candidat
+(1e-6) était sous la zone d'égalité (0.02) : le départage fréquence retenait le
+premier mot scanné, jamais le candidat restant → boucle jusqu'à l'échec.
+Fix : coup forcé à N=1 + bonus candidat 0.03 > zone d'égalité.
+Référence corrigée (300 réels) : 100/100, avg 2.780 — mais médiane 16 s/décision
+(aucun early-exit) : entropy reste un benchmark, pas un candidat production.
+
+### Bug corrigé : impasse garantie (défaite unique sur deraye)
+
+Après `desira` → `dealer`, 5 candidats (grappe derade/derage/derape/derate/
+deraye) pour 4 coups : aucun mot ne garantit maxLose ≤ 3, eatt retombait sur le
+meilleur E « nu » (derade), qui enferme dans une classe de 4 → défaite.
+Fix (solveur v7.6 + coach 1.2 + banc) : quand aucun coup garanti n'existe,
+jouer le **meilleur scindeur** (pire cas minimal, puis E, puis fréquence) au
+lieu du meilleur E. La ligne maudite gagne désormais en 5 (desira → dopage →
+derade → derate → deraye) ; plus aucune défaite sur les 4 tirages de 400
+aléatoires, coût moyen ~0.01 coup.
+
+### Ouvreurs : le critère eatt testé et rejeté
+
+`tools/openers.mjs` a été porté sur le critère eatt (garantie + bonus candidat +
+biais + prior) pour régénérer la table : 96/130 ouvreurs changent (ex. 5a
+« arise » → « alors »). Résultat sur 870 réels : 2.755–2.764, **moins bon** que
+la table entropie (2.696–2.707). L'entropie max est le bon critère pour un
+surrogate d'ouverture (l'eatt minimisant E[coups] sous-estime la valeur des
+scindages fins) ; la table d'origine est conservée, l'outil reste sur l'entropie.
+
+### Coach — revue contrefactuelle exacte (1.2-coach)
+
+Pour chaque coup non gagnant : coût réel total (continuation du bot depuis TON
+état) vs coût de la référence (continuation depuis le meilleur coup), en coups
+exact et non plus en espérance ; bits d'information extraits vs optimal ;
+chemin exact du bot depuis ton état quand le coup a coûté du retard ;
+« coup le plus coûteux » ; % d'information globale ; bouton 📋 Copier revue.

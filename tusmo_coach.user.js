@@ -26,7 +26,7 @@
   const OUVREURS_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/ouvreurs.json';
   const FREQ_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/fr_freq.txt';
   const MAX_PAIRS = 3000000;
-  const EATT_BITS = 8;
+  const EATT_BITS = 12;
   // Biais de fréquence DYNAMIQUE (même sélection que eattWord du solveur) :
   // quasi nul à l'ouverture, renforcé à partir du coup 2.
   const EATT_FREQ_BIAS_OUVERTURE = 0.01;  // coup 1

@@ -51,7 +51,7 @@ function mulberry32(seed) {
 }
 
 function parseArgs(argv) {
-  const args = { list: 'coeur', solList: null, n: 200, algos: 'current,eatt,openers1-eatt', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, out: null, bits: 8, freq: true, trace: false, freqBias: null, biasOpen: 0.01, biasMid: 0.1, priorAlpha: 0.5, warmup: 15 };
+  const args = { list: 'coeur', solList: null, n: 200, algos: 'current,eatt,openers1-eatt', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, out: null, bits: 12, freq: true, trace: false, freqBias: null, biasOpen: 0.01, biasMid: 0.1, priorAlpha: 0.5, warmup: 15 };
   for (let i = 2; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === '--list') args.list = argv[++i];
