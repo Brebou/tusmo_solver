@@ -704,6 +704,7 @@
     };
     let bitsJoueur = 0, bitsRef = 0;
     for (let i = 0; i < n; i++) {
+      let cheminRefApres = null;
       const avant = candidatsDe(grid, i);
       const mot = grid.attempts[i].word;
       const gagne = i === n - 1;
@@ -740,6 +741,7 @@
           const contR = (codeRefReel === 3 ** grid.k - 1)
             ? { coups: i + 1, chemin: [] }
             : continuationDe(apresRefListe, jouesR, i + 1);
+          cheminRefApres = (contR && codeRefReel !== 3 ** grid.k - 1) ? contR.chemin : null;
           totalJoueur = contJ ? contJ.coups : null;
           totalRef = contR ? contR.coups : null;
         }
@@ -748,6 +750,7 @@
         mot, emoji: note ? note.verdict.emoji : '❔', label: note ? note.verdict.label : 'indéterminable',
         delta: note ? note.delta : null, apres, refMot: note ? note.refMot : null, refApres,
         gagne, totalJoueur, totalRef, bitsJoueur: bitsJ, bitsRef: bitsR,
+        cheminRef: cheminRefApres,
         raison: note ? note.raison : null
       });
     }
@@ -813,7 +816,12 @@
       if (c.totalJoueur !== null && c.totalRef !== null) {
         const e = c.totalJoueur - c.totalRef;
         ligne += `\n   💡 au total ${c.totalJoueur} coup(s) — la référence « ${c.refMot} » donnait ${c.totalRef}`;
-        if (e > 0) ligne += ` (+${e} : ce coup t'a coûté cher)`;
+        if (e > 0) {
+          ligne += ` (+${e} : ce coup t'a coûté cher)`;
+          if (c.cheminRef && c.cheminRef.length) {
+            ligne += `\n   🤖 à ta place, le bot terminait : ${c.cheminRef.join(' → ')}`;
+          }
+        }
         else if (e === 0) ligne += ' (égal)';
         else ligne += ` (${c.totalJoueur} < ${c.totalRef} : ce coup a PAYÉ sur ce mot — de la chance !)`;
       } else if (c.refApres !== null) {
