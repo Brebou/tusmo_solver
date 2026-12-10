@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Collector v6.9
 // @namespace    https://tusmo.fr/
-// @version      6.9-collect
+// @version      7.0-collect
 // @description  Collecteur de solutions Tusmo : résout vite sans jamais perdre, enregistre chaque mot trouvé (mode infini) pour le banc d'essai
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -14,8 +14,6 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @connect      raw.githubusercontent.com
-// @connect      api.github.com
-// @connect      *
 // ==/UserScript==
 
 (function () {
@@ -34,28 +32,14 @@
   // REJECT_AFTER propositions par le mécanisme existant.
   const urlListe = () => WORDS_URL_ETENDU;
   const SOLUTIONS_KEY = 'tusmo_solutions_infini';
-  // ---- Sync GitHub des tirages collectés ----
-  // Le token reste dans le navigateur (GM storage) : ne JAMAIS le partager.
-  // Créer un PAT « fine-grained » limité à ce dépôt, permission Contents: Read/Write.
-  const GITHUB_REPO = 'Brebou/tusmo_solver';
-  const TIRAGES_PATH = 'data/tirages_collectes.txt';
-  const TIRAGES_BRANCH = 'main';
-  const TOKEN_KEY = 'tusmo_github_token';
-  const SYNC_SEUIL = 20; // sync auto tous les N nouveaux tirages
-  const SYNC_KEY = 'tusmo_tirages_synces';
-  const SYNC_TIME_KEY = 'tusmo_derniere_sync';
-  // Liste noire : mots refusés par le jeu, poussés sur GitHub pour être
-  // retirés des dictionnaires du dépôt (cf. tools/collecter_tirages.py --purger).
-  const NOIRS_PATH = 'data/mots_noirs.txt';
-  const NOIRS_PENDING_KEY = 'tusmo_noirs_en_attente';
   const CANDIDATE_BONUS = 1.2;
   const MAX_ATTEMPTS = 6;
   let DELAY_MIN = 200;
   let DELAY_MAX = 800;
   // Bannissement : un mot est compté "proposé" à CHAQUE appui sur Entrée.
   // Rejeté plus de 4 fois de suite (5 propositions sans jamais apparaître)
-  // → Tusmo le refuse → liste noire : banni localement ET envoyé sur GitHub
-  // (data/mots_noirs.txt) pour être retiré des dictionnaires du dépôt.
+  // → Tusmo le refuse → liste noire locale (persistée dans le navigateur,
+  // consultable/purgeable via les boutons du panneau).
   const REJECT_AFTER = 5;
   // Repli robuste : 4 propositions successives SANS AUCUNE évolution de la
   // grille (tentatives + ligne de saisie) = le mot est refusé par le jeu.
@@ -164,11 +148,10 @@
     tousLesMots = tousLesMots.filter(m => m !== w);
     motsCandidats = motsCandidats.filter(m => m !== w);
     updateBanBtn();
-    enregistrerNoir(w);
   }
 
   // Mots solutions trouvés en mode infini : exportables pour le banc d'essai
-  // (tools/benchmark.mjs --solutions) et synchronisés vers le dépôt Git.
+  // (tools/benchmark.mjs --solutions) et l'ingestion locale (collecter_tirages.py).
   function enregistrerSolution(word) {
     try {
       const arr = JSON.parse(localStorage.getItem(SOLUTIONS_KEY) || '[]');
@@ -176,195 +159,13 @@
         arr.push(word);
         localStorage.setItem(SOLUTIONS_KEY, JSON.stringify(arr.slice(-5000)));
         updateSolBtn();
-        if (nbNonSynces() >= SYNC_SEUIL) syncTirages();
       }
     } catch (e) { log('⚠️ Impossible d\'enregistrer la solution:', e); }
-  }
-
-  // ---- Sync GitHub (Contents API) ----
-  function chargerToken() {
-    try {
-      let t = null;
-      if (typeof GM_getValue === 'function') t = GM_getValue(TOKEN_KEY, null);
-      if (!t) t = localStorage.getItem(TOKEN_KEY);
-      return t || null;
-    } catch (e) { return null; }
-  }
-
-  function demanderToken() {
-    const actuel = chargerToken();
-    const t = prompt(
-      'Token GitHub (PAT fine-grained, dépôt ' + GITHUB_REPO + ', Contents: RW).\n' +
-      'Il reste dans CE navigateur, ne le partagez pas.\n\n' +
-      (actuel ? 'Un token est déjà configuré. Laisser vide pour le conserver, "x" pour le retirer.' : 'Coller le token :'),
-      ''
-    );
-    if (t === null) return;
-    if (t.toLowerCase() === 'x') {
-      if (typeof GM_setValue === 'function') GM_setValue(TOKEN_KEY, null);
-      localStorage.removeItem(TOKEN_KEY);
-      log('🔑 Token retiré');
-      return;
-    }
-    if (t.trim()) {
-      if (typeof GM_setValue === 'function') GM_setValue(TOKEN_KEY, t.trim());
-      else localStorage.setItem(TOKEN_KEY, t.trim());
-      log('🔑 Token enregistré');
-    }
-  }
-
-  function nbNonSynces() {
-    try {
-      const locaux = JSON.parse(localStorage.getItem(SOLUTIONS_KEY) || '[]');
-      const synces = new Set(JSON.parse(localStorage.getItem(SYNC_KEY) || '[]'));
-      return locaux.filter(w => !synces.has(w)).length;
-    } catch (e) { return 0; }
-  }
-
-  function b64Encode(str) {
-    const octets = new TextEncoder().encode(str);
-    let binaire = '';
-    for (let i = 0; i < octets.length; i += 8192) {
-      binaire += String.fromCharCode(...octets.subarray(i, i + 8192));
-    }
-    return btoa(binaire);
-  }
-  const b64Decode = (b64) => new TextDecoder().decode(Uint8Array.from(atob(b64.replace(/\s/g, '')), c => c.charCodeAt(0)));
-
-  function ghApi(method, corps, chemin) {
-    const cible = chemin || TIRAGES_PATH;
-    const token = chargerToken();
-    if (!token) return Promise.reject(new Error('Pas de token GitHub'));
-    const url = `https://api.github.com/repos/${GITHUB_REPO}/contents/${cible}`;
-    return new Promise((resolve, reject) => {
-      const opts = {
-        method,
-        url: url + `?ref=${TIRAGES_BRANCH}`,
-        headers: {
-          'Authorization': 'Bearer ' + token,
-          'Accept': 'application/vnd.github+json',
-          'Content-Type': 'application/json'
-        },
-        onload: (r) => {
-          try {
-            const data = JSON.parse(r.responseText);
-            if (r.status >= 200 && r.status < 300) resolve(data);
-            else reject(new Error(`GitHub ${r.status}: ${data.message || r.responseText}`));
-          } catch (e) { reject(e); }
-        },
-        onerror: reject
-      };
-      if (corps) {
-        opts.data = JSON.stringify(corps);
-        delete opts.url;
-        opts.url = url;
-      }
-      if (typeof GM_xmlhttpRequest === 'function') GM_xmlhttpRequest(opts);
-      else {
-        fetch(opts.url, { method, headers: opts.headers, body: corps ? opts.data : undefined })
-          .then(r => r.json().then(d => ({ status: r.status, json: d })))
-          .then(({ status, json: d }) => {
-            if (status >= 200 && status < 300) resolve(d);
-            else reject(new Error(`GitHub ${status}: ${d.message || ''}`));
-          }, reject);
-      }
-    });
-  }
-
-  async function syncTirages() {
-    const locaux = solutionsEnregistrees();
-    if (!locaux.length) { log('Rien à synchroniser'); return; }
-    try {
-      let sha = null, distants = [];
-      try {
-        const data = await ghApi('GET');
-        sha = data.sha;
-        distants = b64Decode(data.content).split(/\r?\n/).map(w => w.trim().toLowerCase()).filter(Boolean);
-      } catch (e) {
-        if (!/GitHub 404/.test(e.message)) {
-          log('❌ Sync (lecture):', e.message);
-          return;
-        }
-      }
-      const fusion = [...new Set([...distants, ...locaux])].sort();
-      const nouveaux = fusion.length - distants.length;
-      if (nouveaux === 0) {
-        localStorage.setItem(SYNC_KEY, JSON.stringify(locaux));
-        localStorage.setItem(SYNC_TIME_KEY, String(Date.now()));
-        log('✅ Tirages déjà à jour sur GitHub');
-        return;
-      }
-      const corps = {
-        message: `Collecte Tusmo : +${nouveaux} tirages (${fusion.length} au total)`,
-        content: b64Encode(fusion.join('\n') + '\n'),
-        branch: TIRAGES_BRANCH
-      };
-      if (sha) corps.sha = sha;
-      await ghApi('PUT', corps);
-      localStorage.setItem(SYNC_KEY, JSON.stringify(locaux));
-      localStorage.setItem(SYNC_TIME_KEY, String(Date.now()));
-      updateSyncBtn();
-      log(`⬆️ ${nouveaux} tirages envoyés sur GitHub (${fusion.length} au total)`);
-    } catch (e) {
-      log('❌ Sync tirages:', e.message);
-    }
   }
 
   function solutionsEnregistrees() {
     try { return JSON.parse(localStorage.getItem(SOLUTIONS_KEY) || '[]'); }
     catch (e) { return []; }
-  }
-
-  // ---- Liste noire (mots refusés par le jeu) ----
-  function noirsEnAttente() {
-    try { return JSON.parse(localStorage.getItem(NOIRS_PENDING_KEY) || '[]'); }
-    catch (e) { return []; }
-  }
-
-  function enregistrerNoir(word) {
-    try {
-      const arr = noirsEnAttente();
-      if (!arr.includes(word)) {
-        arr.push(word);
-        localStorage.setItem(NOIRS_PENDING_KEY, JSON.stringify(arr));
-      }
-    } catch (e) { log('⚠️ Liste noire locale:', e); }
-    syncNoirs();
-  }
-
-  async function syncNoirs() {
-    const enAttente = noirsEnAttente();
-    if (!enAttente.length) return;
-    try {
-      let sha = null, distants = [];
-      try {
-        const data = await ghApi('GET', null, NOIRS_PATH);
-        sha = data.sha;
-        distants = b64Decode(data.content).split(/\r?\n/).map(w => w.trim().toLowerCase()).filter(Boolean);
-      } catch (e) {
-        if (!/GitHub 404/.test(e.message)) {
-          log('❌ Sync noirs (lecture):', e.message);
-          return;
-        }
-      }
-      const fusion = [...new Set([...distants, ...enAttente])].sort();
-      const nouveaux = fusion.length - distants.length;
-      if (nouveaux === 0) {
-        localStorage.setItem(NOIRS_PENDING_KEY, '[]');
-        return;
-      }
-      const corps = {
-        message: `Liste noire Tusmo : +${nouveaux} mot(s) refusé(s) par le jeu`,
-        content: b64Encode(fusion.join('\n') + '\n'),
-        branch: TIRAGES_BRANCH
-      };
-      if (sha) corps.sha = sha;
-      await ghApi('PUT', corps, NOIRS_PATH);
-      localStorage.setItem(NOIRS_PENDING_KEY, '[]');
-      log(`🚫 ${nouveaux} mot(s) envoyé(s) sur data/mots_noirs.txt (${fusion.length} au total)`);
-    } catch (e) {
-      log('❌ Sync liste noire:', e.message);
-    }
   }
 
   // ============================================================
@@ -1226,31 +1027,16 @@
   }
 
   // ==================== UI PANEL ====================
-  let autoBtn, pauseBtn, banBtn, solBtn, syncBtn;
+  let autoBtn, pauseBtn, banBtn, solBtn;
 
   function updateSolBtn() {
     if (solBtn) solBtn.textContent = `📋 ${solutionsEnregistrees().length} solutions`;
-    updateSyncBtn();
-  }
-
-  function updateSyncBtn() {
-    if (syncBtn) syncBtn.textContent = `⬆️ Sync (${nbNonSynces()})`;
   }
 
   // Ligne d'état de la collecte, affichée en tête du panneau.
   function etatCollecte() {
     const n = solutionsEnregistrees().length;
-    const attente = nbNonSynces();
-    let txt = `📋 ${n} collecté(s) · ⬆️ ${attente} en attente`;
-    if (!chargerToken()) txt += ' · 🔑 absent';
-    const t = parseInt(localStorage.getItem(SYNC_TIME_KEY) || '0');
-    if (t) {
-      const d = new Date(t);
-      const hh = String(d.getHours()).padStart(2, '0');
-      const mm = String(d.getMinutes()).padStart(2, '0');
-      txt += ` · sync ${hh}:${mm}`;
-    }
-    return txt;
+    return `📋 ${n} collecté(s) · 🚫 ${motsInterdits.size} interdit(s) (local)`;
   }
 
   function updateBanBtn() {
@@ -1262,7 +1048,7 @@
     panel.style.cssText = `position:fixed;top:10px;right:10px;z-index:99999;background:#1e1e2e;color:#fff;padding:10px 14px;border-radius:10px;font:13px/1.5 monospace;max-width:350px;box-shadow:0 4px 14px rgba(0,0,0,.4)`;
 
     const title = document.createElement('div');
-    title.textContent = 'Tusmo Collector v6.9';
+    title.textContent = 'Tusmo Collector v7.0';
     title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move';
 
     const state = document.createElement('div');
@@ -1335,15 +1121,31 @@
     }, '#2e9e4f');
     btnRow1.appendChild(solBtn);
 
-    syncBtn = mkBtn(`⬆️ Sync (${nbNonSynces()})`, () => {
-      syncBtn.textContent = '⬆️ Sync…';
-      Promise.all([syncTirages(), syncNoirs()]).then(updateSyncBtn);
+    // Reset local : vide les tirages collectés ET la liste noire si le bot
+    // a enregistré/banni un mot par erreur. Redémarre proprement une collecte.
+    const resetBtn = mkBtn('♻ Reset', () => {
+      const nSol = solutionsEnregistrees().length;
+      const nNoirs = motsInterdits.size;
+      if (!nSol && !nNoirs) return;
+      const apercuNoirs = [...motsInterdits].slice(0, 10).join(', ') + (nNoirs > 10 ? '…' : '');
+      if (confirm(
+        'Vider les listes locales ?\n\n' +
+        `• ${nSol} tirage(s) collecté(s)\n` +
+        `• ${nNoirs} mot(s) interdit(s) (liste noire)\n${apercuNoirs}\n\n` +
+        'Cette action est définitive (les listes du dépôt ne sont pas touchées).'
+      )) {
+        localStorage.removeItem(SOLUTIONS_KEY);
+        if (typeof GM_setValue === 'function') GM_setValue(FORBIDDEN_KEY, null);
+        localStorage.removeItem(FORBIDDEN_KEY);
+        motsInterdits.clear();
+        rejectedWords.clear();
+        updateSolBtn();
+        updateBanBtn();
+        chargerMots().then(refresh);
+        log('♻ Listes locales réinitialisées');
+      }
     }, '#8e44ad');
-    btnRow1.appendChild(syncBtn);
-
-    const tokenBtn = mkBtn('🔑', () => demanderToken(), '#7f8c8d');
-    tokenBtn.style.flex = '0 0 34px';
-    btnRow1.appendChild(tokenBtn);
+    btnRow1.appendChild(resetBtn);
 
     const modeBtn = mkBtn(`Mode: ${MODE}`, () => {
       MODE = MODE === 'read' ? 'suggest' : (MODE === 'suggest' ? 'auto' : (MODE === 'auto' ? 'boting' : 'read'));
