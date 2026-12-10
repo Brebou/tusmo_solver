@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Solver v6.5 
 // @namespace    https://tusmo.fr/
-// @version      6.7
+// @version      6.9
 // @description  Solveur Tusmo : détection robuste, bannissement par compteur de propositions (Entrée), ouvreurs précalculés puis eatt avec garantie de victoire
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -74,6 +74,9 @@
   let essaisSansEvolution = 0;   // propositions consécutives sans évolution de la grille
   let signatureReference = null; // signature de la grille lors de la précédente proposition
   let motEnTest = null;          // mot suivi par le compteur sans évolution
+  let rejetsToast = 0;           // toasts « mot inconnu » détectés depuis le début de la manche
+  let toastAvantEnvoi = 0;       // valeur de rejetsToast au moment de l'envoi du mot courant
+  let dernierToast = 0;          // anti-doublon (le toast peut rester visible à l'écran)
   let feedbackCache = new Map();
 
   // ==================== UTILS ====================
@@ -237,6 +240,7 @@
       try { bg = getComputedStyle(el).backgroundColor; } catch (e) { continue; }
       const m = bg && bg.match(/[\d.]+/g);
       if (!m || m.length < 3) continue;
+      if (m.length >= 4 && Number(m[3]) === 0) continue;  // fond transparent = aucun état (ligne de saisie non colorée)
       const [r, g, b] = m.map(Number);
       if (r > 90 && g > 120 && b < 120) return 2;         // jaune / ocre
       if (r > 120 && r > g + 40 && r > b + 40) return 1;   // rouge (bien placée)
@@ -369,9 +373,15 @@
       if (startLetter === null && letters[0]) startLetter = letters[0];
       const word = letters.join('');
       const states = row.map(c => cellState(c.el));
-      if (states.includes(-2)) {
-        // ligne de saisie en cours → pas une tentative, mais on mémorise
-        // son contenu (lettres restées après un refus de Tusmo)
+      // Ligne de saisie = jamais une tentative (on mémorise son contenu
+      // pour ne PAS filtrer les candidats avec). Trois formes :
+      //  - curseur actif (-2) ;
+      //  - lettres sans AUCUN état coloré (fond transparent après un refus) ;
+      //  - seule la 1re lettre colorée : elle est rouge D'ORIGINE dans la
+      //    ligne de saisie (lettre imposée) — une tentative validée a
+      //    TOUTES ses cases colorées.
+      const seulePremiereColoree = states[0] === 1 && states.slice(1).every(s => s < 0);
+      if (states.includes(-2) || (word.length > 1 && (seulePremiereColoree || !states.some(s => s >= 0)))) {
         activeLine = word;
         continue;
       }
@@ -914,6 +924,8 @@
           essaisSansEvolution = 0;
           signatureReference = null;
           motEnTest = null;
+          rejetsToast = 0;
+          toastAvantEnvoi = 0;
           feedbackCache.clear();
           cacheGuess = { cle: null, mot: null };
           if (newWordDetected) {
@@ -1025,7 +1037,11 @@
       // en mémoire → resoumis à la manche suivante → spam sans fin.
       if (lastSentWord) {
         const wordInAttempts = grid.attempts.some(a => a.word === lastSentWord);
-        if (!wordInAttempts) {
+        // Les lettres sont toujours dans la ligne de saisie → le mot n'est
+        // PAS validé (il ne doit ni être traité comme tel, ni filtrer les
+        // candidats) : on passe par le chemin refus/reproposition.
+        const encoreEnSaisie = grid.activeLine === lastSentWord;
+        if (!wordInAttempts || encoreEnSaisie) {
           // Le mot envoyé n'est pas (encore) validé. Détection du refus par
           // OBSERVATION de la grille, pas par un compteur d'Entrée (celui-ci
           // était remis à zéro par la moindre lecture ratée → boucle de rejet
@@ -1039,7 +1055,11 @@
             signatureReference = sig;
             essaisSansEvolution = 1;
           }
-          if (essaisSansEvolution >= SANS_EVOLUTION_MAX) {
+          const toastsMot = rejetsToast - toastAvantEnvoi;
+          // 2 toasts pour le même mot = refus serveur définitif (le toast
+          // « mot inconnu » n'apparaît que sur un rejet) ; le compteur
+          // « sans évolution » reste le filet de secours.
+          if (essaisSansEvolution >= SANS_EVOLUTION_MAX || toastsMot >= 2) {
             bannirMot(lastSentWord);
             await clearCurrentLine();
             lastSentWord = null;
@@ -1050,7 +1070,9 @@
             // Sinon on laisse un peu de temps à la validation puis,
             // si le mot n'est toujours pas là, on le REPROPOSE :
             // une nouvelle proposition = un nouvel appui sur Entrée.
-            await new Promise(r => setTimeout(r, MODE === 'boting' ? 300 : 800));
+            // Toast déjà vu pour ce mot = refus certain : on repropose
+            // sans attendre une validation qui ne viendra pas.
+            await new Promise(r => setTimeout(r, toastsMot >= 1 ? 50 : (MODE === 'boting' ? 300 : 800)));
             const g2 = readGrid();
             // Lecture ratée (g2 null) ≠ manche terminée : on ne conclut rien,
             // les compteurs de refus restent intacts.
@@ -1150,6 +1172,7 @@
       }
 
       seenWords.add(nextGuess);
+      toastAvantEnvoi = rejetsToast;
       lastSentWord = nextGuess;
       log(`✅ Je joue: ${nextGuess} (proposition 1/${REJECT_AFTER})`);
       await typeWord(nextGuess)();
@@ -1181,7 +1204,7 @@
     panel.style.cssText = `position:fixed;top:10px;right:10px;z-index:99999;background:#1e1e2e;color:#fff;padding:10px 14px;border-radius:10px;font:13px/1.5 monospace;max-width:350px;box-shadow:0 4px 14px rgba(0,0,0,.4)`;
 
     const title = document.createElement('div');
-    title.textContent = 'Tusmo Solver v6.7 ';
+    title.textContent = 'Tusmo Solver v6.9 ';
     title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move';
 
     const state = document.createElement('div');
@@ -1371,6 +1394,22 @@
       attributes: true,
       characterData: true
     });
+    // Toast de refus : petit bandeau jaune « mot inconnu » (aucun flash dans
+    // la grille) — signal serveur définitif, plus fiable que la grille.
+    new MutationObserver((muts) => {
+      for (const m of muts) {
+        for (const n of m.addedNodes) {
+          if (n.nodeType !== 1) continue;
+          const t = (n.textContent || '').trim().toLowerCase();
+          if (!t || t.length > 40 || !t.includes('inconnu')) continue;
+          const now = Date.now();
+          if (now - dernierToast < 500) continue;
+          dernierToast = now;
+          rejetsToast++;
+          if (lastSentWord) log(`🟡 « ${t} » → ${lastSentWord} refusé par le serveur`);
+        }
+      }
+    }).observe(document.body, { childList: true, subtree: true });
     log('Prêt. Mode:', MODE, '| Mots:', tousLesMots.length);
   }
 
