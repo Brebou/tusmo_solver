@@ -25,6 +25,10 @@
 //   --bits N                       bits d'information supposés par coup pour le
 //                                  critère eatt (défaut 8)
 //   --no-freq                      désactive le départage par fréquence
+//   --freq-bias X                  biais de fréquence FIXE (défaut : dynamique)
+//   --bias-open X --bias-mid Y     programme dynamique personnalisé (coup 1 / coups 2+)
+//   --prior-alpha X                force du prior bayésien de fréquence (eatt-prior)
+//   --warmup N                     parties d'échauffement non chronométrées par algo
 //   --seed N                       graine du générateur (défaut 42)
 //   --out FICHIER                  rapport JSON
 
@@ -47,7 +51,7 @@ function mulberry32(seed) {
 }
 
 function parseArgs(argv) {
-  const args = { list: 'coeur', solList: null, n: 200, algos: 'current,eatt,openers1-eatt', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, out: null, bits: 8, freq: true, trace: false, freqBias: null };
+  const args = { list: 'coeur', solList: null, n: 200, algos: 'current,eatt,openers1-eatt', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, out: null, bits: 8, freq: true, trace: false, freqBias: null, biasOpen: 0.01, biasMid: 0.1, priorAlpha: 0.5, warmup: 15 };
   for (let i = 2; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === '--list') args.list = argv[++i];
@@ -63,6 +67,11 @@ function parseArgs(argv) {
     else if (flag === '--bits') args.bits = parseFloat(argv[++i]);
     else if (flag === '--no-freq') args.freq = false;
     else if (flag === '--freq-bias') args.freqBias = parseFloat(argv[++i]); // null = programme dynamique
+    else if (flag === '--bias-open') args.biasOpen = parseFloat(argv[++i]);
+    else if (flag === '--bias-mid') args.biasMid = parseFloat(argv[++i]);
+    else if (flag === '--prior-alpha') args.priorAlpha = parseFloat(argv[++i]);
+    else if (flag === '--warmup') args.warmup = parseInt(argv[++i], 10);
+    else if (flag === '--limit') args.limit = parseInt(argv[++i], 10); // sous-ensemble du fichier --solutions
     else if (flag === '--trace') args.trace = true;
     else { console.error(`Option inconnue : ${flag}`); process.exit(1); }
   }
@@ -261,18 +270,33 @@ function entropyWord(pool, remaining, k, maxPairs, freq) {
 // restants après ce coup — sinon la ligne risque une perte évitable (cas des
 // grappes de mots quasi identiques, cf. relayates/relatates/…).
 const TOUT_VERT = null; // calculé par appel selon k
-// Biais de fréquence : null = programme dynamique (0.01 à l'ouverture, 0.1 à
-// partir du coup 2, comme le solveur) ; --freq-bias X fixe une valeur.
+// Biais de fréquence : null = programme dynamique (biasOpen à l'ouverture,
+// biasMid à partir du coup 2) ; --freq-bias X fixe une valeur.
 let FREQ_BIAS = null;
+let BIAS_OPEN = 0.01;
+let BIAS_MID = 0.1;
 
 function biaisDeFreq(attemptsLeft) {
   if (FREQ_BIAS !== null) return FREQ_BIAS;
   const coup = MAX_ATTEMPTS - attemptsLeft;
-  return coup <= 0 ? 0.01 : 0.1;
+  return coup <= 0 ? BIAS_OPEN : BIAS_MID;
 }
 
-function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99) {
+// Prior bayésien de fréquence : poids d'une solution de rang r (1 = la plus
+// fréquente). w ∝ 1 / (r ^ alpha) — alpha = 0 → uniforme (eatt classique) ;
+// alpha = 1 → Zipf pur. Mots absents de la liste : rang de substitution.
+const RANG_INCONNU = 60000;
+
+function poidsPrior(freq, mot, alpha) {
+  const r = freq ? (freq.get(mot) ?? RANG_INCONNU) : 1;
+  return 1 / Math.pow(r, alpha);
+}
+
+function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99, cfg = {}) {
   if (!remaining.length) return null;
+  const garantie = cfg.guarantee !== false;
+  const candBonus = cfg.candBonus !== false;
+  const priorAlpha = cfg.prior ? cfg.priorAlpha : 0;
   const W = prefiltrer(pool, remaining, k, maxPairs);
   const nClasses = 3 ** k;
   const classes = new Int32Array(nClasses);
@@ -294,6 +318,17 @@ function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99) {
       if (r !== undefined && r < rangBest) rangBest = r;
     }
   }
+  // Prior bayésien : poids par solution, somme totale pour normaliser.
+  let sommePoids = 0;
+  let poidsGuess = null;
+  if (priorAlpha > 0) {
+    poidsGuess = new Map();
+    for (const s of remaining) {
+      const w = poidsPrior(freq, s.w, priorAlpha);
+      poidsGuess.set(s.w, w);
+      sommePoids += w;
+    }
+  }
   let best = null, bestE = Infinity, bestRank = Infinity;
   let bestSafe = null, bestSafeE = Infinity, bestSafeRank = Infinity;
   const EPS = 0.01;
@@ -303,14 +338,35 @@ function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99) {
     for (const s of remaining) classes[feedbackCode(mCodes, s.codes, k)]++;
     let E = 1;
     let maxLose = 0;
-    for (let c = 0; c < nClasses; c++) {
-      const cnt = classes[c];
-      if (!cnt) continue;
-      E += (cnt * invN) * f(cnt);
-      if (c !== toutVert && cnt > maxLose) maxLose = cnt;
+    if (priorAlpha > 0) {
+      // E pondéré : les tailles effectives de classes et la proba de victoire
+      // sont pondérées par le prior ; maxLose reste en effectif BRUT (pire cas
+      // réel) pour ne jamais casser la garantie de victoire.
+      const poidsClasse = new Float64Array(nClasses);
+      for (const s of remaining) {
+        const code = feedbackCode(mCodes, s.codes, k);
+        classes[code]++;
+        poidsClasse[code] += poidsGuess.get(s.w);
+      }
+      for (let c = 0; c < nClasses; c++) {
+        const cnt = classes[c];
+        if (!cnt) continue;
+        const effN = poidsClasse[c] * (N / sommePoids); // taille effective
+        E += (poidsClasse[c] / sommePoids) * f(effN);
+        if (c !== toutVert && cnt > maxLose) maxLose = cnt;
+      }
+      if (candidats.has(m.w)) E -= poidsGuess.get(m.w) / sommePoids;
+    } else {
+      for (const s of remaining) classes[feedbackCode(mCodes, s.codes, k)]++;
+      for (let c = 0; c < nClasses; c++) {
+        const cnt = classes[c];
+        if (!cnt) continue;
+        E += (cnt * invN) * f(cnt);
+        if (c !== toutVert && cnt > maxLose) maxLose = cnt;
+      }
+      if (candBonus && candidats.has(m.w)) E -= invN;
     }
-    const garanti = maxLose <= attemptsLeft - 1;
-    if (candidats.has(m.w)) E -= invN;
+    const garanti = !garantie || maxLose <= attemptsLeft - 1;
     const rank = freq ? (freq.get(m.w) ?? 1000000) : 0;
     let Eaj = E;
     if (rangBest !== Infinity) {
@@ -330,7 +386,7 @@ function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99) {
       bestE = Math.min(bestE, Eaj); bestRank = rank; best = m;
     }
   }
-  return bestSafe !== null ? bestSafe : best;
+  return (garantie && bestSafe !== null) ? bestSafe : best;
 }
 
 // Ouvreurs précalculés (tools/openers.mjs) : le 1er et 2e mot sont des
@@ -383,13 +439,29 @@ const STRATEGIES = {
     pick: ({ pool, remaining, k, maxPairs, freq }) => entropyWord(pool, remaining, k, maxPairs, freq),
   },
   eatt: {
-    pick: ({ pool, remaining, attemptsLeft, k, maxPairs, bits, freq }) => eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq),
+    cfg: {},
+    pick: ({ pool, remaining, attemptsLeft, k, maxPairs, bits, freq, algoCfg }) => eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, algoCfg),
   },
-  'openers1-eatt': {
-    // 1er coup : ouverture précalculée (coût nul). 2e coup : mot précalculé si la
-    // classe de feedback est une des 10 plus probables (décision à coût nul),
-    // sinon décision live (classes rares = peu de candidats = rapide). Puis eatt.
-    pick: ({ pool, remaining, attempts, attemptsLeft, k, maxPairs, bits, freq, lettre, dernierCode }) => {
+  'eatt-noguarantee': {
+    // eatt SANS la restriction de fin de partie (isole son coût/bénéfice).
+    cfg: { guarantee: false },
+    pick: ({ pool, remaining, attemptsLeft, k, maxPairs, bits, freq, algoCfg }) => eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, algoCfg),
+  },
+  'eatt-nocand': {
+    // eatt SANS le bonus -1/N de victoire immédiate (isole son apport).
+    cfg: { candBonus: false },
+    pick: ({ pool, remaining, attemptsLeft, k, maxPairs, bits, freq, algoCfg }) => eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, algoCfg),
+  },
+  'eatt-prior': {
+    // eatt avec prior bayésien de fréquence sur les candidats restants.
+    cfg: { prior: true },
+    pick: ({ pool, remaining, attemptsLeft, k, maxPairs, bits, freq, algoCfg, priorAlpha }) =>
+      eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, { ...algoCfg, priorAlpha }),
+  },
+  'openers1-prior': {
+    // Production + prior bayésien : ouvreurs aux coups 1-2, eatt pondéré ensuite.
+    cfg: { prior: true },
+    pick: ({ pool, remaining, attempts, attemptsLeft, k, maxPairs, bits, freq, algoCfg, lettre, dernierCode, priorAlpha }) => {
       if (attempts.length === 0) {
         const w1 = motDeTable(TABLE_OUVREURS, k, lettre, pool);
         if (w1) return w1;
@@ -398,7 +470,36 @@ const STRATEGIES = {
         const w2 = motDeClasse(TABLE_OUVREURS, k, lettre, dernierCode, pool);
         if (w2) return w2;
       }
-      return eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq);
+      return eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, { ...algoCfg, priorAlpha });
+    },
+  },
+  'openers1only-eatt': {
+    // Ouvreur précalculé au coup 1 seulement, décision live dès le coup 2
+    // (isole l'apport de la table de classes du 2e coup).
+    cfg: {},
+    pick: ({ pool, remaining, attempts, attemptsLeft, k, maxPairs, bits, freq, algoCfg, lettre }) => {
+      if (attempts.length === 0) {
+        const w1 = motDeTable(TABLE_OUVREURS, k, lettre, pool);
+        if (w1) return w1;
+      }
+      return eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, algoCfg);
+    },
+  },
+  'openers1-eatt': {
+    // 1er coup : ouverture précalculée (coût nul). 2e coup : mot précalculé si la
+    // classe de feedback est une des 10 plus probables (décision à coût nul),
+    // sinon décision live (classes rares = peu de candidats = rapide). Puis eatt.
+    cfg: {},
+    pick: ({ pool, remaining, attempts, attemptsLeft, k, maxPairs, bits, freq, algoCfg, lettre, dernierCode }) => {
+      if (attempts.length === 0) {
+        const w1 = motDeTable(TABLE_OUVREURS, k, lettre, pool);
+        if (w1) return w1;
+      }
+      if (attempts.length === 1 && dernierCode !== null) {
+        const w2 = motDeClasse(TABLE_OUVREURS, k, lettre, dernierCode, pool);
+        if (w2) return w2;
+      }
+      return eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, algoCfg);
     },
   },
 };
@@ -408,12 +509,12 @@ let TABLE_OUVREURS = null;
 // Garantie de victoire : si candidats restants ≤ coups disponibles, ne jouer que
 // des candidats — chaque candidat joué et perdu s'élimine lui-même, donc la
 // solution est trouvée au plus tard au dernier coup disponible.
-function eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq) {
+function eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, cfg) {
   if (remaining.length <= attemptsLeft) {
     if (remaining.length === 1) return remaining[0];
-    return eattWord(remaining, remaining, k, maxPairs, bits, freq, attemptsLeft);
+    return eattWord(remaining, remaining, k, maxPairs, bits, freq, attemptsLeft, cfg);
   }
-  return eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft);
+  return eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft, cfg);
 }
 
 // ==================== SIMULATION D'UNE PARTIE ====================
@@ -444,6 +545,13 @@ function percentile(times, p) {
   return s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))];
 }
 
+function statsTemps(d) {
+  if (!d.length) return { moy: 0, med: 0, std: 0, p95: 0, max: 0 };
+  const moy = d.reduce((a, b) => a + b, 0) / d.length;
+  const varr = d.reduce((a, b) => a + (b - moy) * (b - moy), 0) / d.length;
+  return { moy, med: percentile(d, 50), std: Math.sqrt(varr), p95: percentile(d, 95), max: percentile(d, 100) };
+}
+
 async function main() {
   const args = parseArgs(process.argv);
   const chemin = cheminListe(args.list);
@@ -466,6 +574,7 @@ async function main() {
     const dict = new Map(candList.map(m => [m.w, m]));
     const bruts = fs.readFileSync(args.solutions, 'utf8').split(/\r?\n/).map(w => w.trim().toLowerCase()).filter(Boolean);
     solutions = [...new Set(bruts)].map(w => dict.get(w)).filter(Boolean);
+    if (args.limit) solutions = solutions.slice(0, args.limit);
     console.error(`Solutions rejouées : ${solutions.length}/${new Set(bruts).size} dans la liste des candidats`);
   } else {
     let candidates = candList;
@@ -498,8 +607,10 @@ async function main() {
 
   const freq = chargerFreq(args.freq);
   if (freq) console.error(`Fréquences : ${freq.size} mots (départage des quasi-ex æquo)`);
-  const opts = { maxPairs: args.maxPairs, bits: args.bits, freq };
+  const opts = { maxPairs: args.maxPairs, bits: args.bits, freq, priorAlpha: args.priorAlpha };
   FREQ_BIAS = args.freqBias;
+  BIAS_OPEN = args.biasOpen;
+  BIAS_MID = args.biasMid;
 
   const algoNoms = args.algos.split(',').map(s => s.trim()).filter(Boolean);
   const inconnus = algoNoms.filter(a => !STRATEGIES[a]);
@@ -512,12 +623,21 @@ async function main() {
   for (const algo of algoNoms) {
     const pickFn = STRATEGIES[algo].pick;
     const r = resultats[algo];
+    // Échauffement JIT : les premières décisions du premier algo paieraient
+    // sinon la compilation à chaud (biais d'ordre entre algorithmes).
+    if (args.warmup > 0) {
+      const warmSols = solutions.slice(0, Math.min(args.warmup, solutions.length));
+      for (const sol of warmSols) {
+        const cle = `${sol.w.length}${sol.w[0]}`;
+        simuler(sol, pools.get(cle), cands.get(cle), sol.w.length, pickFn, { ...opts, algoCfg: STRATEGIES[algo].cfg || {} });
+      }
+    }
     const t0 = performance.now();
     for (const sol of solutions) {
       const cle = `${sol.w.length}${sol.w[0]}`;
       const pool = pools.get(cle);
       const cand = cands.get(cle);
-      const partie = simuler(sol, pool, cand, sol.w.length, pickFn, opts);
+      const partie = simuler(sol, pool, cand, sol.w.length, pickFn, { ...opts, algoCfg: STRATEGIES[algo].cfg || {} });
       r.parties.push(partie);
       r.decisionsMs.push(...partie.decisions);
       if (args.trace && !partie.win) {
@@ -530,42 +650,47 @@ async function main() {
 
   const rapport = { parametres: args, liste: chemin, solListe: cheminSol, nbSolutions: solutions.length, resultats: {} };
   console.log(`\n${solutions.length} mots à résoudre${args.solutions ? ' (rejoués)' : ` (graine ${args.seed})`} — guesses ${path.basename(chemin)}${cheminSol ? ` / candidats ${path.basename(cheminSol)}` : ''}\n`);
-  console.log('algo          victoires  coups.moy(gagnés)  1 coup  ≤2  ≤3  perdus  décision.moy  p95     total');
-  console.log('-------------- ---------- ------------------ ------- --- --- ------- ------------- ------- --------');
+  console.log('algo             victoires  coups.g  coups.tous  1coup  ≤2   ≤3   perdus |   vitesse ms : moy    méd    écart    p95     max');
+  console.log('----------------- ---------  -------  ----------  ------ ---- ---- ------- | --------------- ----- ------ ------ ------ -------');
   for (const algo of algoNoms) {
     const parties = resultats[algo].parties;
     const wins = parties.filter(p => p.win);
     const avgWin = wins.length ? wins.reduce((a, p) => a + p.attempts, 0) / wins.length : 0;
+    // Moyenne sur TOUTES les parties : une perte coûte MAX_ATTEMPTS+1 coups.
+    const avgTous = parties.reduce((a, p) => a + (p.win ? p.attempts : MAX_ATTEMPTS + 1), 0) / parties.length;
     const hist = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, perdu: 0 };
     for (const p of parties) {
       if (p.win) hist[p.attempts]++;
       else hist.perdu++;
     }
     const d = resultats[algo].decisionsMs;
-    const moy = d.reduce((a, b) => a + b, 0) / (d.length || 1);
+    const st = statsTemps(d);
     const ligne = {
       parties: parties.length,
       victoires: wins.length,
       tauxVictoire: wins.length / parties.length,
       coupsMoyensGagnants: avgWin,
+      coupsMoyensTous: avgTous,
       histogramme: hist,
       horsListe: parties.filter(p => p.raison === 'hors_liste').length,
       decisions: d.length,
-      decisionMoyMs: moy,
-      decisionP95Ms: percentile(d, 95),
-      decisionMaxMs: percentile(d, 100),
+      decisionMoyMs: st.moy,
+      decisionMedMs: st.med,
+      decisionStdMs: st.std,
+      decisionP95Ms: st.p95,
+      decisionMaxMs: st.max,
       tempsTotalMs: resultats[algo].tempsTotalMs,
     };
     rapport.resultats[algo] = ligne;
     console.log(
-      algo.padEnd(13) +
+      algo.padEnd(17) +
       String(wins.length).padStart(6) + '/' + String(parties.length).padEnd(4) +
-      avgWin.toFixed(3).padStart(13) + '   ' +
-      String(hist[1]).padStart(6) + String(hist[1] + hist[2]).padStart(4) + String(hist[1] + hist[2] + hist[3]).padStart(4) +
-      String(hist.perdu).padStart(8) +
-      (moy * 1000).toFixed(0).padStart(9) + 'µs' +
-      (percentile(d, 95) * 1000).toFixed(0).padStart(6) + 'µs' +
-      (resultats[algo].tempsTotalMs / 1000).toFixed(1).padStart(7) + 's'
+      avgWin.toFixed(3).padStart(8) + avgTous.toFixed(3).padStart(11) + '  ' +
+      String(hist[1]).padStart(6) + String(hist[1] + hist[2]).padStart(5) + String(hist[1] + hist[2] + hist[3]).padStart(5) +
+      String(hist.perdu).padStart(8) + ' |   '
+      + (st.moy * 1000).toFixed(1).padStart(7) + (st.med * 1000).toFixed(1).padStart(8) +
+      (st.std * 1000).toFixed(1).padStart(8) + (st.p95 * 1000).toFixed(0).padStart(8) +
+      (st.max * 1000).toFixed(0).padStart(8)
     );
   }
   console.log(`\nTemps total du banc : ${(tGlobal / 1000).toFixed(1)}s`);
