@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Solver v6.5 
 // @namespace    https://tusmo.fr/
-// @version      7.2
+// @version      7.3
 // @description  Solveur Tusmo : détection robuste, bannissement par compteur de propositions (Entrée), ouvreurs précalculés puis eatt avec garantie de victoire
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -37,10 +37,14 @@
   // Budget |W|×|S| du préfiltrage eatt et granularité de f(N) = 1 + log2(N)/bits
   const MAX_PAIRS = 3000000;
   const EATT_BITS = 8;
-  // Biais de fréquence : le score (E, minimisé) d'un mot rare est majoré jusqu'à
-  // (1 + EATT_FREQ_BIAS) ×, celui du mot le plus fréquent encore possible reste
-  // à 1 × — les mots courants sont favorisés sans casser la garantie de victoire.
-  const EATT_FREQ_BIAS = 0.05;
+  // Biais de fréquence DYNAMIQUE : le score (E, minimisé) d'un mot rare est
+  // majoré jusqu'à (1 + biais) ×, celui du mot le plus fréquent encore possible
+  // reste à 1 ×. À l'ouverture (coup 1) le biais est quasi nul — l'ouverture
+  // est trop déterminante pour sacrifier de l'information au « mot probable » ;
+  // à partir du coup 2 l'information déjà récoltée oriente vers les mots
+  // plausibles, on peut donc renforcer le biais. Sans casser la garantie.
+  const EATT_FREQ_BIAS_OUVERTURE = 0.01;  // coup 1
+  const EATT_FREQ_BIAS = 0.1;             // coups 2+
   const SOLUTIONS_KEY = 'tusmo_solutions_infini';
   const CANDIDATE_BONUS = 1.2;
   const MAX_ATTEMPTS = 6;
@@ -833,9 +837,12 @@
     const candidats = new Set(remaining);
     const f = (n) => (n <= 1 ? 1 : 1 + Math.log2(n) / EATT_BITS);
     const rang = (m) => FREQ ? (FREQ.get(m) ?? 1000000) : 0;
+    // Coup courant : 0 = ouverture (biais quasi nul), ≥ 1 = biais renforcé.
+    const coup = MAX_ATTEMPTS - attemptsLeft;
+    const biais = coup <= 0 ? EATT_FREQ_BIAS_OUVERTURE : EATT_FREQ_BIAS;
     // Rang du mot le plus fréquent encore possible : référence du biais.
     let rangBest = Infinity;
-    if (FREQ && EATT_FREQ_BIAS > 0) {
+    if (FREQ && biais > 0) {
       for (const s of remaining) {
         const r = FREQ.get(s);
         if (r !== undefined && r < rangBest) rangBest = r;
@@ -860,11 +867,11 @@
       if (candidats.has(m)) E -= invN;
       const r = rang(m);
       // Score ajusté : pénalité croissante avec la rareté relative au mot le
-      // plus fréquent encore possible (facteur 1 × pour lui, jusqu'à 1.5 ×).
+      // plus fréquent encore possible (facteur 1 × pour lui, jusqu'à (1 + biais) ×).
       let Eaj = E;
       if (rangBest !== Infinity) {
         const ratio = r <= rangBest ? 1 : rangBest / r;
-        Eaj = E * (1 + EATT_FREQ_BIAS * (1 - ratio));
+        Eaj = E * (1 + biais * (1 - ratio));
       }
       if (garanti) {
         if (bestSafe === null || Eaj < bestSafeE - EPS) { bestSafeE = Eaj; bestSafeRang = r; bestSafe = m; }
@@ -1181,13 +1188,25 @@
           // 2 toasts pour le même mot = refus serveur définitif (le toast
           // « mot inconnu » n'apparaît que sur un rejet) ; le compteur
           // « sans évolution » reste le filet de secours.
-          if (essaisSansEvolution >= SANS_EVOLUTION_MAX || toastsMot >= 2) {
+          // 3 signaux de refus, il suffit d'un seul : grille figée, toasts
+          // « mot inconnu », ou REJECT_AFTER propositions (Entrée) sans
+          // validation — ce dernier compteur est immunisé contre une lecture
+          // de grille instable (signature qui oscille = compteur d'essais
+          // réinitialisé en boucle = jamais de ban = reproposition infinie).
+          if (essaisSansEvolution >= SANS_EVOLUTION_MAX || toastsMot >= 2 || proposalCount >= REJECT_AFTER) {
             bannirMot(lastSentWord);
             await clearCurrentLine();
             lastSentWord = null;
             proposalCount = 0;
             essaisSansEvolution = 0;
             signatureReference = null;
+            motEnTest = null;
+            // Réarmer le compteur de stagnation : le mot refusé n'est jamais
+            // devenu une tentative, la grille n'a donc pas changé — sans ce
+            // réarmement, la boucle « effacement forcé » tournait en rond
+            // et le bot ne reproposait plus jamais rien (bloqué après chaque
+            // bannissement).
+            lastAttemptCount = -1;
           } else {
             // Sinon on laisse un peu de temps à la validation puis,
             // si le mot n'est toujours pas là, on le REPROPOSE :
@@ -1333,7 +1352,7 @@
     panel.style.cssText = `position:fixed;top:10px;right:10px;z-index:99999;background:#1e1e2e;color:#fff;padding:10px 14px;border-radius:10px;font:13px/1.5 monospace;max-width:350px;box-shadow:0 4px 14px rgba(0,0,0,.4)`;
 
     const title = document.createElement('div');
-    title.textContent = 'Tusmo Solver v7.2 ';
+    title.textContent = 'Tusmo Solver v7.3 ';
     title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move';
 
     const state = document.createElement('div');

@@ -26,6 +26,10 @@
   const FREQ_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/fr_freq.txt';
   const MAX_PAIRS = 3000000;
   const EATT_BITS = 8;
+  // Biais de fréquence DYNAMIQUE (même sélection que eattWord du solveur) :
+  // quasi nul à l'ouverture, renforcé à partir du coup 2.
+  const EATT_FREQ_BIAS_OUVERTURE = 0.01;  // coup 1
+  const EATT_FREQ_BIAS = 0.1;             // coups 2+
   // Seuils de notation : delta = E[coups|ton mot] − E[coups|meilleur mot]
   const SEUIL_BON = 0.25;
   const SEUIL_DISCUTABLE = 0.7;
@@ -430,6 +434,17 @@
     const candidats = new Set(remaining);
     const f = (n) => (n <= 1 ? 1 : 1 + Math.log2(n) / EATT_BITS);
     const rang = (m) => FREQ ? (FREQ.get(m) ?? 1000000) : 0;
+    // Coup courant : 0 = ouverture (biais quasi nul), ≥ 1 = biais renforcé.
+    const coup = MAX_ATTEMPTS - attemptsLeft;
+    const biais = coup <= 0 ? EATT_FREQ_BIAS_OUVERTURE : EATT_FREQ_BIAS;
+    // Rang du mot le plus fréquent encore possible : référence du biais.
+    let rangBest = Infinity;
+    if (FREQ && biais > 0) {
+      for (const s of remaining) {
+        const r = FREQ.get(s);
+        if (r !== undefined && r < rangBest) rangBest = r;
+      }
+    }
     const EPS = 0.01;
     let best = null, bestE = Infinity, bestRang = Infinity;
     let bestSafe = null, bestSafeE = Infinity, bestSafeRang = Infinity;
@@ -447,12 +462,17 @@
       const garanti = maxLose <= attemptsLeft - 1;
       if (candidats.has(m)) E -= invN;
       const r = rang(m);
-      if (garanti) {
-        if (bestSafe === null || E < bestSafeE - EPS) { bestSafeE = E; bestSafeRang = r; bestSafe = m; }
-        else if (E < bestSafeE + EPS && r < bestSafeRang) { bestSafeE = Math.min(bestSafeE, E); bestSafeRang = r; bestSafe = m; }
+      let Eaj = E;
+      if (rangBest !== Infinity) {
+        const ratio = r <= rangBest ? 1 : rangBest / r;
+        Eaj = E * (1 + biais * (1 - ratio));
       }
-      if (best === null || E < bestE - EPS) { bestE = E; bestRang = r; best = m; }
-      else if (E < bestE + EPS && r < bestRang) { bestE = Math.min(bestE, E); bestRang = r; best = m; }
+      if (garanti) {
+        if (bestSafe === null || Eaj < bestSafeE - EPS) { bestSafeE = Eaj; bestSafeRang = r; bestSafe = m; }
+        else if (Eaj < bestSafeE + EPS && r < bestSafeRang) { bestSafeE = Math.min(bestSafeE, Eaj); bestSafeRang = r; bestSafe = m; }
+      }
+      if (best === null || Eaj < bestE - EPS) { bestE = Eaj; bestRang = r; best = m; }
+      else if (Eaj < bestE + EPS && r < bestRang) { bestE = Math.min(bestE, Eaj); bestRang = r; best = m; }
     }
     const mot = bestSafe !== null ? bestSafe : best;
     return mot ? statsDuCoup(mot, remaining, k, attemptsLeft) : null;
