@@ -28,9 +28,14 @@ RACINE = Path(__file__).resolve().parent.parent
 # nom/adjectif/participe (vérifié sur les 122 tirages réels et à la main :
 # -ez : merguez ; -aient/-eaient/-oient/-issaient : rien ; -erent/-irent/-urent :
 # rien ; -eront/-iront/-erez : rien ; -irai(s)/-erai(s)/-erait(s)/-eraient :
-# opera(s) est le seul risque connu, hors plage 6-9… toléré).
+# opera(s) est le seul risque connu, hors plage 6-9… toléré) ; -assent/-assiez
+# (subjonctif imparfait, massivement présents dans les sources ODS) : rien —
+# attention, -asses/-asse (tasse, grasse), -assions (passions) et -ames/-ates
+# (dames, avocates) collisionnent et restent exclus.
 SUFFIXES_FINIS = [
     r"ez$",
+    r"assent$",
+    r"assiez$",
     r"aient$",
     r"eaient$",
     r"oient$",

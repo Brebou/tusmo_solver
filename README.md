@@ -11,8 +11,9 @@ Solveur et bot pour le jeu Tusmo (tusmo.fr / tusmo.xyz).
 
 | Fichier | Mots | Rôle |
 |---|---|---|
-| `data/mots_tusmo_coeur.txt` | 318 885 | Haute confiance : mots validés contre le dictionnaire réel de tusmo.xyz (zéro mot connu comme refusé). Idéal pour suggérer des mots jouables à un humain. |
-| `data/mots_tusmo_etendu.txt` | 422 510 | Rappel maximal : superset du dépôt (`mots_fr_merged.txt`) privé des mots connus comme refusés par le jeu. Aucun mot potentiellement valide n'est perdu ; les rares faux positifs sont bannis en jeu par le solveur. |
+| `data/mots_tusmo_coeur.txt` | 318 893 | Haute confiance : mots validés contre le dictionnaire réel de tusmo.xyz + mots vérifiés en jeu collectés par le collecteur (zéro mot connu comme refusé). Idéal pour suggérer des mots jouables à un humain. |
+| `data/mots_tusmo_etendu.txt` | 466 710 | Rappel maximal : fusion de toutes les sources (dépôt, cœur, SUTOM, ODS, ODS6) privée des mots connus comme refusés par le jeu et de la liste noire. Aucun mot potentiellement valide n'est perdu ; les rares faux positifs sont bannis en jeu par le solveur. |
+| `data/mots_noirs.txt` | — | Liste noire : mots refusés par le jeu (5 propositions sans validation). Alimentée automatiquement par le collecteur (bouton ⬆️), purgée des listes par `collecter_tirages.py --purger`. |
 | `mots_fr.txt` | 318 883 | Liste historique, identique au cœur à 2 mots près. |
 | `mots_fr_filtres.txt` | 274 268 | Liste historique filtrée. |
 | `mots_fr_merged.txt` | 422 666 | Superset historique (contient 156 mots refusés par tusmo.xyz). |
@@ -28,15 +29,22 @@ La curation s'appuie donc sur du recoupement de sources (voir
   **aucun** des 2 042 mots refusés documentés par
   [LP-D/MOTUS](https://github.com/LP-D/MOTUS) (`known_invalid_words.json`, vérifiés côté
   serveur sur tusmo.xyz), contre 207 pour la liste Scrabble ODS et 156 pour `mots_fr_merged.txt`.
-- **Étendu** : cœur + `mots_fr_merged.txt`, moins les mots refusés connus. Chaque mot du
-  merged est adossé à au moins une vraie source (SUTOM, ODS, cœur tusmo).
+- **Étendu** : fusion de toutes les sources (cœur, `mots_fr_merged.txt`, SUTOM, ODS, ODS6),
+  moins les mots refusés connus et la liste noire. Cette extension couvre les mots acceptés
+  par le jeu mais absents de toutes les listes d'origine (cliquée, gobage, futons…).
 
 ### Régénérer / mettre à jour
 
 ```bash
-python3 tools/curer_dictionnaire.py                      # listes + data/curation_rapport.md
+python3 tools/curer_dictionnaire.py                      # listes de base + data/curation_rapport.md
+python3 tools/etendre_dictionnaire.py                    # extension de l'étendu (toutes les sources)
+python3 tools/filtrer_conjugaisons.py                    # régénère les listes solutions
 python3 tools/curer_dictionnaire.py --interdits bans.txt # + mots interdits additionnels
+python3 tools/collecter_tirages.py --purger              # retire les mots de data/mots_noirs.txt des 4 listes
 ```
 
 La boucle d'amélioration : les mots bannis en jeu par le solveur (clé `tusmo_mots_interdits`,
 bouton 🚫 du panneau) peuvent être exportés et passés à `--interdits` pour resserrer les listes.
+Le collecteur bannit de son côté les mots refusés 5 fois de suite : bannis localement ET
+poussés sur GitHub (`data/mots_noirs.txt`, bouton ⬆️) ; `collecter_tirages.py --purger` les
+retire ensuite des 4 listes.

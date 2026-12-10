@@ -27011,6 +27011,7 @@ beauceronnes
 beaucerons
 beaucoup
 beauf
+beaufort
 beaufs
 beaujolais
 beaupre
@@ -46867,6 +46868,7 @@ charlatanismes
 charlatans
 charleston
 charlestons
+charlots
 charlotte
 charlottes
 charma
@@ -52315,6 +52317,7 @@ clins
 clip
 clips
 clique
+cliquee
 cliques
 cliquet
 cliqueta
@@ -126359,6 +126362,7 @@ ennoblissions
 ennoblissons
 ennoblit
 ennoblites
+ennoyage
 ennuage
 ennuagea
 ennuageai
@@ -153274,6 +153278,7 @@ futilement
 futiles
 futilite
 futilites
+futons
 futs
 futur
 future
@@ -158011,6 +158016,7 @@ go
 goal
 goals
 goba
+gobage
 gobai
 gobaient
 gobais
@@ -211461,6 +211467,7 @@ oral
 orale
 oralement
 orales
+oralises
 orange
 orangea
 orangeade
@@ -285212,6 +285219,7 @@ souperiez
 souperions
 souperons
 souperont
+soupers
 soupes
 soupesa
 soupesai

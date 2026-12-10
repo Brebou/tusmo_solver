@@ -44,14 +44,19 @@
   const SYNC_SEUIL = 20; // sync auto tous les N nouveaux tirages
   const SYNC_KEY = 'tusmo_tirages_synces';
   const SYNC_TIME_KEY = 'tusmo_derniere_sync';
+  // Liste noire : mots refusés par le jeu, poussés sur GitHub pour être
+  // retirés des dictionnaires du dépôt (cf. tools/collecter_tirages.py --purger).
+  const NOIRS_PATH = 'data/mots_noirs.txt';
+  const NOIRS_PENDING_KEY = 'tusmo_noirs_en_attente';
   const CANDIDATE_BONUS = 1.2;
   const MAX_ATTEMPTS = 6;
   let DELAY_MIN = 200;
   let DELAY_MAX = 800;
   // Bannissement : un mot est compté "proposé" à CHAQUE appui sur Entrée.
-  // S'il a été proposé REJECT_AFTER fois sans jamais apparaître dans la
-  // grille → Tusmo le refuse → bannissement définitif.
-  const REJECT_AFTER = 2;
+  // Rejeté plus de 4 fois de suite (5 propositions sans jamais apparaître)
+  // → Tusmo le refuse → liste noire : banni localement ET envoyé sur GitHub
+  // (data/mots_noirs.txt) pour être retiré des dictionnaires du dépôt.
+  const REJECT_AFTER = 5;
   // Clé de persistance de la liste des mots interdits
   const FORBIDDEN_KEY = 'tusmo_mots_interdits';
 
@@ -148,6 +153,7 @@
     tousLesMots = tousLesMots.filter(m => m !== w);
     motsCandidats = motsCandidats.filter(m => m !== w);
     updateBanBtn();
+    enregistrerNoir(w);
   }
 
   // Mots solutions trouvés en mode infini : exportables pour le banc d'essai
@@ -214,10 +220,11 @@
   }
   const b64Decode = (b64) => new TextDecoder().decode(Uint8Array.from(atob(b64.replace(/\s/g, '')), c => c.charCodeAt(0)));
 
-  function ghApi(method, corps) {
+  function ghApi(method, corps, chemin) {
+    const cible = chemin || TIRAGES_PATH;
     const token = chargerToken();
     if (!token) return Promise.reject(new Error('Pas de token GitHub'));
-    const url = `https://api.github.com/repos/${GITHUB_REPO}/contents/${TIRAGES_PATH}`;
+    const url = `https://api.github.com/repos/${GITHUB_REPO}/contents/${cible}`;
     return new Promise((resolve, reject) => {
       const opts = {
         method,
@@ -295,6 +302,58 @@
   function solutionsEnregistrees() {
     try { return JSON.parse(localStorage.getItem(SOLUTIONS_KEY) || '[]'); }
     catch (e) { return []; }
+  }
+
+  // ---- Liste noire (mots refusés par le jeu) ----
+  function noirsEnAttente() {
+    try { return JSON.parse(localStorage.getItem(NOIRS_PENDING_KEY) || '[]'); }
+    catch (e) { return []; }
+  }
+
+  function enregistrerNoir(word) {
+    try {
+      const arr = noirsEnAttente();
+      if (!arr.includes(word)) {
+        arr.push(word);
+        localStorage.setItem(NOIRS_PENDING_KEY, JSON.stringify(arr));
+      }
+    } catch (e) { log('⚠️ Liste noire locale:', e); }
+    syncNoirs();
+  }
+
+  async function syncNoirs() {
+    const enAttente = noirsEnAttente();
+    if (!enAttente.length) return;
+    try {
+      let sha = null, distants = [];
+      try {
+        const data = await ghApi('GET', null, NOIRS_PATH);
+        sha = data.sha;
+        distants = b64Decode(data.content).split(/\r?\n/).map(w => w.trim().toLowerCase()).filter(Boolean);
+      } catch (e) {
+        if (!/GitHub 404/.test(e.message)) {
+          log('❌ Sync noirs (lecture):', e.message);
+          return;
+        }
+      }
+      const fusion = [...new Set([...distants, ...enAttente])].sort();
+      const nouveaux = fusion.length - distants.length;
+      if (nouveaux === 0) {
+        localStorage.setItem(NOIRS_PENDING_KEY, '[]');
+        return;
+      }
+      const corps = {
+        message: `Liste noire Tusmo : +${nouveaux} mot(s) refusé(s) par le jeu`,
+        content: b64Encode(fusion.join('\n') + '\n'),
+        branch: TIRAGES_BRANCH
+      };
+      if (sha) corps.sha = sha;
+      await ghApi('PUT', corps, NOIRS_PATH);
+      localStorage.setItem(NOIRS_PENDING_KEY, '[]');
+      log(`🚫 ${nouveaux} mot(s) envoyé(s) sur data/mots_noirs.txt (${fusion.length} au total)`);
+    } catch (e) {
+      log('❌ Sync liste noire:', e.message);
+    }
   }
 
   // ============================================================
@@ -1184,7 +1243,7 @@
 
     syncBtn = mkBtn(`⬆️ Sync (${nbNonSynces()})`, () => {
       syncBtn.textContent = '⬆️ Sync…';
-      syncTirages().then(updateSyncBtn);
+      Promise.all([syncTirages(), syncNoirs()]).then(updateSyncBtn);
     }, '#8e44ad');
     btnRow1.appendChild(syncBtn);
 
