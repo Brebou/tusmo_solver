@@ -45,6 +45,8 @@ python3 tools/collecter_tirages.py --purger              # retire les mots de da
 
 La boucle d'amélioration : les mots bannis en jeu par le solveur (clé `tusmo_mots_interdits`,
 bouton 🚫 du panneau) peuvent être exportés et passés à `--interdits` pour resserrer les listes.
-Le collecteur bannit de son côté les mots refusés 5 fois de suite : bannis localement ET
-poussés sur GitHub (`data/mots_noirs.txt`, bouton ⬆️) ; `collecter_tirages.py --purger` les
-retire ensuite des 4 listes.
+Le collecteur bannit de son côté les mots refusés : détection par observation de la grille
+(4 propositions successives sans aucune évolution de la grille = refus, les lectures de
+grille ratées ne réinitialisent plus rien), bannis localement ET poussés sur GitHub
+(`data/mots_noirs.txt`, bouton ⬆️) ; `collecter_tirages.py --purger` les retire ensuite des
+4 listes.
