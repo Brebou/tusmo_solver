@@ -335,6 +335,12 @@ function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99, c
   }
   let best = null, bestE = Infinity, bestRank = Infinity;
   let bestSafe = null, bestSafeE = Infinity, bestSafeRank = Infinity;
+  // Fallback anti-impasse : si AUCUN mot ne garantit maxLose ≤ coups restants,
+  // jouer le mot qui MINIMISE le pire cas (meilleur scindeur), pas celui qui
+  // minimise E. Cas typique : grappes de quasi-doublons (derade/derage/derape/
+  // derate/deraye) où le meilleur E est un candidat de la grappe qui laisse
+  // une classe de N-1 → défaite évitable.
+  let bestScindeur = null, bestScindeurLose = Infinity, bestScindeurE = Infinity, bestScindeurRank = Infinity;
   const EPS = 0.01;
   for (const m of W) {
     classes.fill(0);
@@ -384,13 +390,18 @@ function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99, c
         bestSafeE = Math.min(bestSafeE, Eaj); bestSafeRank = rank; bestSafe = m;
       }
     }
+    if (maxLose < bestScindeurLose || (maxLose === bestScindeurLose && (Eaj < bestScindeurE - EPS || (Eaj < bestScindeurE + EPS && rank < bestScindeurRank)))) {
+      bestScindeurLose = maxLose; bestScindeurE = Eaj; bestScindeurRank = rank; bestScindeur = m;
+    }
     if (best === null || Eaj < bestE - EPS) {
       bestE = Eaj; bestRank = rank; best = m;
     } else if (Eaj < bestE + EPS && rank < bestRank) {
       bestE = Math.min(bestE, Eaj); bestRank = rank; best = m;
     }
   }
-  return (garantie && bestSafe !== null) ? bestSafe : best;
+  if (garantie && bestSafe !== null) return bestSafe;
+  if (garantie && bestScindeur !== null) return bestScindeur;
+  return best;
 }
 
 // Ouvreurs précalculés (tools/openers.mjs) : le 1er et 2e mot sont des

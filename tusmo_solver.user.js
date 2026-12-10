@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Solver v6.5 
 // @namespace    https://tusmo.fr/
-// @version      7.5
+// @version      7.6
 // @description  Solveur Tusmo : détection robuste, bannissement par compteur de propositions (Entrée), ouvreurs précalculés puis eatt avec garantie de victoire
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -856,6 +856,11 @@
     const EPS = 0.01;
     let best = null, bestE = Infinity, bestRang = Infinity;
     let bestSafe = null, bestSafeE = Infinity, bestSafeRang = Infinity;
+    // Fallback anti-impasse : si aucun mot ne garantit maxLose ≤ coups restants,
+    // jouer le meilleur scindeur (pire cas minimal), pas le meilleur E — sinon
+    // les grappes de quasi-doublons (derade/derage/derape/derate/deraye) mènent
+    // à une défaite évitable.
+    let bestScindeur = null, bestScindeurLose = Infinity, bestScindeurE = Infinity, bestScindeurRang = Infinity;
     for (const m of W) {
       classes.fill(0);
       const g = codeDe(m);
@@ -882,10 +887,13 @@
         if (bestSafe === null || Eaj < bestSafeE - EPS) { bestSafeE = Eaj; bestSafeRang = r; bestSafe = m; }
         else if (Eaj < bestSafeE + EPS && r < bestSafeRang) { bestSafeE = Math.min(bestSafeE, Eaj); bestSafeRang = r; bestSafe = m; }
       }
+      if (maxLose < bestScindeurLose || (maxLose === bestScindeurLose && (Eaj < bestScindeurE - EPS || (Eaj < bestScindeurE + EPS && r < bestScindeurRang)))) { bestScindeurLose = maxLose; bestScindeurE = Eaj; bestScindeurRang = r; bestScindeur = m; }
       if (best === null || Eaj < bestE - EPS) { bestE = Eaj; bestRang = r; best = m; }
       else if (Eaj < bestE + EPS && r < bestRang) { bestE = Math.min(bestE, Eaj); bestRang = r; best = m; }
     }
-    return bestSafe !== null ? bestSafe : best;
+    if (bestSafe !== null) return bestSafe;
+    if (bestScindeur !== null) return bestScindeur;
+    return best;
   }
 
   // Fin de partie garantie : si candidats ≤ coups disponibles, ne jouer que des
@@ -1369,7 +1377,7 @@
     panel.style.cssText = `position:fixed;top:10px;right:10px;z-index:99999;background:#1e1e2e;color:#fff;padding:10px 14px;border-radius:10px;font:13px/1.5 monospace;max-width:350px;box-shadow:0 4px 14px rgba(0,0,0,.4)`;
 
     const title = document.createElement('div');
-    title.textContent = 'Tusmo Solver v7.5 ';
+    title.textContent = 'Tusmo Solver v7.6 ';
     title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move';
 
     const state = document.createElement('div');

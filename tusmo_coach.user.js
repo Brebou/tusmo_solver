@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Coach
 // @namespace    https://tusmo.fr/
-// @version      1.1-coach
+// @version      1.2-coach
 // @description  Bot pédagogique Tusmo : vous jouez, le coach note chaque coup (écart au meilleur coup eatt), donne des indices progressifs et un récap de fin de manche
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -449,6 +449,7 @@
     const EPS = 0.01;
     let best = null, bestE = Infinity, bestRang = Infinity;
     let bestSafe = null, bestSafeE = Infinity, bestSafeRang = Infinity;
+    let bestScindeur = null, bestScindeurLose = Infinity, bestScindeurE = Infinity, bestScindeurRang = Infinity;
     for (const m of W) {
       classes.fill(0);
       const g = codeDe(m);
@@ -472,10 +473,11 @@
         if (bestSafe === null || Eaj < bestSafeE - EPS) { bestSafeE = Eaj; bestSafeRang = r; bestSafe = m; }
         else if (Eaj < bestSafeE + EPS && r < bestSafeRang) { bestSafeE = Math.min(bestSafeE, Eaj); bestSafeRang = r; bestSafe = m; }
       }
+      if (maxLose < bestScindeurLose || (maxLose === bestScindeurLose && (Eaj < bestScindeurE - EPS || (Eaj < bestScindeurE + EPS && r < bestScindeurRang)))) { bestScindeurLose = maxLose; bestScindeurE = Eaj; bestScindeurRang = r; bestScindeur = m; }
       if (best === null || Eaj < bestE - EPS) { bestE = Eaj; bestRang = r; best = m; }
       else if (Eaj < bestE + EPS && r < bestRang) { bestE = Math.min(bestE, Eaj); bestRang = r; best = m; }
     }
-    const mot = bestSafe !== null ? bestSafe : best;
+    const mot = bestSafe !== null ? bestSafe : (bestScindeur !== null ? bestScindeur : best);
     return mot ? statsDuCoup(mot, remaining, k, attemptsLeft) : null;
   }
 
