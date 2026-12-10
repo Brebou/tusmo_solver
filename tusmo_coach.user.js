@@ -30,6 +30,7 @@
   const SEUIL_BON = 0.25;
   const SEUIL_DISCUTABLE = 0.7;
   const STATS_KEY = 'tusmo_coach_stats';
+  const MODE_KEY = 'tusmo_coach_mode';
 
   // ==================== GLOBAL STATE ====================
   let tousLesMots = [];
@@ -44,7 +45,12 @@
   let partie = null;
   let dernierAnalyse = null;   // dernière note affichée (carte)
   let dernierRecap = null;     // récap de la dernière manche terminée
+  let derniereRevue = null;    // revue détaillée de la dernière manche (mode revue)
   let niveauIndice = 0;        // 0 = aucun, 1..3 = indices progressifs
+  // Modes : 'live' (notes et indices pendant la manche) ou 'revue' (silence
+  // pendant la manche, analyse complète une fois le mot trouvé).
+  let modeCoach = 'live';
+  try { modeCoach = localStorage.getItem(MODE_KEY) === 'revue' ? 'revue' : 'live'; } catch (e) {}
 
   // ==================== UTILS ====================
   const log = (...a) => { if (DEBUG) console.log('[TusmoCoach]', ...a); };
@@ -537,7 +543,8 @@
     };
   }
 
-  // Manche de référence du bot contre la vraie solution (pour le récap).
+  // Manche de référence du bot contre la vraie solution (pour le récap) :
+  // renvoie { coups, chemin } ou null en cas d'échec.
   function simulerBot(solution) {
     const k = solution.length;
     const lettre = solution[0];
@@ -551,7 +558,7 @@
       joues.add(mot);
       const code = feedbackCode(codeDe(mot), codeDe(solution), k);
       codes.push({ mot, code });
-      if (code === 3 ** k - 1) return t;
+      if (code === 3 ** k - 1) return { coups: t, chemin: codes.map(c => c.mot) };
       remaining = filtreParCode(remaining, mot, code, k);
       if (!remaining.length) return null;
     }
@@ -629,16 +636,93 @@
     const emojis = partie.notes.map(n => n.verdict.emoji).join('');
     const deltaTotal = partie.notes.reduce((a, n) => a + n.delta, 0);
     if (partie.solution) {
-      const coupsBot = simulerBot(partie.solution);
-      dernierRecap = {
-        k: partie.k, joueur: partie.notes.length, bot: coupsBot,
-        deltaTotal, solution: partie.solution, emojis
-      };
+      if (partie.revue) {
+        dernierRecap = {
+          k: partie.k, joueur: partie.revue.joueur, bot: partie.revue.bot,
+          deltaTotal: partie.revue.deltaTotal, solution: partie.solution, emojis
+        };
+      } else {
+        const sim = simulerBot(partie.solution);
+        dernierRecap = {
+          k: partie.k, joueur: partie.notes.length, bot: sim ? sim.coups : null,
+          deltaTotal, solution: partie.solution, emojis
+        };
+      }
       enregistrerPartie(dernierRecap);
     } else {
       dernierRecap = { k: partie.k, joueur: partie.notes.length, bot: null, deltaTotal, solution: null, emojis };
     }
     partie = null;
+  }
+
+  // Revue rétrospective de la manche gagnée : pour CHAQUE tentative, la même
+  // qualification qu'en live, plus ce que le coup a VRAIMENT apporté sur le
+  // mot à trouver — candidats réellement restés en jeu vs le meilleur coup.
+  function construireRevue(grid) {
+    if (!partie || !partie.solution) return null;
+    const solution = partie.solution;
+    const n = grid.attempts.length;
+    const coups = [];
+    for (let i = 0; i < n; i++) {
+      const avant = candidatsDe(grid, i);
+      const mot = grid.attempts[i].word;
+      const gagne = i === n - 1;
+      if (!avant.length) {
+        coups.push({ mot, emoji: '❔', label: 'indéterminable', delta: null, apres: null, refMot: null, refApres: null, gagne });
+        continue;
+      }
+      const note = evaluerCoup(mot, avant, poolDe(grid.k, grid.startLetter), grid.k, MAX_ATTEMPTS - i);
+      const codeReel = feedbackCode(codeDe(mot), codeDe(solution), grid.k);
+      const apres = filtreParCode(avant, mot, codeReel, grid.k).length;
+      let refApres = null;
+      if (note && note.refMot) {
+        const codeRefReel = feedbackCode(codeDe(note.refMot), codeDe(solution), grid.k);
+        refApres = filtreParCode(avant, note.refMot, codeRefReel, grid.k).length;
+      }
+      coups.push({
+        mot, emoji: note ? note.verdict.emoji : '❔', label: note ? note.verdict.label : 'indéterminable',
+        delta: note ? note.delta : null, apres, refMot: note ? note.refMot : null, refApres, gagne
+      });
+    }
+    const sim = simulerBot(solution);
+    const deltaTotal = coups.reduce((a, c) => a + (c.delta || 0), 0);
+    derniereRevue = {
+      solution, k: grid.k, coups, joueur: n,
+      bot: sim ? sim.coups : null, cheminBot: sim ? sim.chemin : null, deltaTotal
+    };
+    partie.revue = derniereRevue;
+    return derniereRevue;
+  }
+
+  function texteRevue(r) {
+    const lignes = [];
+    lignes.push(`🔍 Revue — « ${r.solution} » en ${r.joueur} coup(s)` +
+      (r.bot !== null ? ` (bot de référence : ${r.bot})` : ''));
+    r.coups.forEach((c, i) => {
+      if (c.delta === null && c.apres === null) {
+        lignes.push(`${i + 1}. ❔ ${c.mot} — état indéterminable (mot hors dictionnaire ?)`);
+        return;
+      }
+      const entete = c.gagne ? '🎯 trouvé' : `${c.emoji} ${c.label}`;
+      const delta = c.delta === null ? '' : ` (${c.delta >= 0 ? '+' : ''}${c.delta.toFixed(2)})`;
+      let ligne = `${i + 1}. ${entete} — ${c.mot}${delta}`;
+      if (c.gagne) { lignes.push(ligne); return; }
+      ligne += ` · réel : ${c.apres} candidat(s) resté(s)`;
+      if (c.refApres !== null) {
+        if (c.refApres < c.apres) {
+          const ratio = Math.max(1, Math.round(c.apres / Math.max(1, c.refApres)));
+          ligne += ` — le meilleur « ${c.refMot} » n'en laissait que ${c.refApres} (${ratio}× moins)`;
+        } else if (c.refApres === c.apres) {
+          ligne += ` — comme le meilleur coup`;
+        } else {
+          ligne += ` — mieux que le meilleur coup sur CE mot (${c.refApres})`;
+        }
+      }
+      lignes.push(ligne);
+    });
+    lignes.push(`Écart total au meilleur : +${r.deltaTotal.toFixed(2)} coup(s)`);
+    if (r.cheminBot) lignes.push(`Bot : ${r.cheminBot.join(' → ')} (${r.bot} coups)`);
+    return lignes.join('\n');
   }
 
   // Noter les nouvelles tentatives apparues dans la grille.
@@ -664,6 +748,7 @@
     const derniere = grid.attempts[grid.attempts.length - 1];
     if (derniere && derniere.result.every(r => r === 1)) {
       partie.solution = derniere.word;
+      construireRevue(grid);
       cloturerPartie();
     }
   }
@@ -671,6 +756,7 @@
   // ==================== INDICES PROGRESSIFS ====================
   function texteIndice(grid) {
     if (!niveauIndice) return null;
+    if (modeCoach === 'revue') return '🔇 Indices désactivés en mode revue.';
     const remaining = candidatsDe(grid, grid.attempts.length);
     if (!remaining.length) return 'Candidats introuvables — le mot n\'est pas dans le dictionnaire du coach.';
     const pool = poolDe(grid.k, grid.startLetter);
@@ -737,9 +823,22 @@
     }
     const grid = readGrid();
     const lignes = [];
-    if (dernierRecap) lignes.push(texteRecap(dernierRecap) + '\n');
+    if (derniereRevue) lignes.push(texteRevue(derniereRevue) + '\n');
+    else if (dernierRecap) lignes.push(texteRecap(dernierRecap) + '\n');
     if (!grid || grid.startLetter === null) {
       lignes.push('Grille non détectée');
+      el.textContent = lignes.join('\n');
+      return;
+    }
+    // Mode revue : le coach se tait PENDANT la manche — aucune info de
+    // candidats, de note ou d'indice tant que le mot n'est pas trouvé.
+    if (modeCoach === 'revue' && partie) {
+      lignes.push(`🔇 Mode revue — le coach se tait pendant la manche.`);
+      lignes.push(`🎯 ${grid.k} lettres — départ « ${grid.startLetter} » — tentative ${grid.attempts.length}/${MAX_ATTEMPTS}`);
+      for (const a of grid.attempts) {
+        const ico = { 1: '🟦', 2: '🟨', 0: '🟥' };
+        lignes.push(a.word.split('').map((l, i) => ico[a.result[i]]).join('') + ' ' + a.word);
+      }
       el.textContent = lignes.join('\n');
       return;
     }
@@ -752,7 +851,7 @@
     }
     const ind = texteIndice(grid);
     if (ind) lignes.push('\n' + ind);
-    if (dernierAnalyse) lignes.push('\n' + texteNote(dernierAnalyse));
+    if (dernierAnalyse && !derniereRevue) lignes.push('\n' + texteNote(dernierAnalyse));
     el.textContent = lignes.join('\n');
   }
 
@@ -766,7 +865,7 @@
 
     const state = document.createElement('div');
     state.id = 'tc-state';
-    state.style.cssText = 'white-space:pre-wrap;opacity:.95';
+    state.style.cssText = 'white-space:pre-wrap;opacity:.95;max-height:65vh;overflow-y:auto';
 
     const btnRow = document.createElement('div');
     btnRow.style.cssText = 'display:flex;gap:6px;margin-top:8px';
@@ -784,6 +883,16 @@
       afficherStats = false;
       updatePanneau();
     }, '#f39c12'));
+
+    const modeBtn = mkBtn(modeCoach === 'live' ? '📣 Live' : '🔇 Revue', () => {
+      modeCoach = modeCoach === 'live' ? 'revue' : 'live';
+      try { localStorage.setItem(MODE_KEY, modeCoach); } catch (e) {}
+      modeBtn.textContent = modeCoach === 'live' ? '📣 Live' : '🔇 Revue';
+      afficherStats = false;
+      niveauIndice = 0;
+      updatePanneau();
+    }, '#8e44ad');
+    btnRow.appendChild(modeBtn);
 
     btnRow.appendChild(mkBtn('📊 Session', () => {
       afficherStats = !afficherStats;
