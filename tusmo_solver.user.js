@@ -1,0 +1,1070 @@
+// ==UserScript==
+// @name         Tusmo Solver v6.5 
+// @namespace    https://tusmo.fr/
+// @version      6.5
+// @description  Solveur Tusmo : détection robuste, bannissement par compteur de propositions (Entrée), heuristique puis minimax
+// @match        *://tusmo.analogue-prod.com/*
+// @match        *://tusmo.xyz/*
+// @match        *://*.tusmo.xyz/*
+// @match        *://www.tusmo.fr/*
+// @match        *://*.tusmo.fr/*
+// @run-at       document-idle
+// @grant        GM_setClipboard
+// @grant        GM_xmlhttpRequest
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @connect      raw.githubusercontent.com
+// @connect      *
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  // ==================== CONFIG ====================
+  let MODE = 'suggest';
+  const DEBUG = true;
+  const WORDS_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/mots_fr_merged.txt';
+  const CANDIDATE_BONUS = 1.2;
+  const MAX_ATTEMPTS = 6;
+  let DELAY_MIN = 500;
+  let DELAY_MAX = 2500;
+  // Bannissement : un mot est compté "proposé" à CHAQUE appui sur Entrée.
+  // S'il a été proposé REJECT_AFTER fois sans jamais apparaître dans la
+  // grille → Tusmo le refuse → bannissement définitif.
+  const REJECT_AFTER = 2;
+  // Clé de persistance de la liste des mots interdits
+  const FORBIDDEN_KEY = 'tusmo_mots_interdits';
+
+  // ==================== GLOBAL STATE ====================
+  let tousLesMots = [];
+  let motsCandidats = [];
+  let motsInterdits = new Set();  // mots refusés par Tusmo, persistés entre les sessions
+  let autoBusy = false;
+  let autoPaused = false;
+  let lastAttemptCount = -1;
+  let stagnationCount = 0;
+  let autoPlayTimeout = null;
+  let seenWords = new Set();
+  let rejectedWords = new Set();
+  let currentStartLetter = null;
+  let currentWordLength = 0;
+  let lastSentWord = null;
+  let proposalCount = 0;  // nombre de fois que lastSentWord a été proposé (Entrée pressée)
+  let feedbackCache = new Map();
+
+  // ==================== UTILS ====================
+  const log = (...a) => { if (DEBUG) console.log('[TusmoSolver]', ...a); };
+  const ACCENTS = /[\u0300-\u036f]/g;
+  const sansDiacritiques = (m) => (m || '').toLowerCase().normalize('NFD').replace(ACCENTS, '');
+  const A = 'abcdefghijklmnopqrstuvwxyz';
+  const IDX = {}; for (let i = 0; i < 26; i++) IDX[A[i]] = i;
+
+  // ==================== LOAD WORDS ====================
+  function gmFetch(url) {
+    return new Promise((resolve, reject) => {
+      if (typeof GM_xmlhttpRequest === 'function') {
+        GM_xmlhttpRequest({ method: 'GET', url, onload: (r) => resolve(r.responseText), onerror: reject });
+      } else {
+        fetch(url).then(r => r.text()).then(resolve, reject);
+      }
+    });
+  }
+
+  async function chargerMots() {
+    try {
+      // Charger d'abord les mots interdits : ils sont retirés de la liste au loading
+      motsInterdits = chargerInterdits();
+      if (motsInterdits.size) log(`🚫 ${motsInterdits.size} mot(s) interdit(s) chargé(s)`);
+
+      const txt = await gmFetch(WORDS_URL);
+      tousLesMots = txt.split(/\r?\n/)
+        .map(w => w.trim().toLowerCase())
+        .filter(Boolean)
+        .filter(m => /^[a-z]+$/.test(m))
+        .filter(m => !motsInterdits.has(m))
+        .sort();
+      motsCandidats = [...tousLesMots];
+      log(`📚 Total mots chargés: ${tousLesMots.length}`);
+    } catch (e) {
+      log(`❌ Échec chargement des mots:`, e);
+    }
+  }
+
+  // ---- Liste persistante des mots interdits ----
+  function chargerInterdits() {
+    try {
+      let raw = null;
+      if (typeof GM_getValue === 'function') raw = GM_getValue(FORBIDDEN_KEY, null);
+      if (raw === null || raw === undefined) raw = localStorage.getItem(FORBIDDEN_KEY);
+      const arr = JSON.parse(raw || '[]');
+      return new Set(arr.map(w => (w || '').toLowerCase()).filter(Boolean));
+    } catch (e) {
+      log('⚠️ Impossible de lire les mots interdits:', e);
+      return new Set();
+    }
+  }
+
+  function sauvegarderInterdits() {
+    try {
+      const arr = JSON.stringify([...motsInterdits]);
+      if (typeof GM_setValue === 'function') GM_setValue(FORBIDDEN_KEY, arr);
+      localStorage.setItem(FORBIDDEN_KEY, arr);
+    } catch (e) {
+      log('⚠️ Impossible de sauvegarder les mots interdits:', e);
+    }
+  }
+
+  // Bannir un mot refusé par Tusmo : persisté, retiré immédiatement des listes
+  function bannirMot(word) {
+    if (!word) return;
+    const w = word.toLowerCase();
+    if (!motsInterdits.has(w)) {
+      motsInterdits.add(w);
+      sauvegarderInterdits();
+      log(`🚫 Mot interdit (refusé ${REJECT_AFTER}× par Tusmo): ${w} — retiré des listes et sauvegardé`);
+    }
+    rejectedWords.add(w);
+    seenWords.add(w);
+    tousLesMots = tousLesMots.filter(m => m !== w);
+    motsCandidats = motsCandidats.filter(m => m !== w);
+    updateBanBtn();
+  }
+
+  // ============================================================
+  // ==================== GRID READING (v6.4) ===================
+  // ============================================================
+
+    const STATE_CLASSES = {
+    active: new Set(['bg-sky-600', 'guessing', 'active', 'current']), // ligne en cours de saisie
+    found:  new Set(['r', 'bg-blue-primary', 'correct', 'bien']),     // bien placée
+    wrong:  new Set(['y', 'present', 'mal', 'yellow']),               // mal placée
+    absent: new Set(['-', 'absent', 'wrong'])                         // absente
+  };
+
+  function cellClassTokens(el) {
+    const cls = typeof el.className === 'string' ? el.className : '';
+    return cls.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  }
+
+  function cellState(cell) {
+    const els = [cell, ...cell.querySelectorAll('*')];
+
+    // 1) Par classes (fiable quel que soit le thème / la palette)
+    for (const el of els) {
+      for (const c of cellClassTokens(el)) {
+        if (STATE_CLASSES.active.has(c)) return -2;   // saisie en cours → PAS une tentative
+        if (STATE_CLASSES.found.has(c)) return 1;
+        if (STATE_CLASSES.wrong.has(c)) return 2;
+        if (STATE_CLASSES.absent.has(c)) return 0;
+      }
+    }
+
+    // 2) Fallback RGB — palette actuelle Tusmo : rouge = bien placée,
+    //    jaune = mal placée, gris très foncé = absente, bleu clair = ligne active
+    for (const el of els) {
+      let bg;
+      try { bg = getComputedStyle(el).backgroundColor; } catch (e) { continue; }
+      const m = bg && bg.match(/[\d.]+/g);
+      if (!m || m.length < 3) continue;
+      const [r, g, b] = m.map(Number);
+      if (r > 90 && g > 120 && b < 120) return 2;         // jaune / ocre
+      if (r > 120 && r > g + 40 && r > b + 40) return 1;   // rouge (bien placée)
+      if (r < 90 && g < 90 && b < 90) return 0;            // gris très foncé (absente)
+      if (b > 130 && b > r + 40 && b > g + 20) {
+        return (g > 110) ? -2 : 1;  // bleu clair = ligne active ; bleu = ancienne palette
+      }
+    }
+    return -1;
+  }
+
+  function median(arr) {
+    if (!arr.length) return 0;
+    const s = [...arr].sort((a, b) => a - b);
+    return s[Math.floor(s.length / 2)];
+  }
+
+  function collectCells() {
+
+      const cells = [...document.querySelectorAll('.cell-content')];
+    if (cells.length >= 8) {
+      return cells.filter(c => {
+        const r = c.getBoundingClientRect();
+        return r.width > 5 && r.top < window.innerHeight + 100 && r.bottom > -100;
+      });
+    }
+    // 2) Fallback générique : petits blocs quasi carrés contenant 0 à 2 caractères
+    const cand = [];
+    for (const el of document.querySelectorAll('div, span')) {
+      const txt = (el.textContent || '').trim();
+      if (txt.length > 2) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 18 || r.width > 100 || r.height < 18 || r.height > 100) continue;
+      if (r.top > window.innerHeight + 100 || r.bottom < -100) continue;
+      if (Math.abs(r.width - r.height) > Math.max(14, r.width * 0.35)) continue;
+      cand.push(el);
+    }
+    // si le parent d'une candidate est aussi candidate, garder le parent (dé-doublonnage)
+    const set = new Set(cand);
+    return cand.filter(el => !el.parentElement || !set.has(el.parentElement));
+  }
+
+  function buildBoards(cells) {
+    if (!cells.length) return [];
+    const infos = cells.map(el => {
+      const r = el.getBoundingClientRect();
+      return { el, x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+    }).sort((a, b) => a.y - b.y || a.x - b.x);
+
+    const w = median(infos.map(i => i.w)) || 40;
+    const h = median(infos.map(i => i.h)) || 40;
+
+    // 1) lignes visuelles (même hauteur à l'écran)
+    const lines = [];
+    let line = [];
+    for (const i of infos) {
+      if (line.length && Math.abs(i.y - line[0].y) > h * 0.6) { lines.push(line); line = []; }
+      line.push(i);
+    }
+    if (line.length) lines.push(line);
+
+    // 2) une ligne visuelle peut contenir plusieurs plateaux côte à côte
+    //    → découpe sur les grands écarts horizontaux
+    const segs = [];
+    for (const l of lines) {
+      l.sort((a, b) => a.x - b.x);
+      let seg = [];
+      for (const i of l) {
+        if (seg.length && i.x - seg[seg.length - 1].x > w * 1.8) { segs.push(seg); seg = []; }
+        seg.push(i);
+      }
+      if (seg.length) segs.push(seg);
+    }
+
+    // 3) regrouper les segments en plateaux : même longueur, même x de départ, empilés
+    const boards = [];
+    for (const seg of segs) {
+      const x0 = seg[0].x - seg[0].w / 2;
+      const last = boards.find(b =>
+        b.k === seg.length &&
+        Math.abs(b.x0 - x0) < w * 0.8 &&
+        seg[0].y > b.rows[b.rows.length - 1][0].y - h * 0.5 &&
+        Math.abs(seg[0].y - b.rows[b.rows.length - 1][0].y) < h * 3.2
+      );
+      if (last) last.rows.push(seg);
+      else boards.push({ k: seg.length, x0, rows: [seg] });
+    }
+
+    // plateaux plausibles : 4 à 9 lettres (Tusmo = 6..9), 2 à 8 lignes
+    return boards.filter(b => b.k >= 4 && b.k <= 9 && b.rows.length >= 2 && b.rows.length <= 8);
+  }
+
+  function pickPlayerBoard(boards) {
+    let best = null, bestScore = -Infinity;
+    for (const b of boards) {
+      let active = 0, played = 0, letters = 0;
+      for (const row of b.rows) {
+        for (const c of row) {
+          if ((c.el.textContent || '').trim()) letters++;
+          const st = cellState(c.el);
+          if (st === -2) active++;
+          else if (st >= 0) played++;
+        }
+      }
+      // Le plateau du joueur : ligne de saisie active en priorité,
+      // sinon le plateau avec le plus de cases colorées / de lettres.
+      const score = active * 1000 + played * 10 + letters + b.rows.length;
+      log(`🧩 Plateau ${b.k}×${b.rows.length} → actif:${active} joué:${played} lettres:${letters}`);
+      if (score > bestScore) { bestScore = score; best = b; }
+    }
+    return best;
+  }
+
+  function readGrid() {
+    const cells = collectCells();
+    if (!cells.length) return null;
+    const boards = buildBoards(cells);
+    if (!boards.length) return null;
+    const board = pickPlayerBoard(boards);
+    if (!board) return null;
+
+    const k = board.k;
+    const attempts = [];
+    let startLetter = null;
+    let activeLine = '';  // lettres restées dans la ligne de saisie (ex: mot refusé)
+
+    for (const row of board.rows) {
+      const letters = row.map(c => sansDiacritiques((c.el.textContent || '').trim()));
+      if (!letters.some(Boolean)) continue;
+      if (startLetter === null && letters[0]) startLetter = letters[0];
+      const word = letters.join('');
+      const states = row.map(c => cellState(c.el));
+      if (states.includes(-2)) {
+        // ligne de saisie en cours → pas une tentative, mais on mémorise
+        // son contenu (lettres restées après un refus de Tusmo)
+        activeLine = word;
+        continue;
+      }
+      if (word.length !== k || !/^[a-z]+$/.test(word)) continue;
+      if (states.includes(-1)) continue;  // ligne sans couleur (ex: lettre offerte seule)
+      attempts.push({ word, result: states });
+    }
+
+    return { k, startLetter, attempts, activeLine };
+  }
+
+  // Debug console : __TS_DEBUG() pour voir ce que le script détecte
+  window.__TS_DEBUG = () => {
+    const cells = collectCells();
+    const boards = buildBoards(cells);
+    return {
+      nbCases: cells.length,
+      plateaux: boards.map(b => ({ k: b.k, lignes: b.rows.length, x0: Math.round(b.x0) })),
+      lu: readGrid()
+    };
+  };
+
+  // ==================== FILTERING ALGO ====================
+  function lessThanKLetterC(c, maxAllowed, word) {
+    let count = 0;
+    for (const letter of word) {
+      if (letter === c) count++;
+      if (count > maxAllowed) return false;
+    }
+    return true;
+  }
+
+  function filtrerCandidats(candidats, grid) {
+    if (!Array.isArray(candidats)) {
+      log('Erreur: candidats doit être un tableau');
+      return { mots: [], fixed: [] };
+    }
+    if (!grid || typeof grid.k !== 'number') {
+      log('Erreur: grid doit avoir une propriété k');
+      return { mots: [], fixed: [] };
+    }
+
+    const k = grid.k;
+    let fixed = Array(k).fill(null);
+    let mots = [...candidats];
+    let confirmedLetters = {};
+    let forbiddenPositions = {};
+
+    for (let i = 0; i < 26; i++) {
+      const letter = A[i];
+      forbiddenPositions[letter] = new Set();
+    }
+
+    for (const { word: testedWord, result } of grid.attempts) {
+      const currentConfirmed = {};
+      for (let i = 0; i < testedWord.length; i++) {
+        if (result[i] > 0) {
+          const c = testedWord[i];
+          currentConfirmed[c] = (currentConfirmed[c] || 0) + 1;
+        }
+      }
+
+      for (let i = 0; i < testedWord.length; i++) {
+        const c = testedWord[i];
+        const state = result[i];
+
+        if (state === 0) {
+          const isConfirmed = confirmedLetters[c] > 0 ||
+                              currentConfirmed[c] > 0 ||
+                              fixed.includes(c);
+          if (isConfirmed) {
+            forbiddenPositions[c].add(i);
+            let totalAllowed = (confirmedLetters[c] || 0) + (currentConfirmed[c] || 0);
+            for (const pos of fixed) if (pos === c) totalAllowed++;
+            mots = mots.filter(m => lessThanKLetterC(c, totalAllowed, m));
+          } else {
+            mots = mots.filter(m => !m.includes(c));
+          }
+        }
+        else if (state === 1) {
+          mots = mots.filter(m => m[i] === c);
+          fixed[i] = c;
+          forbiddenPositions[c].delete(i);
+        }
+        else if (state === 2) {
+          mots = mots.filter(m => m.includes(c) && m[i] !== c);
+          forbiddenPositions[c].add(i);
+        }
+      }
+
+      for (const [c, count] of Object.entries(currentConfirmed)) {
+        confirmedLetters[c] = (confirmedLetters[c] || 0) + count;
+      }
+    }
+
+    for (const [c, positions] of Object.entries(forbiddenPositions)) {
+      if (positions.size > 0) {
+        mots = mots.filter(m => {
+          for (const pos of positions) {
+            if (m[pos] === c) return false;
+          }
+          return true;
+        });
+      }
+    }
+
+    return { mots, fixed };
+  }
+
+  // ==================== SCORING ====================
+  function computeProbs(mots) {
+    if (!mots.length) return { p1: null, p2: null };
+    const k = mots[0].length;
+    const p1 = Array.from({ length: 26 }, () => new Float64Array(k));
+    const p2 = Array.from({ length: 26 }, () => new Float64Array(k));
+    let total = 0;
+
+    for (const m of mots) {
+      const seen = new Set();
+      for (let i = 0; i < m.length; i++) {
+        const c = IDX[m[i]];
+        p1[c][i]++; total++;
+        if (seen.has(m[i])) p2[c][i]++;
+        seen.add(m[i]);
+      }
+    }
+
+    for (let c = 0; c < 26; c++) {
+      for (let i = 0; i < k; i++) {
+        p1[c][i] /= total;
+        p2[c][i] /= total;
+      }
+    }
+    return { p1, p2 };
+  }
+
+  function score(word, probs, candidatsSet) {
+    const { p1, p2 } = probs;
+    const raw1 = p1.map(v => Array.from(v).reduce((a, b) => a + b, 0));
+    const raw2 = p2.map(v => Array.from(v).reduce((a, b) => a + b, 0));
+    let info = 0;
+    const seen = {};
+
+    for (let i = 0; i < word.length; i++) {
+      const c = IDX[word[i]];
+      if (!(word[i] in seen)) {
+        info += p1[c][i] + 0.75 * raw1[c];
+        seen[word[i]] = 1;
+      }
+      else if (seen[word[i]] === 1) {
+        info += p2[c][i] + 0.75 * raw2[c];
+        seen[word[i]]++;
+      }
+    }
+
+    if (candidatsSet.has(word)) info *= CANDIDATE_BONUS;
+    return info;
+  }
+
+  // ==================== HEURISTIC WORD ====================
+  function heuristicWord(pool, remaining, k) {
+    if (!pool.length) return null;
+    if (!remaining.length) remaining = pool;
+    const startLetter = remaining[0][0];
+
+    const letterFreq = new Array(26).fill(0);
+    const bigramFreq = {};
+
+    for (const s of remaining) {
+      for (let i = 0; i < k; i++) {
+        const c = s[i];
+        letterFreq[IDX[c]]++;
+      }
+      for (let i = 0; i < k - 1; i++) {
+        const bg = s.slice(i, i + 2);
+        bigramFreq[bg] = (bigramFreq[bg] || 0) + 1;
+      }
+    }
+
+    let bestWord = null;
+    let bestScore = -Infinity;
+
+    for (const w of pool) {
+      if (w[0] !== startLetter) continue;
+
+      let score = 0;
+      const seenLetters = new Set();
+
+      for (let i = 0; i < k; i++) {
+        const c = w[i];
+        if (!seenLetters.has(c)) {
+          score += letterFreq[IDX[c]];
+          seenLetters.add(c);
+        }
+      }
+
+      for (let i = 0; i < k - 1; i++) {
+        const bg = w.slice(i, i + 2);
+        score += (bigramFreq[bg] || 0) * 0.5;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestWord = w;
+      }
+    }
+
+    return bestWord || pool[0];
+  }
+
+  // ==================== EXACT MINIMAX ====================
+  function computeFeedback(guess, solution, k) {
+    const feedback = Array(k).fill(0);
+    const guessCounts = {};
+    const solutionCounts = {};
+
+    for (let i = 0; i < k; i++) {
+      guessCounts[guess[i]] = (guessCounts[guess[i]] || 0) + 1;
+      solutionCounts[solution[i]] = (solutionCounts[solution[i]] || 0) + 1;
+    }
+
+    for (let i = 0; i < k; i++) {
+      if (guess[i] === solution[i]) {
+        feedback[i] = 1;
+        guessCounts[guess[i]]--;
+        solutionCounts[solution[i]]--;
+      }
+    }
+
+    for (let i = 0; i < k; i++) {
+      if (feedback[i] !== 1 && solutionCounts[guess[i]] > 0) {
+        feedback[i] = 2;
+        solutionCounts[guess[i]]--;
+      }
+    }
+
+    return feedback;
+  }
+
+  function getFeedback(guess, solution, k) {
+    const key = `${guess}|${solution}`;
+    if (feedbackCache.has(key)) return feedbackCache.get(key);
+    const feedback = computeFeedback(guess, solution, k);
+    feedbackCache.set(key, feedback);
+    if (feedbackCache.size > 50000) feedbackCache.clear();
+    return feedback;
+  }
+
+  function exactMinimax(W, S, k) {
+    if (!W.length || !S.length) return null;
+
+    let bestWord = null;
+    let bestMaxClassSize = Infinity;
+
+    for (const m of W) {
+      const classes = new Map();
+      let maxClassSize = 0;
+      let skipWord = false;
+
+      for (const s of S) {
+        const feedback = getFeedback(m, s, k);
+        const classKey = feedback.join(',');
+
+        const newCount = (classes.get(classKey) || 0) + 1;
+        classes.set(classKey, newCount);
+
+        if (newCount > maxClassSize) {
+          maxClassSize = newCount;
+          if (maxClassSize >= bestMaxClassSize) {
+            skipWord = true;
+            break;
+          }
+        }
+      }
+
+      if (!skipWord) {
+        if (maxClassSize === 0) maxClassSize = Math.max(...classes.values());
+        if (maxClassSize < bestMaxClassSize || bestWord === null) {
+          bestMaxClassSize = maxClassSize;
+          bestWord = m;
+        }
+      }
+    }
+
+    return bestWord;
+  }
+
+  // ==================== CORE SOLVER LOGIC ====================
+  function getNextGuess(grid, excludedWords) {
+      const { k, startLetter, attempts } = grid;
+      const attemptsLeft = MAX_ATTEMPTS - attempts.length;
+      const allExcluded = new Set([...excludedWords, ...rejectedWords]);
+      const pool = motsCandidats.filter(m => m.length === k && m[0] === startLetter && !allExcluded.has(m));
+      if (!pool.length) return null;
+      const { mots: remaining } = filtrerCandidats(pool, grid);
+      if (!remaining.length) return null;
+      // === STRATÉGIE SIMPLE ===
+      // 1. 2 premiers coups : heuristique
+      if (attempts.length < 2) {
+          return heuristicWord(pool, remaining, k);
+      }
+      // 2. Ensuite :
+      //    - Si candidats > coups restants ET il reste des coups → discrimination (Minimax)
+      //    - Sinon → heuristique sur les candidats restants
+      if (remaining.length > attemptsLeft && attemptsLeft > 0) {
+          return exactMinimax(pool, remaining, k);
+      } else {
+          return heuristicWord(remaining, remaining, k);
+      }
+  }
+
+  function solverState(grid, excludedWords = new Set()) {
+    const { k, startLetter } = grid;
+    const allExcluded = new Set([...excludedWords, ...rejectedWords]);
+
+    const pool = tousLesMots.filter(m => m.length === k && m[0] === startLetter && !allExcluded.has(m));
+    let candidats = motsCandidats.filter(m => m.length === k && m[0] === startLetter && !allExcluded.has(m));
+    if (!candidats.length) candidats = pool;
+
+    const { mots } = filtrerCandidats(candidats, grid);
+    const probs = computeProbs(mots.length ? mots : pool);
+    const best = getNextGuess(grid, excludedWords);
+
+    const scored = pool.filter(w => !allExcluded.has(w)).map(w => ({
+      w, s: score(w, probs, new Set(mots))
+    })).sort((a, b) => b.s - a.s);
+
+    return {
+      k, startLetter,
+      remaining: mots,
+      best: best,
+      top: scored.slice(0, 8).map(x => x.w),
+      poolSize: pool.length
+    };
+  }
+
+  // ==================== NEW WORD DETECTION ====================
+  function resetForNewWord(grid) {
+      const newWordDetected = grid.startLetter !== currentStartLetter || grid.k !== currentWordLength;
+      // Nouveau tour = la grille est repartie de zéro après avoir contenu des
+      // essais. (lastAttemptCount > 0, sinon "attempts 0 / lastAttemptCount 0"
+      // se déclenchait en boucle à chaque poll en début de manche)
+      const newRoundDetected = grid.attempts.length === 0 && lastAttemptCount > 0;
+      const attemptsReduced = grid.attempts.length < lastAttemptCount && lastAttemptCount >= 0;
+      if (newWordDetected || newRoundDetected || attemptsReduced) {
+          if (lastSentWord && !grid.attempts.some(a => a.word === lastSentWord)) {
+              rejectedWords.add(lastSentWord);
+              seenWords.add(lastSentWord);
+              log(`⚠️ Mot rejeté: ${lastSentWord}`);
+          }
+          seenWords.clear();
+          currentStartLetter = grid.startLetter;
+          currentWordLength = grid.k;
+          lastAttemptCount = grid.attempts.length;
+          stagnationCount = 0;
+          lastSentWord = null;
+          proposalCount = 0;
+          feedbackCache.clear();
+          if (newWordDetected) {
+              log(`🆕 Nouveau mot détecté: ${grid.k} lettres, départ "${grid.startLetter}"`);
+          } else if (newRoundDetected) {
+              log('🔄 Nouveau tour détecté');
+          } else {
+              log('🔄 Grille réinitialisée (nouveau mot)');
+          }
+          return true;
+      }
+      return false;
+  }
+
+  // ==================== TIMING & INPUT ====================
+  const rand = (min, max) => min + Math.random() * (max - min);
+  function getTiming() {
+    return {
+      betweenKeys: () => rand(40, 100),
+      beforeEnter: () => rand(200, 500),
+      betweenRounds: () => rand(DELAY_MIN, DELAY_MAX),
+      initialPause: () => rand(500, 1500)
+    };
+  }
+
+  const BOTING = {
+    betweenKeys: () => 1,
+    beforeEnter: () => 1,
+    betweenRounds: () => 30,
+    initialPause: () => 2
+  };
+
+  function getCurrentTiming() {
+    return MODE === 'boting' ? BOTING : getTiming();
+  }
+
+  function pressKey(key) {
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    document.body.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true }));
+  }
+
+  function typeWord(word) {
+    const timing = getCurrentTiming();
+    return async () => {
+      for (const l of word.toUpperCase()) {
+        pressKey(l);
+        await new Promise(r => setTimeout(r, timing.betweenKeys()));
+      }
+      await new Promise(r => setTimeout(r, timing.beforeEnter()));
+      pressKey('Enter');
+    };
+  }
+
+  async function clearCurrentLine() {
+    const timing = getCurrentTiming();
+    for (let i = 0; i < 15; i++) {
+      pressKey('Backspace');
+      await new Promise(r => setTimeout(r, timing.betweenKeys()));
+    }
+    await new Promise(r => setTimeout(r, 30));
+  }
+
+  // ==================== AUTO-PLAY LOOP ====================
+  function startAutoPlayLoop() {
+    stopAutoPlay();
+    autoBusy = false;
+    autoPlayStep();
+  }
+
+  function stopAutoPlay() {
+    autoBusy = true;
+    if (autoPlayTimeout) clearTimeout(autoPlayTimeout);
+    autoPlayTimeout = null;
+  }
+
+  function toggleAutoPlay() {
+    autoPaused = !autoPaused;
+    if (!autoPaused && (MODE === 'auto' || MODE === 'boting')) {
+      startAutoPlayLoop();
+    } else {
+      stopAutoPlay();
+    }
+  }
+
+  async function autoPlayStep() {
+    if (autoPaused || autoBusy) return;
+    autoBusy = true;
+
+    try {
+      let grid = readGrid();
+      if (!grid || grid.startLetter === null) {
+        autoBusy = false;
+        autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 10 : 100);
+        return;
+      }
+
+      // ⚠️ D'ABORD le mot en attente — AVANT la détection de nouveau tour.
+      // Avant, resetForNewWord tournait avant ce bloc : si le mot refusé était
+      // sur la 1re ligne d'une manche (attempts = 0, lastAttemptCount = 0),
+      // "newRoundDetected" se déclenchait à CHAQUE poll, remettait lastSentWord
+      // et proposalCount à zéro → le mot n'était jamais banni, juste rejeté
+      // en mémoire → resoumis à la manche suivante → spam sans fin.
+      if (lastSentWord) {
+        const wordInAttempts = grid.attempts.some(a => a.word === lastSentWord);
+        if (!wordInAttempts) {
+          // Le mot envoyé n'est pas (encore) validé.
+          // Déjà proposé REJECT_AFTER fois (Entrée pressée à chaque proposition)
+          // sans jamais apparaître → Tusmo le refuse → bannissement définitif.
+          if (proposalCount >= REJECT_AFTER) {
+            bannirMot(lastSentWord);
+            lastSentWord = null;
+            proposalCount = 0;
+          } else {
+            // Sinon on laisse un peu de temps à la validation puis,
+            // si le mot n'est toujours pas là, on le REPROPOSE :
+            // une nouvelle proposition = un nouvel appui sur Entrée.
+            await new Promise(r => setTimeout(r, MODE === 'boting' ? 300 : 800));
+            const g2 = readGrid();
+            const tourChange = !g2 || g2.startLetter === null ||
+              g2.startLetter !== grid.startLetter || g2.k !== grid.k ||
+              g2.attempts.length < grid.attempts.length;
+            if (tourChange) {
+              // La manche a changé pendant l'envoi : on ne peut pas conclure à
+              // un refus → on abandonne ce mot SANS le bannir
+              log(`🔄 Manche terminée pendant l'envoi de ${lastSentWord}, pas de bannissement`);
+              lastSentWord = null;
+              proposalCount = 0;
+            } else if (g2.attempts.some(a => a.word === lastSentWord)) {
+              log(`✅ ${lastSentWord} validé entre-temps`);
+            } else {
+              log(`↩️ Reproposition de ${lastSentWord} (${proposalCount + 1}/${REJECT_AFTER})`);
+              await clearCurrentLine();
+              await typeWord(lastSentWord)();
+              proposalCount++;  // Entrée pressée → une proposition de plus
+            }
+          }
+          autoBusy = false;
+          autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 10 : 200);
+          return;
+        }
+
+        // Mot validé par Tusmo
+        proposalCount = 0;
+        const lastAttempt = grid.attempts[grid.attempts.length - 1];
+        if (!lastAttempt || lastAttempt.word !== lastSentWord || lastAttempt.result.includes(-1)) {
+          autoBusy = false;
+          autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 10 : 100);
+          return;
+        }
+        lastSentWord = null;
+      }
+
+      const isNewWord = resetForNewWord(grid);
+      if (isNewWord) {
+        await clearCurrentLine();
+        await new Promise(r => setTimeout(r, MODE === 'boting' ? 10 : 500));
+        grid = readGrid();
+        if (!grid || grid.startLetter === null) {
+          autoBusy = false;
+          autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 10 : 200);
+          return;
+        }
+      }
+
+      if (grid.attempts.length === lastAttemptCount) {
+        stagnationCount++;
+        if (stagnationCount >= 3) {
+          log('⚠️ Stagnation détectée, effacement forcé...');
+          await clearCurrentLine();
+          stagnationCount = 0;
+          autoBusy = false;
+          autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 100 : 200);
+          return;
+        }
+      } else {
+        stagnationCount = 0;
+        lastAttemptCount = grid.attempts.length;
+      }
+
+      const nextGuess = getNextGuess(grid, seenWords);
+      if (!nextGuess) {
+        log('❌ Plus de mots valides, attente d\'une mise à jour...');
+        autoBusy = false;
+        autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 200 : 1000);
+        return;
+      }
+
+      // Effacer les lettres restées dans la ligne active (mot refusé par Tusmo)
+      // AVANT de taper le mot suivant, sinon les lettres s'empilent → refus en cascade.
+      // En mode boting on efface toujours (rapide et sans risque).
+      if (MODE === 'boting' || (grid.activeLine && grid.activeLine.length > 1)) {
+        await clearCurrentLine();
+        const g2 = readGrid();
+        if (g2) grid = g2;
+      }
+
+      seenWords.add(nextGuess);
+      lastSentWord = nextGuess;
+      log(`✅ Je joue: ${nextGuess} (proposition 1/${REJECT_AFTER})`);
+      await typeWord(nextGuess)();
+      proposalCount = 1;  // Entrée pressée → 1re proposition
+
+      autoBusy = false;
+      autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 100 : 200);
+
+    } catch (e) {
+      log('❌ Erreur:', e);
+      autoBusy = false;
+      autoPlayTimeout = setTimeout(autoPlayStep, 1000);
+    }
+  }
+
+  // ==================== UI PANEL ====================
+  let autoBtn, pauseBtn, banBtn;
+
+  function updateBanBtn() {
+    if (banBtn) banBtn.textContent = `🚫 ${motsInterdits.size} interdit(s)`;
+  }
+
+  function buildPanel() {
+    const panel = document.createElement('div');
+    panel.style.cssText = `position:fixed;top:10px;right:10px;z-index:99999;background:#1e1e2e;color:#fff;padding:10px 14px;border-radius:10px;font:13px/1.5 monospace;max-width:350px;box-shadow:0 4px 14px rgba(0,0,0,.4)`;
+
+    const title = document.createElement('div');
+    title.textContent = 'Tusmo Solver v6.5 ';
+    title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move';
+
+    const state = document.createElement('div');
+    state.id = 'ts-state';
+    state.style.cssText = 'white-space:pre-wrap;opacity:.95';
+
+    const btnRow1 = document.createElement('div');
+    btnRow1.style.cssText = 'display:flex;gap:6px;margin-top:8px';
+
+    const btnRow2 = document.createElement('div');
+    btnRow2.style.cssText = 'display:flex;gap:6px;margin-top:6px';
+
+    const delayRow = document.createElement('div');
+    delayRow.style.cssText = 'display:flex;gap:6px;margin-top:6px;align-items:center';
+
+    const mkBtn = (label, fn, bg = '#5b6cff') => {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.style.cssText = `flex:1;padding:4px 6px;border:0;border-radius:6px;background:${bg};color:#fff;cursor:pointer;font-size:12px`;
+      b.onclick = fn;
+      return b;
+    };
+
+    const mkInput = (value, min, max, onChange, label = '') => {
+      const container = document.createElement('div');
+      container.style.cssText = 'display:flex;align-items:center;gap:4px';
+      if (label) {
+        const labelEl = document.createElement('span');
+        labelEl.textContent = label;
+        labelEl.style.cssText = 'font-size:12px';
+        container.appendChild(labelEl);
+      }
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.value = value;
+      input.min = min;
+      input.max = max;
+      input.style.cssText = 'width:60px;padding:2px 4px;border:0;border-radius:4px;background:#3a3f5c;color:#fff;font-size:12px';
+      input.onchange = onChange;
+      container.appendChild(input);
+      return { container, input };
+    };
+
+    btnRow1.appendChild(mkBtn('Lire', refresh));
+    btnRow1.appendChild(mkBtn('Copier JSON', () => {
+      const g = readGrid();
+      if (g) GM_setClipboard(JSON.stringify(g, null, 2));
+    }));
+
+    // Bouton liste des mots interdits : clic = purge (utile si un mot valide
+    // a été banni par erreur à cause d'un lag)
+    banBtn = mkBtn(`🚫 ${motsInterdits.size} interdit(s)`, () => {
+      if (!motsInterdits.size) return;
+      const apercu = [...motsInterdits].slice(0, 20).join(', ') + (motsInterdits.size > 20 ? '…' : '');
+      if (confirm(`Supprimer les ${motsInterdits.size} mot(s) interdit(s) ?\n\n${apercu}`)) {
+        motsInterdits.clear();
+        sauvegarderInterdits();
+        updateBanBtn();
+        chargerMots().then(refresh);
+      }
+    }, '#c0392b');
+    btnRow1.appendChild(banBtn);
+
+    const modeBtn = mkBtn(`Mode: ${MODE}`, () => {
+      MODE = MODE === 'read' ? 'suggest' : (MODE === 'suggest' ? 'auto' : (MODE === 'auto' ? 'boting' : 'read'));
+      modeBtn.textContent = `Mode: ${MODE}`;
+      autoBtn.textContent = MODE === 'boting' ? '▶ Boting' : '▶ Auto';
+      autoBtn.style.background = MODE === 'boting' ? '#e74c3c' : '#2e9e4f';
+      autoBtn.style.display = (MODE === 'auto' || MODE === 'boting') ? 'block' : 'none';
+      pauseBtn.style.display = (MODE === 'auto' || MODE === 'boting') ? 'block' : 'none';
+      delayRow.style.display = (MODE === 'auto') ? 'flex' : 'none';
+      if (MODE === 'auto' || MODE === 'boting') {
+        if (!autoPaused) startAutoPlayLoop();
+      } else {
+        stopAutoPlay();
+      }
+      refresh();
+    }, '#3a3f5c');
+
+    autoBtn = mkBtn(MODE === 'boting' ? '▶ Boting' : '▶ Auto', () => {
+      autoPaused = false;
+      pauseBtn.textContent = '⏸ Pause';
+      startAutoPlayLoop();
+    });
+    autoBtn.style.background = MODE === 'boting' ? '#e74c3c' : '#2e9e4f';
+    autoBtn.style.display = (MODE === 'auto' || MODE === 'boting') ? 'block' : 'none';
+
+    pauseBtn = mkBtn('⏸ Pause', () => {
+      toggleAutoPlay();
+      pauseBtn.textContent = autoPaused ? '▶ Reprendre' : '⏸ Pause';
+    }, '#f39c12');
+    pauseBtn.style.display = (MODE === 'auto' || MODE === 'boting') ? 'block' : 'none';
+
+    const minDelay = mkInput(DELAY_MIN, 0, 10000, (e) => {
+      DELAY_MIN = Math.max(0, parseInt(e.target.value) || 0);
+    }, 'Min:');
+    const maxDelay = mkInput(DELAY_MAX, 0, 10000, (e) => {
+      DELAY_MAX = Math.max(0, parseInt(e.target.value) || 0);
+    }, 'Max:');
+    delayRow.appendChild(minDelay.container);
+    delayRow.appendChild(maxDelay.container);
+    delayRow.appendChild(document.createTextNode('ms'));
+    delayRow.style.display = (MODE === 'auto') ? 'flex' : 'none';
+
+    btnRow2.appendChild(modeBtn);
+    btnRow2.appendChild(autoBtn);
+    btnRow2.appendChild(pauseBtn);
+
+    panel.appendChild(title);
+    panel.appendChild(state);
+    panel.appendChild(btnRow1);
+    panel.appendChild(btnRow2);
+    panel.appendChild(delayRow);
+    document.body.appendChild(panel);
+
+    let drag = null;
+    title.addEventListener('mousedown', e => {
+      drag = { x: e.clientX, y: e.clientY, l: panel.offsetLeft, t: panel.offsetTop };
+    });
+    window.addEventListener('mousemove', e => {
+      if (!drag) return;
+      panel.style.left = (drag.l + e.clientX - drag.x) + 'px';
+      panel.style.top = (drag.t + e.clientY - drag.y) + 'px';
+      panel.style.right = 'auto';
+    });
+    window.addEventListener('mouseup', () => drag = null);
+  }
+
+  function refresh() {
+    const el = document.getElementById('ts-state');
+    if (!el) return;
+    if (!tousLesMots.length) {
+      el.textContent = 'Chargement de la liste de mots…';
+      return;
+    }
+    const grid = readGrid();
+    if (!grid || grid.startLetter === null) {
+      el.textContent = 'Grille non détectée';
+      return;
+    }
+    const ico = { 1: '🟦', 2: '🟨', 0: '🟥' };
+    let txt = `Mode: ${MODE} · ${grid.k} lettres — départ « ${grid.startLetter} »\n`;
+    if (autoPaused) txt = `⏸ PAUSE\n${txt}`;
+    if (MODE === 'auto') txt = `Délai: ${DELAY_MIN}-${DELAY_MAX}ms\n${txt}`;
+    if (!grid.attempts.length) txt += '(aucun essai)\n';
+
+    for (const a of grid.attempts) {
+      txt += a.word.split('').map((l, i) => ico[a.result[i]]).join('') + '  ' + a.word + '\n';
+    }
+
+    if (MODE !== 'read') {
+      const st = solverState(grid);
+      txt += `\n${st.remaining.length} candidat(s) restants\n`;
+      if (st.remaining.length && st.remaining.length <= 10) {
+        txt += st.remaining.join(' · ') + '\n';
+      }
+      txt += `Meilleur: ${st.best || '?'}\nTop: ${(st.top || []).slice(0, 6).join(' · ')}`;
+      if (rejectedWords.size > 0) {
+        txt += `\nMots rejetés: ${Array.from(rejectedWords).slice(0, 3).join(', ')}...`;
+      }
+    }
+    el.textContent = txt;
+  }
+
+  // ==================== INIT ====================
+  async function init() {
+    buildPanel();
+    refresh();
+    await chargerMots();
+    refresh();
+    let timer = null;
+    new MutationObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(refresh, 500);
+    }).observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      characterData: true
+    });
+    log('Prêt. Mode:', MODE, '| Mots:', tousLesMots.length);
+  }
+
+  if (document.readyState !== 'loading') init();
+  else window.addEventListener('DOMContentLoaded', init);
+})();
