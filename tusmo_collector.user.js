@@ -39,7 +39,7 @@
   // Biais de fréquence : le score (E, minimisé) d'un mot rare est majoré jusqu'à
   // (1 + EATT_FREQ_BIAS) ×, celui du mot le plus fréquent encore possible reste
   // à 1 × — les mots courants sont favorisés sans casser la garantie de victoire.
-  const EATT_FREQ_BIAS = 0.5;
+  const EATT_FREQ_BIAS = 0.05;
   const SOLUTIONS_KEY = 'tusmo_solutions_infini';
   const CANDIDATE_BONUS = 1.2;
   const MAX_ATTEMPTS = 6;
