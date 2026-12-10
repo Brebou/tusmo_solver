@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Solver v6.5 
 // @namespace    https://tusmo.fr/
-// @version      7.4
+// @version      7.5
 // @description  Solveur Tusmo : détection robuste, bannissement par compteur de propositions (Entrée), ouvreurs précalculés puis eatt avec garantie de victoire
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -283,6 +283,11 @@
   function popupVisible(el) {
     const r = el.getBoundingClientRect();
     if (r.width < 10 || r.height < 10) return false;
+    // Une vraie popup bloquante est grande ; le toast « mot inconnu » est un
+    // petit bandeau qui matchait le sélecteur et faisait basculer
+    // popupOuverte() à chaque refus → « Popup fermée » → compteurs remis à
+    // zéro → reproposition du même mot en boucle infinie.
+    if (r.height < 100 || r.width * r.height < 40000) return false;
     let cs;
     try { cs = getComputedStyle(el); } catch (e) { return false; }
     return cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') > 0.05;
@@ -1128,12 +1133,13 @@
           signatureReference = null;
           motEnTest = null;
           lastAttemptCount = -1;
-          // Le mot en vol est abandonné SANS bannissement : la manche a pu
-          // changer pendant l'ouverture, le reproposer bannirait un mot valide.
-          lastSentWord = null;
-          proposalCount = 0;
-          lettreEnvoi = null;
-          kEnvoi = 0;
+          // Le mot en vol est CONSERVÉ (ainsi que lettreEnvoi/kEnvoi) : le
+          // reset intégral remettait lastSentWord/proposalCount à zéro et, si
+          // l'élément détecté n'était qu'un toast de refus qui clignote,
+          // reproposait le même mot en boucle. Le changement de manche reste
+          // couvert par la vérification lettreEnvoi/kEnvoi, et la deadline
+          // horloge murale garantit la sortie même si les compteurs sont
+          // perturbés.
           toastAvantEnvoi = rejetsToast;
           ligneStable = null;
           attenteStabilisation = 0;
@@ -1363,7 +1369,7 @@
     panel.style.cssText = `position:fixed;top:10px;right:10px;z-index:99999;background:#1e1e2e;color:#fff;padding:10px 14px;border-radius:10px;font:13px/1.5 monospace;max-width:350px;box-shadow:0 4px 14px rgba(0,0,0,.4)`;
 
     const title = document.createElement('div');
-    title.textContent = 'Tusmo Solver v7.4 ';
+    title.textContent = 'Tusmo Solver v7.5 ';
     title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move';
 
     const state = document.createElement('div');
