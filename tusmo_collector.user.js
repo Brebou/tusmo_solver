@@ -14,6 +14,7 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @connect      raw.githubusercontent.com
+// @connect      api.github.com
 // @connect      *
 // ==/UserScript==
 
@@ -29,6 +30,15 @@
   // et les solutions enregistrées restent dans le vocabulaire validé)
   const urlListe = () => WORDS_URL_COEUR;
   const SOLUTIONS_KEY = 'tusmo_solutions_infini';
+  // ---- Sync GitHub des tirages collectés ----
+  // Le token reste dans le navigateur (GM storage) : ne JAMAIS le partager.
+  // Créer un PAT « fine-grained » limité à ce dépôt, permission Contents: Read/Write.
+  const GITHUB_REPO = 'Brebou/tusmo_solver';
+  const TIRAGES_PATH = 'data/tirages_collectes.txt';
+  const TIRAGES_BRANCH = 'main';
+  const TOKEN_KEY = 'tusmo_github_token';
+  const SYNC_SEUIL = 20; // sync auto tous les N nouveaux tirages
+  const SYNC_KEY = 'tusmo_tirages_synces';
   const CANDIDATE_BONUS = 1.2;
   const MAX_ATTEMPTS = 6;
   let DELAY_MIN = 200;
@@ -136,7 +146,7 @@
   }
 
   // Mots solutions trouvés en mode infini : exportables pour le banc d'essai
-  // (tools/benchmark.mjs --solutions) qui les rejoue rétrospectivement.
+  // (tools/benchmark.mjs --solutions) et synchronisés vers le dépôt Git.
   function enregistrerSolution(word) {
     try {
       const arr = JSON.parse(localStorage.getItem(SOLUTIONS_KEY) || '[]');
@@ -144,8 +154,134 @@
         arr.push(word);
         localStorage.setItem(SOLUTIONS_KEY, JSON.stringify(arr.slice(-5000)));
         updateSolBtn();
+        if (nbNonSynces() >= SYNC_SEUIL) syncTirages();
       }
     } catch (e) { log('⚠️ Impossible d\'enregistrer la solution:', e); }
+  }
+
+  // ---- Sync GitHub (Contents API) ----
+  function chargerToken() {
+    try {
+      let t = null;
+      if (typeof GM_getValue === 'function') t = GM_getValue(TOKEN_KEY, null);
+      if (!t) t = localStorage.getItem(TOKEN_KEY);
+      return t || null;
+    } catch (e) { return null; }
+  }
+
+  function demanderToken() {
+    const actuel = chargerToken();
+    const t = prompt(
+      'Token GitHub (PAT fine-grained, dépôt ' + GITHUB_REPO + ', Contents: RW).\n' +
+      'Il reste dans CE navigateur, ne le partagez pas.\n\n' +
+      (actuel ? 'Un token est déjà configuré. Laisser vide pour le conserver, "x" pour le retirer.' : 'Coller le token :'),
+      ''
+    );
+    if (t === null) return;
+    if (t.toLowerCase() === 'x') {
+      if (typeof GM_setValue === 'function') GM_setValue(TOKEN_KEY, null);
+      localStorage.removeItem(TOKEN_KEY);
+      log('🔑 Token retiré');
+      return;
+    }
+    if (t.trim()) {
+      if (typeof GM_setValue === 'function') GM_setValue(TOKEN_KEY, t.trim());
+      else localStorage.setItem(TOKEN_KEY, t.trim());
+      log('🔑 Token enregistré');
+    }
+  }
+
+  function nbNonSynces() {
+    try {
+      const locaux = JSON.parse(localStorage.getItem(SOLUTIONS_KEY) || '[]');
+      const synces = new Set(JSON.parse(localStorage.getItem(SYNC_KEY) || '[]'));
+      return locaux.filter(w => !synces.has(w)).length;
+    } catch (e) { return 0; }
+  }
+
+  function b64Encode(str) {
+    const octets = new TextEncoder().encode(str);
+    let binaire = '';
+    for (let i = 0; i < octets.length; i += 8192) {
+      binaire += String.fromCharCode(...octets.subarray(i, i + 8192));
+    }
+    return btoa(binaire);
+  }
+  const b64Decode = (b64) => new TextDecoder().decode(Uint8Array.from(atob(b64.replace(/\s/g, '')), c => c.charCodeAt(0)));
+
+  function ghApi(method, corps) {
+    const token = chargerToken();
+    if (!token) return Promise.reject(new Error('Pas de token GitHub'));
+    const url = `https://api.github.com/repos/${GITHUB_REPO}/contents/${TIRAGES_PATH}`;
+    return new Promise((resolve, reject) => {
+      const opts = {
+        method,
+        url: url + `?ref=${TIRAGES_BRANCH}`,
+        headers: {
+          'Authorization': 'Bearer ' + token,
+          'Accept': 'application/vnd.github+json',
+          'Content-Type': 'application/json'
+        },
+        onload: (r) => {
+          try {
+            const data = JSON.parse(r.responseText);
+            if (r.status >= 200 && r.status < 300) resolve(data);
+            else reject(new Error(`GitHub ${r.status}: ${data.message || r.responseText}`));
+          } catch (e) { reject(e); }
+        },
+        onerror: reject
+      };
+      if (corps) {
+        opts.data = JSON.stringify(corps);
+        delete opts.url;
+        opts.url = url;
+      }
+      if (typeof GM_xmlhttpRequest === 'function') GM_xmlhttpRequest(opts);
+      else {
+        fetch(opts.url, { method, headers: opts.headers, body: corps ? opts.data : undefined })
+          .then(r => r.json().then(d => ({ status: r.status, json: d })))
+          .then(({ status, json: d }) => {
+            if (status >= 200 && status < 300) resolve(d);
+            else reject(new Error(`GitHub ${status}: ${d.message || ''}`));
+          }, reject);
+      }
+    });
+  }
+
+  async function syncTirages() {
+    const locaux = solutionsEnregistrees();
+    if (!locaux.length) { log('Rien à synchroniser'); return; }
+    try {
+      let sha = null, distants = [];
+      try {
+        const data = await ghApi('GET');
+        sha = data.sha;
+        distants = b64Decode(data.content).split(/\r?\n/).map(w => w.trim().toLowerCase()).filter(Boolean);
+      } catch (e) {
+        if (!/GitHub 404/.test(e.message)) {
+          log('❌ Sync (lecture):', e.message);
+          return;
+        }
+      }
+      const fusion = [...new Set([...distants, ...locaux])].sort();
+      const nouveaux = fusion.length - distants.length;
+      if (nouveaux === 0) {
+        localStorage.setItem(SYNC_KEY, JSON.stringify(locaux));
+        log('✅ Tirages déjà à jour sur GitHub');
+        return;
+      }
+      const corps = {
+        message: `Collecte Tusmo : +${nouveaux} tirages (${fusion.length} au total)`,
+        content: b64Encode(fusion.join('\n') + '\n'),
+        branch: TIRAGES_BRANCH
+      };
+      if (sha) corps.sha = sha;
+      await ghApi('PUT', corps);
+      localStorage.setItem(SYNC_KEY, JSON.stringify(locaux));
+      log(`⬆️ ${nouveaux} tirages envoyés sur GitHub (${fusion.length} au total)`);
+    } catch (e) {
+      log('❌ Sync tirages:', e.message);
+    }
   }
 
   function solutionsEnregistrees() {
@@ -1006,6 +1142,15 @@
       log(`📋 ${arr.length} solutions copiées`);
     }, '#2e9e4f');
     btnRow1.appendChild(solBtn);
+
+    const syncBtn = mkBtn(`⬆️ Sync (${nbNonSynces()})`, () => {
+      syncTirages().then(() => { syncBtn.textContent = `⬆️ Sync (${nbNonSynces()})`; });
+    }, '#8e44ad');
+    btnRow1.appendChild(syncBtn);
+
+    const tokenBtn = mkBtn('🔑', () => demanderToken(), '#7f8c8d');
+    tokenBtn.style.flex = '0 0 34px';
+    btnRow1.appendChild(tokenBtn);
 
     const modeBtn = mkBtn(`Mode: ${MODE}`, () => {
       MODE = MODE === 'read' ? 'suggest' : (MODE === 'suggest' ? 'auto' : (MODE === 'auto' ? 'boting' : 'read'));
