@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Collector v6.9
 // @namespace    https://tusmo.fr/
-// @version      7.4-collect
+// @version      7.5-collect
 // @description  Collecteur de solutions Tusmo : résout vite sans jamais perdre, enregistre chaque mot trouvé (mode infini) pour le banc d'essai
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -1113,12 +1113,21 @@
     }
   }
 
-  // Signature de l'état de la grille (tentatives colorées + ligne de saisie) :
-  // identique d'une proposition à l'autre = la proposition n'a rien changé.
+  // Signature de l'état de la grille : tentatives colorées UNIQUEMENT. La ligne
+  // de saisie est volontairement exclue : le cycle d'un mot refusé (effacer →
+  // retaper → refus) la fait passer de « mot » à '' puis revenir, ce qui
+  // oscillait la signature et remettait le compteur « sans évolution » à 1 en
+  // boucle → reproposition infinie sans jamais bannir.
   function signatureGrille(g) {
     if (!g) return null;
-    return g.attempts.map(a => a.word).join(',') + '|' + (g.activeLine || '');
+    return g.attempts.map(a => a.word + a.result.join('')).join(',');
   }
+
+  // Deadline horloge murale : un mot en vol non validé après REFUS_DELAI_MAX
+  // est banni sans condition. Immunisé contre TOUT reset de compteur (lecture
+  // oscillante, toast avalé, reproposition ratée) — c'est la sortie garantie.
+  const REFUS_DELAI_MAX = 12000;
+  let tempsEnvoiMot = 0;
 
   async function autoPlayStep() {
     if (autoPaused || autoBusy) return;
@@ -1213,7 +1222,8 @@
           // validation — ce dernier compteur est immunisé contre une lecture
           // de grille instable (signature qui oscille = compteur d'essais
           // réinitialisé en boucle = jamais de ban = reproposition infinie).
-          if (essaisSansEvolution >= SANS_EVOLUTION_MAX || toastsMot >= 2 || proposalCount >= REJECT_AFTER) {
+          if (essaisSansEvolution >= SANS_EVOLUTION_MAX || toastsMot >= 2 || proposalCount >= REJECT_AFTER ||
+              (tempsEnvoiMot && Date.now() - tempsEnvoiMot > REFUS_DELAI_MAX)) {
             bannirMot(lastSentWord);
             await clearCurrentLine();
             lastSentWord = null;
@@ -1353,6 +1363,7 @@
       lettreEnvoi = grid.startLetter;
       kEnvoi = grid.k;
       log(`✅ Je joue: ${nextGuess} (proposition 1/${REJECT_AFTER})`);
+      tempsEnvoiMot = Date.now();
       await typeWord(nextGuess)();
       proposalCount = 1;  // Entrée pressée → 1re proposition
 
@@ -1388,7 +1399,7 @@
     panel.style.cssText = `position:fixed;top:10px;right:10px;z-index:99999;background:#1e1e2e;color:#fff;padding:10px 14px;border-radius:10px;font:13px/1.5 monospace;max-width:350px;box-shadow:0 4px 14px rgba(0,0,0,.4)`;
 
     const title = document.createElement('div');
-    title.textContent = 'Tusmo Collector v7.4';
+    title.textContent = 'Tusmo Collector v7.5';
     title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move';
 
     const state = document.createElement('div');
