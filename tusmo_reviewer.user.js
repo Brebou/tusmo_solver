@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.2-reviewer
+// @version      0.4-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, 👍 bon, ✓ correct, ?! imprécision, ?? gaffe), score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -22,12 +22,16 @@
   const DICO_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/mots_tusmo_coeur.txt';
   const SOLUTIONS_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/mots_solutions_coeur.txt';
   const FREQ_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/fr_freq.txt';
-  const MAX_PAIRS = 3000000;
+  const MAX_PAIRS = 1000000;
   const EATT_BITS = 12;
   const BIAS_OPEN = 0.01;
   const BIAS_MID = 0.032;
   const EPS = 0.01;          // zone d'ex æquo du critère eatt
   const QUASI = 0.05;        // « coups équivalents » pour le badge brillant
+  // Pénalité de candidature : un mot hors des candidats restants ne peut pas
+  // gagner ce coup — son score ajusté est ×(1 + PEN_NC). Il ne reste en tête
+  // que s'il apporte vraiment beaucoup plus d'information.
+  const PEN_NC = 0.5;
   // Seuils de notation (delta = E[joué] − E[meilleur], en coups attendus)
   const SEUIL_BON = 0.15;
   const SEUIL_CORRECT = 0.4;
@@ -45,8 +49,10 @@
   let freq = null;          // Map mot -> rang (1 = le plus fréquent)
   let overlayOuvert = false;
 
-  let partieFinie = null;   // {k, lettre, attempts:[{word,result}], solution}
-  let analyses = new Map(); // indice -> résultat d'analyse (cache)
+  let revues = [];          // 3 dernières manches (0 = la plus récente)
+  let revueIdx = 0;         // revue affichée dans l'overlay
+  let partieFinie = null;   // alias de la revue affichée
+  let analyses = new Map(); // cache d'analyse de la revue affichée
   let idxAffiche = 0;
 
   // Dernière manche vue, pour détecter la fin de partie
@@ -118,16 +124,23 @@
   const rangDe = (m) => (freq ? (freq.get(m) ?? 1000000) : 0);
 
   // ==================== MOTEUR EATT (miroir du solveur) ====================
+  const FEEDBACK_SCRATCH = new Int32Array(26);
+
+  // Codage base 3, un chiffre par position (2 bien placée, 1 mal placée,
+  // 0 absente) — identique au benchmark et au solveur. Le reset de pow avant
+  // la passe jaune est CRITIQUE : sans lui les codes dépassent 3^k et
+  // l'histogramme des classes tronque toutes les classes avec du jaune.
   function feedbackCode(g, s, k) {
-    const cnt = new Int8Array(26);
+    FEEDBACK_SCRATCH.fill(0);
     let code = 0, pow = 1;
     for (let i = 0; i < k; i++) {
       if (g[i] === s[i]) code += 2 * pow;
-      else cnt[s[i]]++;
+      else FEEDBACK_SCRATCH[s[i]]++;
       pow *= 3;
     }
+    pow = 1;
     for (let i = 0; i < k; i++) {
-      if (g[i] !== s[i] && cnt[g[i]] > 0) { code += pow; cnt[g[i]]--; }
+      if (g[i] !== s[i] && FEEDBACK_SCRATCH[g[i]] > 0) { FEEDBACK_SCRATCH[g[i]]--; code += pow; }
       pow *= 3;
     }
     return code;
@@ -174,7 +187,7 @@
 
   // Scan eatt complet : renvoie le top N des coups triés par E croissant
   // (départage fréquence dans la zone EPS), + Ebest + nb de quasi-ex æquo.
-  function eattTop(pool, remaining, k, attemptsLeft, topN, refEbrut) {
+  function eattTop(pool, remaining, k, attemptsLeft, topN, refEc) {
     const W = prefiltrer(pool, remaining, k, MAX_PAIRS);
     const nClasses = 3 ** k;
     const classes = new Int32Array(nClasses);
@@ -203,23 +216,29 @@
         E += (cnt * invN) * f(cnt);
         if (c !== toutVert && cnt > maxLose) maxLose = cnt;
       }
-      if (candidats.has(m.w)) E -= invN;
+      const cand = candidats.has(m.w);
+      if (cand) E -= invN;
+      const Ec = cand ? E : E * (1 + PEN_NC);
       const r = rangDe(m.w);
-      let Eaj = E;
+      let Eaj = Ec;
       if (rangBest !== Infinity) {
         const ratio = r <= rangBest ? 1 : rangBest / r;
-        Eaj = E * (1 + biais * (1 - ratio));
+        Eaj = Ec * (1 + biais * (1 - ratio));
       }
-      scores.push({ mot: m, E: Eaj, Ebrut: E, maxLose });
+      scores.push({ mot: m, E: Eaj, Ec, maxLose, cand });
     }
     scores.sort((a, b) => a.E - b.E || rangDe(a.mot.w) - rangDe(b.mot.w));
-    const Ebest = scores.length ? scores[0].E : null;
+    let Ebest = null;
+    if (scores.length) {
+      Ebest = Infinity;
+      for (const s of scores) if (s.Ec < Ebest) Ebest = s.Ec;
+    }
     let nbQuasi = 0;
-    if (Ebest !== null) for (const s of scores) { if (s.E <= Ebest + QUASI) nbQuasi++; else break; }
+    if (Ebest !== null) for (const s of scores) if (s.Ec <= Ebest + QUASI) nbQuasi++;
     let rangRef = null;
-    if (refEbrut !== undefined && refEbrut !== null) {
+    if (refEc !== undefined && refEc !== null) {
       rangRef = 1;
-      for (const s of scores) if (s.Ebrut < refEbrut - EPS) rangRef++;
+      for (const s of scores) if (s.Ec < refEc - EPS) rangRef++;
     }
     return { top: scores.slice(0, topN), Ebest, nbQuasi, total: scores.length, rangRef };
   }
@@ -242,7 +261,7 @@
     }
     const candidat = remaining.some(s => s.w === mot);
     if (candidat) E -= invN;
-    return { E, maxLose, candidat };
+    return { E, Ec: candidat ? E : E * (1 + PEN_NC), maxLose, candidat };
   }
 
   // ==================== LECTURE DE GRILLE (v7.6) ====================
@@ -423,83 +442,131 @@
     const derniere = grid.attempts[grid.attempts.length - 1];
     if (!derniere.result.every(r => r === 1)) return;
     const signature = grid.k + grid.startLetter + '|' + grid.attempts.map(a => a.word).join(',');
-    if (partieFinie && partieFinie.signature === signature) return;
-    partieFinie = {
+    if (revues.length && revues[0].signature === signature) return;
+    const nouvelle = {
       k: grid.k, lettre: grid.startLetter,
       attempts: grid.attempts.map(a => ({ word: a.word, result: a.result })),
-      solution: derniere.word, signature
+      solution: derniere.word, signature, analyses: new Map()
     };
-    analyses.clear();
+    if (!revues.some(r => r.signature === signature)) {
+      revues.unshift(nouvelle);
+      if (revues.length > 3) revues.pop();
+    }
+    revueIdx = 0;
+    partieFinie = revues[0];
+    analyses = partieFinie.analyses;
     idxAffiche = 0;
     log(`🏁 Manche terminée : « ${partieFinie.solution} » en ${partieFinie.attempts.length} coup(s) — prête pour la revue`);
     mettreAJourLanceur(true);
   }
 
   // ==================== ANALYSE D'UN COUP ====================
-  function remainingAvant(i, partie) {
-    let rem = dico.filter(m => m.w.length === partie.k && m.w[0] === partie.lettre && solutionsSet.has(m.w));
-    for (let j = 0; j < i; j++) {
-      const a = partie.attempts[j];
-      const item = { w: a.word, codes: Uint8Array.from(a.word, c => c.charCodeAt(0) - 97) };
-      const code = feedbackCode(item.codes, Uint8Array.from(partie.solution, c => c.charCodeAt(0) - 97), partie.k);
-      rem = filtreParCode(rem, item, code, partie.k);
-      if (!rem.length) break;
+  const poolCache = new Map();
+  function poolPour(k, lettre) {
+    const cle = k + lettre;
+    let p = poolCache.get(cle);
+    if (!p) {
+      p = dico.filter(m => m.w.length === k && m.w[0] === lettre);
+      poolCache.set(cle, p);
     }
+    return p;
+  }
+
+  // Memo incrémental : remaining(i) se déduit de remaining(i-1) par un seul
+  // filtre — évite de refiltrer tout le dictionnaire à chaque coup (O(n²) → O(n)).
+  const restantsCache = new Map();
+  function remainingAvant(i, partie) {
+    let suite = restantsCache.get(partie.signature);
+    if (!suite) {
+      suite = [];
+      restantsCache.set(partie.signature, suite);
+      if (restantsCache.size > 6) {
+        restantsCache.delete(restantsCache.keys().next().value);
+      }
+    }
+    if (suite[i]) return suite[i];
+    let rem;
+    if (i === 0) {
+      rem = poolPour(partie.k, partie.lettre).filter(m => solutionsSet.has(m.w));
+    } else {
+      rem = remainingAvant(i - 1, partie);
+      if (rem.length) {
+        const a = partie.attempts[i - 1];
+        const item = { w: a.word, codes: Uint8Array.from(a.word, c => c.charCodeAt(0) - 97) };
+        const code = feedbackCode(item.codes, Uint8Array.from(partie.solution, c => c.charCodeAt(0) - 97), partie.k);
+        rem = filtreParCode(rem, item, code, partie.k);
+      }
+    }
+    suite[i] = rem;
     return rem;
   }
 
   async function analyserCoup(i, partie, maj) {
     const cle = i;
-    if (analyses.has(cle)) return analyses.get(cle);
+    const cache = partie.analyses;
+    if (cache.has(cle)) return cache.get(cle);
     await chargerDonnees(maj);
     if (!dico) return null;
     maj(`Analyse du coup ${i + 1}…`);
     await new Promise(r => setTimeout(r, 30)); // laisse le spinner s'afficher
-    const pool = dico.filter(m => m.w.length === partie.k && m.w[0] === partie.lettre);
+    const pool = poolPour(partie.k, partie.lettre);
     const remaining = remainingAvant(i, partie);
     if (!remaining.length) return null;
     const motJoue = partie.attempts[i].word;
     const joue = eDuMot(motJoue, remaining, partie.k);
-    const scan = eattTop(pool, remaining, partie.k, MAX_ATTEMPTS - i, 5, joue.E);
+    const scan = eattTop(pool, remaining, partie.k, MAX_ATTEMPTS - i, 5, joue.Ec);
     if (scan.Ebest === null) return null;
     const gagne = i === partie.attempts.length - 1;
-    const estMeilleur = joue.E <= scan.Ebest + EPS;
+    const estMeilleur = joue.Ec <= scan.Ebest + EPS;
     const unique = scan.nbQuasi <= 1;
-    const delta = Math.max(0, joue.E - scan.Ebest);
-    const verdict = gagne && estMeilleur
+    const delta = Math.max(0, joue.Ec - scan.Ebest);
+    // Garde d'affichage : un non-candidat jamais affiché « brillant/meilleur »,
+    // même si la pénalité PEN_NC le laisse en tête (il apporte énormément).
+    const capVerdict = (v, cand) => (!cand && (v.cls === 'brillant' || v.cls === 'meilleur'))
+      ? { glyph: '👍', label: 'Bon coup — mais pas un candidat possible', cls: 'bon' }
+      : v;
+    let verdict = gagne && estMeilleur
       ? verdictDe(true, 0, unique)
       : verdictDe(estMeilleur, delta, unique);
+    verdict = capVerdict(verdict, joue.candidat);
     const alternatives = scan.top.map(t => {
-      const estBest = t.E <= scan.Ebest + EPS;
+      const estBest = t.Ec <= scan.Ebest + EPS;
       return {
         mot: t.mot.w,
-        E: t.E,
-        verdict: verdictDe(estBest, Math.max(0, t.E - scan.Ebest), scan.nbQuasi <= 1),
+        E: t.Ec,
+        verdict: capVerdict(verdictDe(estBest, Math.max(0, t.Ec - scan.Ebest), scan.nbQuasi <= 1), t.cand),
         joue: t.mot.w === motJoue,
       };
     });
+    const idxJoue = alternatives.findIndex(a => a.joue);
+    if (idxJoue > 0 && alternatives[idxJoue].E <= scan.Ebest + EPS) {
+      alternatives.unshift(...alternatives.splice(idxJoue, 1));
+    }
     const res = {
-      motJoue, E: joue.E, Ebest: scan.Ebest, delta, verdict, gagne,
+      motJoue, E: joue.Ec, Ebest: scan.Ebest, delta, verdict, gagne,
       alternatives, nbCandidats: remaining.length,
       rangE: scan.rangRef ?? 1, nbAnalyses: scan.total,
       rang: rangDe(motJoue),
       meilleur: scan.top.length ? scan.top[0].mot.w : null,
     };
-    analyses.set(cle, res);
+    cache.set(cle, res);
     return res;
   }
 
   // ==================== UI : THÈME ====================
   const CSS = `
-  .tr-lanceur{position:fixed;bottom:16px;right:16px;z-index:999990;display:flex;align-items:center;gap:8px;
-    padding:10px 16px;border-radius:999px;border:1px solid rgba(139,92,246,.45);cursor:pointer;
-    background:linear-gradient(135deg,#141a33,#1c1440);color:#eaf2ff;
-    font:600 13px/1 system-ui,sans-serif;box-shadow:0 0 18px rgba(139,92,246,.35),0 4px 14px rgba(0,0,0,.5);
-    transition:transform .15s ease, box-shadow .15s ease;user-select:none}
-  .tr-lanceur:hover{transform:translateY(-2px);box-shadow:0 0 26px rgba(34,211,238,.5),0 6px 18px rgba(0,0,0,.55)}
-  .tr-lanceur .tr-pastille{min-width:20px;height:20px;padding:0 5px;border-radius:999px;background:linear-gradient(135deg,#22d3ee,#8b5cf6);
-    color:#08101f;font:800 11px/20px system-ui;text-align:center;box-shadow:0 0 10px rgba(34,211,238,.6)}
-  .tr-lanceur.tr-pret{border-color:rgba(34,211,238,.6);box-shadow:0 0 22px rgba(34,211,238,.45),0 4px 14px rgba(0,0,0,.5)}
+  .tr-lanceur{position:fixed;top:14px;right:14px;z-index:999990;display:flex;align-items:center;gap:9px;
+    padding:9px 15px;border-radius:12px;border:1px solid rgba(139,92,246,.4);cursor:pointer;
+    background:rgba(13,16,32,.88);backdrop-filter:blur(8px);color:#dfe8ff;
+    font:600 12.5px/1 system-ui,sans-serif;letter-spacing:.4px;user-select:none;touch-action:none;
+    box-shadow:0 2px 12px rgba(0,0,0,.35);transition:box-shadow .15s ease,transform .15s ease,border-color .15s ease}
+  .tr-lanceur:hover{transform:translateY(-1px);border-color:rgba(34,211,238,.55);
+    box-shadow:0 4px 16px rgba(34,211,238,.25),0 2px 12px rgba(0,0,0,.35)}
+  .tr-lanceur .tr-ico{width:10px;height:10px;border-radius:50%;flex:none;
+    background:linear-gradient(135deg,#22d3ee,#8b5cf6);box-shadow:0 0 8px rgba(34,211,238,.7)}
+  .tr-lanceur .tr-pastille{min-width:18px;height:18px;padding:0 5px;border-radius:999px;
+    background:linear-gradient(135deg,#22d3ee,#8b5cf6);color:#08101f;font:800 10.5px/18px system-ui;text-align:center}
+  .tr-lanceur.tr-pret{border-color:rgba(34,211,238,.6)}
 
   .tr-overlay{position:fixed;inset:0;z-index:999999;background:radial-gradient(1200px 800px at 70% -10%,rgba(139,92,246,.16),transparent 60%),
     radial-gradient(900px 700px at 10% 110%,rgba(34,211,238,.12),transparent 60%),#0b0e1a;
@@ -602,18 +669,12 @@
     background:linear-gradient(90deg,#22d3ee,#8b5cf6);-webkit-background-clip:text;background-clip:text;
     -webkit-text-fill-color:transparent}
   .tr-precision .tr-lib{font:600 10.5px/1.45 system-ui;color:#9aa6c8;text-transform:uppercase;letter-spacing:1px}
-  .tr-chips{display:flex;gap:8px;flex-wrap:wrap}
-  .tr-chip{display:flex;align-items:center;gap:7px;padding:6px 11px;border-radius:999px;
-    border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.03);
-    font:600 12px/1 system-ui;color:#c6cfee}
-  .tr-chip .dot{width:9px;height:9px;border-radius:50%}
-  .tr-chip.zero{opacity:.32}
-  .tr-chip.brillant .dot{background:#22d3ee;box-shadow:0 0 8px rgba(34,211,238,.8)}
-  .tr-chip.meilleur .dot{background:#34d399}
-  .tr-chip.bon .dot{background:#6ee7b7}
-  .tr-chip.correct .dot{background:#67e8f9}
-  .tr-chip.imprecision .dot{background:#fbbf24}
-  .tr-chip.gaffe .dot{background:#f87171}
+  .tr-onglets{display:none;gap:8px;padding:6px 20px 0;flex-wrap:wrap}
+  .tr-onglet{padding:5px 11px;border-radius:999px;border:1px solid rgba(255,255,255,.1);
+    background:rgba(255,255,255,.03);font:600 11.5px/1 system-ui;color:#9aa6c8;cursor:pointer;
+    transition:color .15s,border-color .15s,background .15s}
+  .tr-onglet:hover{color:#eaf2ff;border-color:rgba(255,255,255,.25)}
+  .tr-onglet.active{color:#08101f;background:linear-gradient(135deg,#22d3ee,#8b5cf6);border-color:transparent;font-weight:700}
   .tr-pire{margin-left:auto;font:600 12px/1.5 system-ui;color:#9aa6c8;text-align:right}
   .tr-pire b{color:#fca5a5}
 
@@ -641,6 +702,43 @@
   .tr-lanceur.tr-pret{animation:tr-pulse 2.4s ease-in-out infinite}
   @keyframes tr-pulse{0%,100%{box-shadow:0 0 22px rgba(34,211,238,.45),0 4px 14px rgba(0,0,0,.5)}
     50%{box-shadow:0 0 30px rgba(34,211,238,.75),0 4px 14px rgba(0,0,0,.5)}}
+
+  /* ---- v0.3 : tout tient dans l'écran (Tusmo n'utilise que le haut de la page) ---- */
+  .tr-overlay{overflow:hidden}
+  .tr-corps{overflow-y:auto;min-height:0;padding:4px 20px 14px}
+  .tr-head{padding:10px 20px}
+  .tr-titre{font-size:15px}
+  .tr-sous{font-size:12px}
+  .tr-strip{padding:8px 20px 2px;gap:8px}
+  .tr-case{width:46px;height:52px;border-radius:11px}
+  .tr-case .tr-glyph{font-size:16px}
+  .tr-case .tr-mot{font-size:9.5px}
+  .tr-case .tr-num{font-size:8px}
+  .tr-recap{padding:0 20px 2px;gap:18px}
+  .tr-precision .tr-val{font-size:22px}
+  .tr-precision .tr-lib{font-size:9.5px}
+  .tr-pire{font-size:11px}
+  .tr-carte{padding:14px 20px;border-radius:16px}
+  .tr-nav{margin-bottom:10px;gap:10px}
+  .tr-fleche{width:36px;height:36px;border-radius:11px;font-size:16px}
+  .tr-coup{gap:12px}
+  .tr-badge{width:46px;height:46px;border-radius:13px;font-size:17px}
+  .tr-verdictlabel{font-size:12px;margin-top:3px}
+  .tr-tuiles{gap:5px}
+  .tr-tuile{width:42px;height:42px;border-radius:9px;font-size:19px}
+  .tr-delta{font-size:12px;padding:6px 10px}
+  .tr-bloc{margin-top:10px}
+  .tr-piste{height:12px}
+  .tr-alt-titre{margin:12px 0 7px;font-size:12px}
+  .tr-alt{padding:5px 10px;margin-bottom:5px;gap:10px;border-radius:10px}
+  .tr-badge.mini{width:27px;height:27px;border-radius:8px;font-size:11px}
+  .tr-alt .tr-w{font-size:14px;width:104px}
+  .tr-mini-piste{gap:3px}
+  .tr-mini-piste .tr-piste{height:5px}
+  .tr-valeurs{font-size:10px;width:108px}
+  .tr-rangnum{width:22px}
+  .tr-note{margin-top:8px;font-size:10.5px}
+  .tr-rangligne{margin-top:8px;font-size:12px}
   `;
 
   function badgeHTML(v, mini) {
@@ -680,8 +778,9 @@
 
   function ouvrirOverlay() {
     if (overlayEl) fermerOverlay();
-    analyses.clear();
     idxAffiche = 0;
+    revueIdx = 0;
+    if (revues.length) { partieFinie = revues[0]; analyses = partieFinie.analyses; }
     overlayOuvert = true;
     overlayEl = document.createElement('div');
     overlayEl.className = 'tr-overlay';
@@ -693,6 +792,7 @@
         </div>
         <button class="tr-fermer" id="tr-fermer" title="Fermer (Échap)">✕</button>
       </div>
+      <div class="tr-onglets" id="tr-onglets"></div>
       <div class="tr-strip" id="tr-strip"></div>
       <div class="tr-recap" id="tr-recap"></div>
       <div class="tr-corps"><div class="tr-carte" id="tr-carte"></div></div>
@@ -729,11 +829,42 @@
     rendreTout();
   }
 
-  function rendreTout() {
+  function majSous() {
     if (!overlayEl || !partieFinie) return;
     const p = partieFinie;
     overlayEl.querySelector('#tr-sous').innerHTML =
       `Solution <span class="tr-sol">« ${p.solution} »</span> · ${p.k} lettres, départ « ${p.lettre} » · trouvée en ${p.attempts.length} coup(s)`;
+    majOnglets();
+  }
+
+  function majOnglets() {
+    if (!overlayEl) return;
+    const el = overlayEl.querySelector('#tr-onglets');
+    if (!el) return;
+    if (revues.length <= 1) { el.style.display = 'none'; el.innerHTML = ''; return; }
+    el.style.display = 'flex';
+    el.innerHTML = revues.map((r, j) =>
+      `<div class="tr-onglet${j === revueIdx ? ' active' : ''}" data-j="${j}">« ${r.solution} » · ${r.attempts.length} coup(s)</div>`).join('');
+    el.querySelectorAll('.tr-onglet').forEach(o => {
+      o.onclick = () => changerRevue(Number(o.dataset.j));
+    });
+  }
+
+  function changerRevue(j) {
+    if (j < 0 || j >= revues.length || j === revueIdx) return;
+    revueIdx = j;
+    partieFinie = revues[j];
+    analyses = partieFinie.analyses;
+    idxAffiche = 0;
+    majSous();
+    majStrip();
+    majRecap();
+    rendreCarte();
+  }
+
+  function rendreTout() {
+    if (!overlayEl || !partieFinie) return;
+    majSous();
     majStrip();
     majRecap();
     rendreCarte();
@@ -844,10 +975,6 @@
   }
 
   const POINTS_VERDICT = { brillant: 100, meilleur: 97, bon: 88, correct: 74, imprecision: 48, gaffe: 15 };
-  const LIBELLES_CHIPS = [
-    ['brillant', '!! brillant'], ['meilleur', '★ meilleur'], ['bon', '👍 bon'],
-    ['correct', '✓ correct'], ['imprecision', '?! imprécision'], ['gaffe', '?? gaffe'],
-  ];
 
   function majRecap() {
     if (!overlayEl || !partieFinie) return;
@@ -865,16 +992,12 @@
       if (!pire || a.delta > pire.delta) pire = { i, delta: a.delta, mot: a.motJoue };
     }
     const precision = done ? Math.round(sum / done) : null;
-    const chips = LIBELLES_CHIPS.map(([cls, lib]) =>
-      `<div class="tr-chip ${cls}${counts[cls] ? '' : ' zero'}"><span class="dot"></span>${lib} · ${counts[cls] || 0}</div>`
-    ).join('');
     box.innerHTML = `
       <div class="tr-precision">
         <div class="tr-val">${precision === null ? '…' : precision + '%'}</div>
         <div class="tr-lib">précision<br>${done}/${n} coups analysés</div>
       </div>
-      <div class="tr-chips">${chips}</div>
-      <div class="tr-pire">${pire ? `pire coup : <b>#${pire.i + 1} ${pire.mot}</b> (Δ +${pire.delta.toFixed(2)})` : 'analyse en cours…'}</div>
+      <div class="tr-pire">${pire ? `pire coup : <b>#${pire.i + 1} ${pire.mot}</b> (Δ +${pire.delta.toFixed(2)})` : ''}</div>
     `;
   }
 
@@ -882,17 +1005,29 @@
   // remplissent progressivement pendant que le joueur lit le premier coup.
   let analyseToken = 0;
   async function analyseAuto(tok) {
-    const p = partieFinie;
-    if (!p) return;
-    for (let i = 0; i < p.attempts.length; i++) {
-      if (tok !== analyseToken || !overlayEl) return;
-      if (analyses.has(i)) continue;
-      await analyserCoup(i, p, () => {});
-      if (tok !== analyseToken || !overlayEl) return;
-      majStrip();
-      majRecap();
+    // Analyse toutes les revues en mémoire, chacune dans SON cache — un
+    // changement d'onglet en cours d'analyse ne corrompt plus les résultats.
+    for (const p of revues) {
+      for (let i = 0; i < p.attempts.length; i++) {
+        if (tok !== analyseToken || !overlayEl) return;
+        if (p.analyses.has(i)) continue;
+        await analyserCoup(i, p, () => {});
+        if (tok !== analyseToken || !overlayEl) return;
+        if (revues[revueIdx] === p) { majStrip(); majRecap(); }
+      }
     }
   }
+
+  // Hook de debug/test (comme __TS_DEBUG du solveur) : permet de piloter le
+  // moteur depuis la console ou depuis un harnais Node.
+  window.__TR_DEBUG = {
+    eattTop, eDuMot, feedbackCode, poolPour, remainingAvant,
+    injecter(mots, sols, frq) {
+      dico = mots.map(w => ({ w, codes: Uint8Array.from(w, c => c.charCodeAt(0) - 97) }));
+      solutionsSet = new Set(sols);
+      freq = frq || null;
+    },
+  };
 
   // ==================== INIT ====================
   // CSS et lanceur sont (ré)attachés à chaque passage de surveiller : une SPA
@@ -905,27 +1040,83 @@
     document.head.appendChild(style);
   }
 
+  let dragLanceur = null;
+  let dernierDragFini = 0;
+  let dragInstalle = false;
+
+  // Haut droite par défaut ; juste sous le panneau du solveur s'il est présent.
+  function positionnerLanceur(btn) {
+    if (btn.dataset.place === 'manuel') return;
+    const ts = document.getElementById('ts-state');
+    const panneau = ts && ts.parentElement;
+    let top = 14;
+    if (panneau) {
+      const r = panneau.getBoundingClientRect();
+      if (r.width > 50 && r.height > 20 && r.bottom > 0) top = Math.round(r.bottom + 10);
+    }
+    btn.style.top = top + 'px';
+    btn.style.left = 'auto';
+    btn.style.right = '14px';
+  }
+
   function creerLanceur() {
-    if (document.getElementById('tr-lanceur')) return;
+    const existant = document.getElementById('tr-lanceur');
+    if (existant) { positionnerLanceur(existant); return; }
     const lanceur = document.createElement('div');
     lanceur.className = 'tr-lanceur';
     lanceur.id = 'tr-lanceur';
-    lanceur.innerHTML = `<span>🔍 Review</span><span class="tr-pastille">·</span>`;
-    lanceur.onclick = async () => {
+    lanceur.innerHTML = `<span class="tr-ico"></span><span class="tr-txt">Revue</span><span class="tr-pastille">·</span>`;
+    lanceur.onclick = () => {
+      if (Date.now() - dernierDragFini < 250) return;
       if (!partieFinie) {
-        lanceur.querySelector('span').textContent = 'Termine une manche d\'abord 🙂';
-        setTimeout(() => { const s = lanceur.querySelector('span'); if (s) s.textContent = '🔍 Review'; }, 1800);
+        lanceur.querySelector('.tr-txt').textContent = 'Termine une manche d\'abord 🙂';
+        setTimeout(() => { const s = lanceur.querySelector('.tr-txt'); if (s) s.textContent = 'Revue'; }, 1800);
         return;
       }
       ouvrirOverlay();
     };
+    lanceur.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      const r = lanceur.getBoundingClientRect();
+      dragLanceur = { sx: e.clientX, sy: e.clientY, ox: r.left, oy: r.top, w: r.width, h: r.height, bouge: false };
+      e.preventDefault();
+    });
     document.body.appendChild(lanceur);
+    positionnerLanceur(lanceur);
     mettreAJourLanceur(!!partieFinie);
+  }
+
+  function installerGlisser() {
+    if (dragInstalle) return;
+    dragInstalle = true;
+    window.addEventListener('pointermove', (e) => {
+      if (!dragLanceur) return;
+      const btn = document.getElementById('tr-lanceur');
+      if (!btn) { dragLanceur = null; return; }
+      const dx = e.clientX - dragLanceur.sx, dy = e.clientY - dragLanceur.sy;
+      if (!dragLanceur.bouge && Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
+      dragLanceur.bouge = true;
+      const x = Math.min(Math.max(4, dragLanceur.ox + dx), window.innerWidth - dragLanceur.w - 4);
+      const y = Math.min(Math.max(4, dragLanceur.oy + dy), window.innerHeight - dragLanceur.h - 4);
+      btn.style.left = x + 'px';
+      btn.style.top = y + 'px';
+      btn.style.right = 'auto';
+    });
+    window.addEventListener('pointerup', () => {
+      if (!dragLanceur) return;
+      const btn = document.getElementById('tr-lanceur');
+      if (dragLanceur.bouge && btn) {
+        dernierDragFini = Date.now();
+        btn.dataset.place = 'manuel';
+      }
+      dragLanceur = null;
+    });
   }
 
   async function init() {
     assurerCSS();
     creerLanceur();
+    installerGlisser();
     let timer = null;
     new MutationObserver(() => {
       clearTimeout(timer);
