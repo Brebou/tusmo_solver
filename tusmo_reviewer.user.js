@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.0-reviewer
-// @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ?? gaffe), graphe live de l'espérance coup par coup (toi vs bot), score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
+// @version      0.6.1-reviewer
+// @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
 // @match        *://*.tusmo.xyz/*
@@ -68,10 +68,12 @@
 
   // ==================== NOTATION (style échecs) ====================
   // Le badge est un glyphe stylé, comme sur les sites d'échecs.
+  // ✓ et ✗ portent \uFE0E (text presentation) : sans lui, certains navigateurs
+  // les rendent en emoji monochrome noir, invisible sur le fond sombre.
   function verdictDe(estMeilleur, delta, brillant) {
     if (brillant) return { glyph: '!!', label: 'Coup brillant !', cls: 'brillant' };
     if (estMeilleur) return { glyph: '★', label: 'Meilleur coup', cls: 'meilleur' };
-    if (delta < SEUIL_BON) return { glyph: '✓', label: 'Bon coup', cls: 'bon' };
+    if (delta < SEUIL_BON) return { glyph: '\u2713\uFE0E', label: 'Bon coup', cls: 'bon' };
     if (delta < SEUIL_CORRECT) return { glyph: '👍', label: 'Coup correct', cls: 'correct' };
     if (delta < SEUIL_IMPRECISION) return { glyph: '?!', label: 'Imprécision', cls: 'imprecision' };
     return { glyph: '??', label: 'Gaffe…', cls: 'gaffe' };
@@ -271,7 +273,11 @@
         const ratio = r <= rangBest ? 1 : rangBest / r;
         Eaj = E * (1 + biais * (1 - ratio));
       }
-      const R = Eaj - (cand ? BONUS_CAND : 0);
+      // Même philosophie que le biais fréquence : à l'ouverture (coup 0), le
+      // classement reste PUR (meilleur informateur) — le bonus candidat ne
+      // s'applique qu'à partir du coup 2.
+      const bonusCand = coup > 0 ? BONUS_CAND : 0;
+      const R = Eaj - (cand ? bonusCand : 0);
       scores.push({ mot: m, E, R, maxLose, cand });
     }
     scores.sort((a, b) => a.R - b.R || rangDe(a.mot.w) - rangDe(b.mot.w));
@@ -293,7 +299,9 @@
   }
 
   // E du mot joué, calculé indépendamment (même critère, sans biais relatif).
-  function eDuMot(mot, remaining, k) {
+  // coup = indice du coup (0 = ouverture) : à l'ouverture, PAS de bonus
+  // candidat dans R — le classement y reste pur, comme dans eattTop.
+  function eDuMot(mot, remaining, k, coup = 1) {
     const nClasses = 3 ** k;
     const classes = new Int32Array(nClasses);
     const toutVert = nClasses - 1;
@@ -310,7 +318,7 @@
     }
     const candidat = remaining.some(s => s.w === mot);
     if (candidat) E -= invN;
-    return { E, R: E - (candidat ? BONUS_CAND : 0), maxLose, candidat };
+    return { E, R: E - (candidat && coup > 0 ? BONUS_CAND : 0), maxLose, candidat };
   }
 
   // ==================== LECTURE DE GRILLE (v7.6) ====================
@@ -562,7 +570,7 @@
     const remaining = remainingAvant(i, partie);
     if (!remaining.length) return null;
     const motJoue = partie.attempts[i].word;
-    const joue = eDuMot(motJoue, remaining, partie.k);
+    const joue = eDuMot(motJoue, remaining, partie.k, i);
     const scan = eattTop(pool, remaining, partie.k, MAX_ATTEMPTS - i, 5, joue.R);
     if (scan.Ebest === null) return null;
     const gagne = i === partie.attempts.length - 1;
@@ -579,14 +587,11 @@
     const avance = scan.top.length >= 2 ? Math.max(0, scan.top[1].R - scan.top[0].R) : Infinity;
     // Brillant = génie d'INFORMATION (avance écrasante sur le dauphin), pas la
     // chance de tomber sur le bon mot : un coup gagnant n'est jamais brillant
-    // par lui-même (l'écran affiche déjà « coup gagnant 🎯 »).
-    // Brillant : génie d'information par avance écrasante sur le dauphin, OU
-    // génie STRUCTUREL : le mot trouvé alors que l'espace résiduel effectif
-    // restait immense (≥ 11 bits ≈ 2000+ combinaisons imaginables) et que le
-    // dictionnaire en gardait plusieurs — c'était « pas évident » à voir.
+    // par lui-même (l'écran affiche déjà « coup gagnant 🎯 »). AUCUN critère
+    // structurel (ERE) : le verdict est strictement lié à la partie — l'ERE
+    // reste affiché à titre informatif dans le panneau du coup.
     const bitsERE = bitsEREAvant(i, partie);
-    const brillantJoue = estMeilleur && !gagne && nbCandidats >= 2
-      && (avance >= SEUIL_BRILLANT || (bitsERE >= 11 && nbCandidats >= 5));
+    const brillantJoue = estMeilleur && !gagne && nbCandidats >= 2 && avance >= SEUIL_BRILLANT;
     const forcer = gagne && nbCandidats === 1;
     // Coup manqué : il ne restait qu'UN candidat (la solution) et ce n'est
     // pas lui qui a été joué — la victoire était là, on l'a laissée passer.
@@ -596,7 +601,7 @@
     const GAFFE = { glyph: '??', label: 'Gaffe — la victoire n’est plus garantie', cls: 'gaffe' };
     const IMPR = { glyph: '?!', label: 'Imprécision', cls: 'imprecision' };
     const FORCE = { glyph: '👍', label: 'Coup forcé — seul candidat possible', cls: 'correct' };
-    const MANQUE = { glyph: '✗', label: 'Coup manqué — le seul candidat n’a pas été joué', cls: 'manque' };
+    const MANQUE = { glyph: '\u2717\uFE0E', label: 'Coup manqué — le seul candidat n’a pas été joué', cls: 'manque' };
     const GAGNANT = { glyph: '🎯', label: 'Coup gagnant', cls: 'meilleur' };
     let verdict = forcer ? FORCE
       : manque ? MANQUE
@@ -856,6 +861,16 @@
   /* ---- v0.6 : graphe compact ---- */
   .tr-graphe{margin:0 20px 4px;padding:7px 10px 4px;border-radius:13px}
   .tr-graphe-legende{gap:12px;padding:0 2px 3px;font-size:9.5px}
+
+  /* ---- v0.6.1 : écran de chargement (le graphe n'est plus persistant) ---- */
+  .tr-chargement{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;
+    justify-content:center;padding:18px;transition:opacity .45s ease}
+  .tr-chargement.tr-fadeout{opacity:0}
+  .tr-charg-titre{font-size:14px;font-weight:800;letter-spacing:.6px;color:#c9d4f5;margin-bottom:4px}
+  .tr-charg-sol{font-size:12px;color:#8b93b2;margin-bottom:12px}
+  .tr-chargement .tr-graphe{width:min(760px,94%);margin:0;animation:tr-slide .3s ease}
+  .tr-charg-statut{margin-top:12px;font-size:12px;color:#8b93b2;
+    animation:tr-gpulse 1.2s ease-in-out infinite}
   `;
 
   function badgeHTML(v, mini) {
@@ -909,22 +924,29 @@
         </div>
         <button class="tr-fermer" id="tr-fermer" title="Fermer (Échap)">✕</button>
       </div>
-      <div class="tr-onglets" id="tr-onglets"></div>
-      <div class="tr-strip" id="tr-strip"></div>
-      <div class="tr-recap" id="tr-recap"></div>
-      <div class="tr-graphe" id="tr-graphe"></div>
-      <div class="tr-corps"><div class="tr-carte" id="tr-carte"></div></div>
+      <div class="tr-chargement" id="tr-chargement">
+        <div class="tr-charg-titre">Analyse de la manche en cours…</div>
+        <div class="tr-charg-sol" id="tr-charg-sol"></div>
+        <div class="tr-graphe" id="tr-graphe"></div>
+        <div class="tr-charg-statut" id="tr-charg-statut">Préparation…</div>
+      </div>
+      <div id="tr-revue" style="display:none">
+        <div class="tr-onglets" id="tr-onglets"></div>
+        <div class="tr-strip" id="tr-strip"></div>
+        <div class="tr-recap" id="tr-recap"></div>
+        <div class="tr-corps"><div class="tr-carte" id="tr-carte"></div></div>
+      </div>
     `;
     document.body.appendChild(overlayEl);
     overlayEl.querySelector('#tr-fermer').onclick = fermerOverlay;
     document.addEventListener('keydown', touchesGlobales);
     const tok = ++analyseToken;
     analyseAuto(tok);
-    rendreTout();
   }
 
   function fermerOverlay() {
     overlayOuvert = false;
+    chargementEnCours = false;
     analyseToken++;
     if (overlayEl) { overlayEl.remove(); overlayEl = null; }
     document.removeEventListener('keydown', touchesGlobales);
@@ -934,6 +956,7 @@
   function touchesGlobales(e) {
     if (!overlayOuvert) return;
     if (e.key === 'Escape') fermerOverlay();
+    else if (chargementEnCours) return; // pas de navigation pendant le chargement
     else if (e.key === 'ArrowLeft') naviguer(-1);
     else if (e.key === 'ArrowRight') naviguer(1);
   }
@@ -985,7 +1008,6 @@
     majSous();
     majStrip();
     majRecap();
-    majGraphe();
     rendreCarte();
   }
 
@@ -1019,7 +1041,6 @@
       carte.innerHTML = '<div class="tr-erreur">Analyse indisponible pour ce coup (mot hors dictionnaire ?).</div>';
       return;
     }
-    majGraphe();
 
     const pastilleCand = (c) => `<div class="tr-cand${c ? '' : ' nc'}" title="${c ? 'Candidat possible à ce moment' : 'Pas candidat — ne peut pas être la solution ce coup'}">${c ? 'C' : 'NC'}</div>`;
     const altLigne = (a, rang) => `
@@ -1071,7 +1092,7 @@
       <div class="tr-rangligne">Espace résiduel effectif avant ce coup : <b>~2<sup>${res.bitsERE.toFixed(1)}</sup> ≈ ${Math.round(2 ** res.bitsERE).toLocaleString('fr-FR')} combinaisons</b> constructibles (structure seule, hors dictionnaire)</div>
       <div class="tr-alt-titre">Top 5 des meilleures options <span>sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués</span></div>
       ${altLignes || '<div class="tr-erreur">Analyse indisponible pour ce coup.</div>'}
-      <div class="tr-note">!! brillant · ★ meilleur · ✓ bon · 👍 correct · ?! imprécision · ✗ coup manqué · ?? gaffe &nbsp;—&nbsp; <b style="color:#6ee7b7">C</b> candidat possible · <b style="color:#8a93b2">NC</b> hors candidats &nbsp;—&nbsp; barre haute : score eatt (100 % = meilleur) · barre basse : fréquence (log) · ← → pour naviguer</div>
+      <div class="tr-note">!! brillant · ★ meilleur · \u2713\uFE0E bon · 👍 correct · ?! imprécision · \u2717\uFE0E coup manqué · ?? gaffe &nbsp;—&nbsp; <b style="color:#6ee7b7">C</b> candidat possible · <b style="color:#8a93b2">NC</b> hors candidats (bonus de classement à partir du coup 2 seulement) &nbsp;—&nbsp; barre haute : score eatt (100 % = meilleur) · barre basse : fréquence (log) · ← → pour naviguer</div>
     `;
     carte.querySelector('#tr-prev').onclick = () => naviguer(-1);
     carte.querySelector('#tr-next').onclick = () => naviguer(1);
@@ -1178,17 +1199,21 @@
     const n = p.attempts.length;
     const W = 720, H = 150, ML = 36, MR = 16, MT = 20, MB = 24;
     const PW = W - ML - MR, PH = H - MT - MB;
+    // On trace E − 1 : les coups attendus APRÈS ce coup. Le coup qui trouve la
+    // solution (E = 1) tombe alors exactement à 0 — la courbe « se termine »
+    // visuellement quand le mot est trouvé, pour le joueur comme pour le bot.
     const jPts = [];
     for (let i = 0; i < n; i++) {
       const a = analyses.get(i);
-      if (a && isFinite(a.E)) jPts.push({ i, E: a.E, g: a.verdict.glyph, cls: a.verdict.cls });
+      if (a && isFinite(a.E)) jPts.push({ i, E: a.E - 1, g: a.verdict.glyph, cls: a.verdict.cls });
     }
-    const bPts = (p.botSim && p.botSim.pts || []).filter(t => isFinite(t.E));
+    const bPts = (p.botSim && p.botSim.pts || []).filter(t => isFinite(t.E)).map(t => ({ E: t.E - 1, mot: t.mot }));
     let inner = '';
     if (jPts.length || bPts.length) {
       const vals = [...jPts.map(t => t.E), ...bPts.map(t => t.E)].filter(isFinite);
-      let y0 = Math.min(...vals) - 0.25, y1 = Math.max(...vals) + 0.25;
-      if (y1 - y0 < 0.9) { const m = (y0 + y1) / 2; y0 = m - 0.45; y1 = m + 0.45; }
+      // Plancher à 0 : le point gagnant (E−1 = 0) touche la ligne du bas.
+      let y0 = Math.max(0, Math.min(...vals) - 0.15), y1 = Math.max(...vals) + 0.25;
+      if (y1 - y0 < 0.9) y1 = y0 + 0.9; // étire vers le HAUT seulement : le 0 reste le plancher
       const X = (i) => ML + (n === 1 ? PW / 2 : i / (n - 1) * PW);
       const Y = (v) => MT + (y1 - v) / (y1 - y0) * PH;
       const pas = (y1 - y0) <= 1 ? 0.25 : 0.5;
@@ -1241,7 +1266,7 @@
       <div class="tr-graphe-legende">
         <span class="tr-leg-joueur">— toi</span>
         <span class="tr-leg-bot">‥ bot parfait (simulation sur la solution)</span>
-        <span class="tr-leg-ere">ordonnée : coups attendus dès ce coup</span>
+        <span class="tr-leg-ere">ordonnée : coups attendus après ce coup (0 = mot trouvé)</span>
       </div>
       <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
         <defs><linearGradient id="tr-grad-joueur" x1="0" y1="0" x2="0" y2="1">
@@ -1252,27 +1277,71 @@
       </svg>`;
   }
 
-  // Auto-analyse de tous les coups en arrière-plan : le strip et le récap se
-  // remplissent progressivement pendant que le joueur lit le premier coup.
+  // Auto-analyse : écran de CHARGEMENT, pas un panneau persistant. Pendant la
+  // préparation, on analyse les coups SÉQUENTIELLEMENT — coup du joueur et coup
+  // du bot en parallèle (Promise.all) — et on trace chaque point dès que les
+  // deux sont prêts : la courbe se construit en temps réel et fait passer le
+  // temps. Une fois l'analyse complète, l'écran reste affiché ~1 seconde puis
+  // disparaît en fondu : la vraie revue est après, le graphe n'est qu'un
+  // écran d'attente. Re-ouverture d'une manche déjà analysée : révélation
+  // immédiate, sans écran de chargement.
   let analyseToken = 0;
+  let chargementEnCours = false;
   async function analyseAuto(tok) {
-    // Analyse toutes les revues en mémoire, chacune dans SON cache — un
-    // changement d'onglet en cours d'analyse ne corrompt plus les résultats.
-    // La simulation du bot avance d'un coup à chaque coup du joueur analysé :
-    // les deux courbes du graphe se construisent en même temps.
-    for (const p of revues) {
-      for (let i = 0; i < p.attempts.length; i++) {
+    const p = revues[revueIdx];
+    if (p) {
+      const n = p.attempts.length;
+      const dejaPrete = p.analyses.size >= n && p.botSim && p.botSim.fini;
+      if (dejaPrete) {
+        revelerRevue();
+      } else {
+        chargementEnCours = true;
+        const sol = overlayEl && overlayEl.querySelector('#tr-charg-sol');
+        if (sol) sol.innerHTML = `Solution <span class="tr-sol">« ${p.solution} »</span>`;
+        const statut = overlayEl && overlayEl.querySelector('#tr-charg-statut');
+        const majCharg = (txt) => { if (statut && statut.isConnected) statut.textContent = txt; };
+        for (let i = 0; i < n; i++) {
+          if (tok !== analyseToken || !overlayEl) return;
+          majCharg(`Analyse du coup ${i + 1}/${n}…`);
+          await Promise.all([analyserCoup(i, p, majCharg), avancerBot(p, 1)]);
+          if (tok !== analyseToken || !overlayEl) return;
+          majGraphe();
+        }
+        majCharg('Simulation du bot parfait…');
+        await avancerBot(p, Infinity);
         if (tok !== analyseToken || !overlayEl) return;
-        if (!p.analyses.has(i)) await analyserCoup(i, p, () => {});
+        majGraphe();
+        await new Promise(r => setTimeout(r, 1000)); // tenue de l'écran d'attente
         if (tok !== analyseToken || !overlayEl) return;
-        await avancerBot(p, 1);
-        if (tok !== analyseToken || !overlayEl) return;
-        if (revues[revueIdx] === p) { majStrip(); majRecap(); majGraphe(); }
+        revelerRevue();
       }
-      await avancerBot(p, Infinity);
-      if (tok !== analyseToken || !overlayEl) return;
-      if (revues[revueIdx] === p) majGraphe();
     }
+    // Arrière-plan : les AUTRES manches en mémoire, chacune dans SON cache —
+    // un changement d'onglet ne corrompt plus les résultats.
+    for (const q of revues) {
+      if (q === revues[revueIdx]) continue;
+      for (let i = 0; i < q.attempts.length; i++) {
+        if (tok !== analyseToken || !overlayEl) return;
+        if (!q.analyses.has(i)) await analyserCoup(i, q, () => {});
+        if (tok !== analyseToken || !overlayEl) return;
+        await avancerBot(q, 1);
+      }
+      await avancerBot(q, Infinity);
+    }
+  }
+
+  // Fin du chargement : fondu de l'écran d'attente puis révélation de la revue.
+  function revelerRevue() {
+    chargementEnCours = false;
+    if (!overlayEl) return;
+    const ch = overlayEl.querySelector('#tr-chargement');
+    const revue = overlayEl.querySelector('#tr-revue');
+    if (revue) revue.style.display = '';
+    if (ch) {
+      ch.classList.add('tr-fadeout');
+      setTimeout(() => { if (ch.isConnected) ch.remove(); }, 480);
+    }
+    rendreTout();
   }
 
   // Hook de debug/test (comme __TS_DEBUG du solveur) : permet de piloter le
