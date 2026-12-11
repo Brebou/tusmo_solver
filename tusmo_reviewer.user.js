@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.2-reviewer
+// @version      0.6.3-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -304,7 +304,7 @@
 
   // Scan eatt complet : renvoie le top N des coups triés par E croissant
   // (départage fréquence dans la zone EPS), + Ebest + nb de quasi-ex æquo.
-  function eattTop(pool, remaining, k, attemptsLeft, topN, refEc) {
+  function eattTop(pool, remaining, k, attemptsLeft, topN, refEc, refMot) {
     const W = prefiltrer(pool, remaining, k, MAX_PAIRS);
     const nClasses = 3 ** k;
     const classes = new Int32Array(nClasses);
@@ -350,11 +350,18 @@
     }
     scores.sort((a, b) => a.R - b.R || rangDe(a.mot.w) - rangDe(b.mot.w));
     // Départage lexicographique (à partir du coup 2, l'ouverture reste pure) :
-    // parmi les ex æquo (R à QUASI près du meilleur), la masse de lettres
-    // FRÉQUENTES éliminée en espérance départage — un mot qui retire un E ou
-    // un A passe devant un mot au score identique qui ne retire rien.
+    // parmi les ex æquo (R à QUASI près du meilleur, et autour du mot joué
+    // pour classer son rang exactement), la masse de lettres FRÉQUENTES
+    // éliminée en espérance départage — un mot qui retire un E ou un A passe
+    // devant un mot au score identique qui ne retire rien.
+    let groupe = null;
     if (coup > 0 && scores.length > 1) {
-      const groupe = scores.filter(s => s.R <= scores[0].R + QUASI).slice(0, TOP_ERE);
+      const avecRef = refEc !== undefined && refEc !== null;
+      const seuil = Math.max(scores[0].R + QUASI, avecRef ? refEc + EPS : -Infinity);
+      // Cap adaptatif : en fin de partie (peu de candidats) on se paye tout
+      // le groupe d'égalité ; en début de partie on borne le coût.
+      const cap = remaining.length <= 300 ? 640 : TOP_ERE;
+      groupe = scores.filter(s => s.R <= seuil).slice(0, cap);
       if (groupe.length > 1) {
         const etat = etatERE(remaining, k);
         for (const s of groupe) {
@@ -365,7 +372,7 @@
         groupe.sort((a, b) => a.R - b.R || (b.gainERE || 0) - (a.gainERE || 0)
           || rangDe(a.mot.w) - rangDe(b.mot.w));
         for (let j = 0; j < groupe.length; j++) scores[j] = groupe[j];
-      }
+      } else groupe = null;
     }
     let Ebest = null;
     if (scores.length) {
@@ -377,7 +384,31 @@
     let rangRef = null;
     if (refEc !== undefined && refEc !== null) {
       rangRef = 1;
-      for (const s of scores) if (s.R < refEc - EPS) rangRef++;
+      if (coup > 0 && refMot && groupe) {
+        // Rang lexicographique EXACT : strictement mieux par le score, puis,
+        // à score égal, ceux que le départage (gain structurel, puis
+        // fréquence) place devant le mot joué — pas seulement l'espérance.
+        const dansGroupe = groupe.find(s => s.mot.w === refMot);
+        let refGain;
+        if (dansGroupe) refGain = dansGroupe.gainERE;
+        else {
+          const etat = etatERE(remaining, k);
+          const codesRef = Uint8Array.from(refMot, c => c.charCodeAt(0) - 97);
+          classes.fill(0);
+          for (const sol of remaining) classes[feedbackCode(codesRef, sol.codes, k)]++;
+          refGain = gainERE(codesRef, classes, invN, etat, k);
+        }
+        const refRang = rangDe(refMot);
+        for (const s of scores) {
+          if (s.mot.w === refMot) continue;
+          if (s.R < refEc - EPS) { rangRef++; continue; }
+          if (s.gainERE === undefined || s.R > refEc + EPS) continue;
+          if (s.gainERE > refGain + 1e-9) rangRef++;
+          else if (Math.abs(s.gainERE - refGain) <= 1e-9 && rangDe(s.mot.w) < refRang) rangRef++;
+        }
+      } else {
+        for (const s of scores) if (s.R < refEc - EPS) rangRef++;
+      }
     }
     let maxLoseBest = Infinity;
     for (const s of scores) if (s.maxLose < maxLoseBest) maxLoseBest = s.maxLose;
@@ -657,7 +688,7 @@
     if (!remaining.length) return null;
     const motJoue = partie.attempts[i].word;
     const joue = eDuMot(motJoue, remaining, partie.k, i);
-    const scan = eattTop(pool, remaining, partie.k, MAX_ATTEMPTS - i, 5, joue.R);
+    const scan = eattTop(pool, remaining, partie.k, MAX_ATTEMPTS - i, 5, joue.R, motJoue);
     if (scan.Ebest === null) return null;
     const gagne = i === partie.attempts.length - 1;
     const estMeilleur = joue.R <= scan.Ebest + EPS;
@@ -686,7 +717,7 @@
     // une gaffe est un coup qui perd la partie). Sinon, au pire imprécision.
     const GAFFE = { glyph: '??', label: 'Gaffe — la victoire n’est plus garantie', cls: 'gaffe' };
     const IMPR = { glyph: '?!', label: 'Imprécision', cls: 'imprecision' };
-    const FORCE = { glyph: '👍', label: 'Coup forcé — seul candidat possible', cls: 'correct' };
+    const FORCE = { glyph: '🔒', label: 'Coup forcé — seul candidat possible, et tu l\'as trouvé', cls: 'correct' };
     const MANQUE = { glyph: '\u2717\uFE0E', label: 'Coup manqué — le seul candidat n’a pas été joué', cls: 'manque' };
     const GAGNANT = { glyph: '🎯', label: 'Coup gagnant', cls: 'meilleur' };
     let verdict = forcer ? FORCE
@@ -966,12 +997,22 @@
   .tr-colonne .tr-case{width:100%;height:50px}
   .tr-colonne .tr-case:hover{transform:none}
   .tr-colonne .tr-case.active{transform:none}
-  .tr-recap{display:block;padding:10px 2px 2px;border-top:1px solid rgba(255,255,255,.08)}
+  .tr-recap{display:block;padding:2px 2px 8px;border-bottom:1px solid rgba(255,255,255,.08)}
   .tr-precision{display:flex;flex-direction:column;gap:3px}
   .tr-precision .tr-val{font-size:20px}
   .tr-precision .tr-lib{font-size:9px}
   .tr-corps{flex:1;min-width:0;padding:0;align-items:stretch}
-  .tr-carte{width:100%;max-width:none}
+  .tr-carte{width:100%;max-width:none;padding:10px 16px}
+  .tr-nav{margin-bottom:8px}
+  .tr-fleche{width:36px;height:36px;font-size:16px}
+  .tr-badge{width:40px;height:40px;border-radius:12px;font-size:15px}
+  .tr-tuile{width:40px;height:40px;font-size:17px}
+  .tr-bloc{margin-top:8px}
+  .tr-piste{height:10px}
+  .tr-alt-titre{margin:10px 0 6px}
+  .tr-alt{padding:4px 8px;margin-bottom:4px}
+  .tr-rangligne{margin-top:6px;font-size:11.5px}
+  .tr-note{margin-top:6px;font-size:10px}
   `;
 
   function badgeHTML(v, mini) {
@@ -1033,9 +1074,13 @@
       </div>
       <div id="tr-revue" style="display:none">
         <div class="tr-onglets" id="tr-onglets"></div>
-        <div class="tr-strip" id="tr-strip"></div>
-        <div class="tr-recap" id="tr-recap"></div>
-        <div class="tr-corps"><div class="tr-carte" id="tr-carte"></div></div>
+        <div class="tr-principal">
+          <div class="tr-colonne">
+            <div class="tr-recap" id="tr-recap"></div>
+            <div class="tr-strip" id="tr-strip"></div>
+          </div>
+          <div class="tr-corps"><div class="tr-carte" id="tr-carte"></div></div>
+        </div>
       </div>
     `;
     document.body.appendChild(overlayEl);
@@ -1192,7 +1237,7 @@
       <div class="tr-rangligne">${res.rangE <= 1 ? "C'était la <b>meilleure option</b> du dictionnaire" : `<b>${res.rangE}<sup>e</sup> meilleure option</b> sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués`}</div>
       <div class="tr-alt-titre">Top 5 des meilleures options <span>sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués</span></div>
       ${altLignes || '<div class="tr-erreur">Analyse indisponible pour ce coup.</div>'}
-      <div class="tr-note">!! brillant · ★ meilleur · \u2713\uFE0E bon · 👍 correct · ?! imprécision · \u2717\uFE0E coup manqué · ?? gaffe &nbsp;—&nbsp; <b style="color:#6ee7b7">C</b> candidat possible · <b style="color:#8a93b2">NC</b> hors candidats (bonus de classement à partir du coup 2 seulement) &nbsp;—&nbsp; à score égal, départage par les lettres éliminées (pondérées fréquence) &nbsp;—&nbsp; barre haute : score eatt · barre basse : fréquence (log) · ← → pour naviguer</div>
+      <div class="tr-note">!! brillant · ★ meilleur · \u2713\uFE0E bon · 👍 correct · 🔒 forcé (trouvé, seul candidat) · ?! imprécision · \u2717\uFE0E coup manqué · ?? gaffe &nbsp;—&nbsp; <b style="color:#6ee7b7">C</b> candidat possible · <b style="color:#8a93b2">NC</b> hors candidats (bonus de classement à partir du coup 2 seulement) &nbsp;—&nbsp; à score égal, départage par les lettres éliminées (pondérées fréquence) &nbsp;—&nbsp; barre haute : score eatt · barre basse : fréquence (log) · ← → pour naviguer</div>
     `;
     carte.querySelector('#tr-prev').onclick = () => naviguer(-1);
     carte.querySelector('#tr-next').onclick = () => naviguer(1);
