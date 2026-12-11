@@ -33,7 +33,8 @@
   const SOLUTIONS_URL_ETENDU = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/mots_solutions_etendu.txt';
   const urlSolutions = () => (MODE === 'auto' || MODE === 'boting') ? SOLUTIONS_URL_ETENDU : SOLUTIONS_URL_COEUR;
   const OUVREURS_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/ouvreurs.json';
-  const FREQ_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/fr_freq.txt';
+  const FREQ_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/fr_freq_complet.txt';
+  const FREQ_URL_REPLI = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/fr_freq.txt';
   // Budget |W|×|S| du préfiltrage eatt et granularité de f(N) = 1 + log2(N)/bits
   const MAX_PAIRS = 3000000;
   const EATT_BITS = 12;
@@ -148,10 +149,15 @@
       FREQ = null;
       try {
         FREQ = new Map();
-        (await gmFetch(FREQ_URL)).split(/\r?\n/).forEach((ligne, i) => {
+        const remplirFreq = (txt) => txt.split(/\r?\n/).forEach((ligne, i) => {
           const mot = ligne.split(' ')[0].trim().toLowerCase();
           if (mot && !FREQ.has(mot)) FREQ.set(mot, i + 1);
         });
+        try { remplirFreq(await gmFetch(FREQ_URL)); }
+        catch (e1) {
+          log('⚠️ Dataset fréquences complet indisponible, repli sur fr_freq.txt:', e1 && e1.message);
+          remplirFreq(await gmFetch(FREQ_URL_REPLI));
+        }
         log(`📖 Fréquences chargées: ${FREQ.size}`);
       } catch (e) { log('⚠️ Fréquences indisponibles:', e); }
     } catch (e) {

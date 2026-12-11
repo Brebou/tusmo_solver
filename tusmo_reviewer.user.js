@@ -21,7 +21,8 @@
   const MAX_ATTEMPTS = 6;
   const DICO_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/mots_tusmo_coeur.txt';
   const SOLUTIONS_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/mots_solutions_coeur.txt';
-  const FREQ_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/fr_freq.txt';
+  const FREQ_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/fr_freq_complet.txt';
+  const FREQ_URL_REPLI = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/fr_freq.txt';
   const MAX_PAIRS = 1000000;
   const EATT_BITS = 12;
   const BIAS_OPEN = 0.01;
@@ -102,12 +103,16 @@
           solutionsSet = new Set(sols.split(/\r?\n/).map(w => w.trim().toLowerCase()).filter(Boolean));
           maj('Chargement des fréquences…');
           try {
-            const ftxt = await gmFetch(FREQ_URL);
             freq = new Map();
-            ftxt.split(/\r?\n/).forEach((ligne, i) => {
+            const remplirFreq = (txt) => txt.split(/\r?\n/).forEach((ligne, i) => {
               const mot = ligne.split(' ')[0].trim().toLowerCase();
               if (mot && !freq.has(mot)) freq.set(mot, i + 1);
             });
+            try { remplirFreq(await gmFetch(FREQ_URL)); }
+            catch (e1) {
+              log('⚠️ Dataset fréquences complet indisponible, repli sur fr_freq.txt:', e1 && e1.message);
+              remplirFreq(await gmFetch(FREQ_URL_REPLI));
+            }
           } catch (e) {
             freq = null;
             log('⚠️ fréquences indisponibles', e);
