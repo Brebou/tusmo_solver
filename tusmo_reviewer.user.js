@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.8-reviewer
+// @version      0.6.9-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -82,6 +82,9 @@
   // Tampon de la manche en cours : essais capturés pendant le jeu, pour ne
   // rien perdre quand la vue change à la fin (écran de résultat du duel).
   let mancheBuf = null;
+  // Fin de manche SANS ligne verte chez le joueur (perdue) vue une fois mais
+  // pas encore confirmée au passage suivant — voir surveiller().
+  let finEnAttente = null;
 
   // ==================== NOTATION (style échecs) ====================
   // Le badge est un glyphe stylé, comme sur les sites d'échecs.
@@ -317,7 +320,14 @@
   // Scan eatt complet : renvoie le top N des coups triés par E croissant
   // (départage fréquence dans la zone EPS), + Ebest + nb de quasi-ex æquo.
   function eattTop(pool, remaining, k, attemptsLeft, topN, refEc, refMot, filtreOuverture) {
-    const W = prefiltrer(pool, remaining, k, MAX_PAIRS);
+    let W = prefiltrer(pool, remaining, k, MAX_PAIRS);
+    // Le mot joué doit TOUJOURS être scoré : le préfiltre heuristique peut
+    // l'éjecter du budget MAX_PAIRS, auquel cas findIndex le perd et son rang
+    // tombait sur le fallback « #1 » absurde (mot hors top 5 affiché premier).
+    // On le réinjecte dans la liste scorée avant le tri.
+    if (refMot && !W.some(m => m.w === refMot)) {
+      W = W.concat([{ w: refMot, codes: Uint8Array.from(refMot, c => c.charCodeAt(0) - 97) }]);
+    }
     const nClasses = 3 ** k;
     const classes = new Int32Array(nClasses);
     const toutVert = nClasses - 1;
@@ -611,7 +621,12 @@
       if (!confirmee) { activeLine = word; continue; }
       attempts.push({ word, result: states.map(s => (s === -1 ? 0 : s)) });
     }
-    return { k, startLetter, attempts, activeLine, lignes, board };
+    // « lettre » duplique startLetter : le tampon de manche et le code de
+    // capture lisent source.lettre — une source prise DIRECTEMENT sur la
+    // lecture (tampon vide) n'avait donc pas de lettre (undefined) et la
+    // ligne verte adverse (motVertAdversaire compare word[0] !== lettre)
+    // ne pouvait JAMAIS être trouvée, ni la clé être comparée correctement.
+    return { k, startLetter, lettre: startLetter, attempts, activeLine, lignes, board };
   }
 
   function boardActifs(board) {
@@ -848,24 +863,35 @@
         mancheBuf = { cle: cleLu, k: lu.k, lettre: lu.startLetter, attempts: [] };
         if (miniOuvert) fermerMini();
       }
-      // Collision de clé (même longueur + même lettre d'une manche à l'autre,
-      // fréquent en duel) : dès qu'un essai contredit le tampon (mot ou
-      // couleurs), le tampon appartient à la manche PRÉCÉDENTE — on repart à
-      // zéro au lieu de rester collé aux vieux essais pour toujours.
-      const commun = Math.min(lu.attempts.length, mancheBuf.attempts.length);
-      let contredit = false;
-      for (let i = 0; i < commun; i++) {
-        if (lu.attempts[i].word !== mancheBuf.attempts[i].word
-          || lu.attempts[i].result.join(',') !== mancheBuf.attempts[i].result.join(',')) { contredit = true; break; }
-      }
-      if (contredit) {
-        mancheBuf.attempts = [];
-        mancheBuf.adv = null;
-        if (miniOuvert) fermerMini();
-      }
-      let coherent = !contredit && lu.attempts.length >= mancheBuf.attempts.length;
+      // Résistance aux lectures éphémères du MAUVAIS plateau (duel : entre
+      // deux saisies aucune ligne active n'existe et le plateau adverse peut
+      // être lu à la place) : une lecture qui contredit le tampon n'est JAMAIS
+      // absorbée — le tampon du joueur est conservé tel quel. EXCEPTION : un
+      // tampon qui reproduit le PRÉFIXE de la revue DÉJÀ finalisée (même clé,
+      // mots ET couleurs) appartient à la manche PRÉCÉDENTE encore à l'écran
+      // (écran de fin) — une lecture qui le contredit est donc le début d'une
+      // NOUVELLE manche à clé identique (collision k+lettre fréquente en
+      // duel) : on jette ce tampon périmé au lieu de bloquer la nouvelle
+      // manche à jamais derrière le doublon. Le tampon d'une manche EN COURS
+      // ne peut pas être ce préfixe, il reste donc intouchable.
+      let coherent = lu.attempts.length >= mancheBuf.attempts.length;
       for (let i = 0; coherent && i < mancheBuf.attempts.length; i++) {
-        if (mancheBuf.attempts[i].word !== lu.attempts[i].word) coherent = false;
+        if (mancheBuf.attempts[i].word !== lu.attempts[i].word
+          || mancheBuf.attempts[i].result.join(',') !== lu.attempts[i].result.join(',')) coherent = false;
+      }
+      if (!coherent) {
+        const rp = revues.length ? revues[0] : null;
+        const perime = !!rp && rp.k === lu.k && rp.lettre === lu.startLetter
+          && rp.attempts.length >= mancheBuf.attempts.length
+          && mancheBuf.attempts.every((a, i) =>
+            a.word === rp.attempts[i].word
+            && a.result.length === rp.attempts[i].result.length
+            && a.result.every((s, j) => s === rp.attempts[i].result[j]));
+        if (perime) {
+          mancheBuf.attempts = [];
+          mancheBuf.adv = null;
+          if (miniOuvert) fermerMini();
+        }
       }
       if (coherent) {
         mancheBuf.attempts = lu.attempts.map(a => ({ word: a.word, result: a.result }));
@@ -878,24 +904,12 @@
     let source = buf ? buf : (lu && lu.attempts.length ? lu : null);
     if (!source) return;
     const cle = source.k + source.lettre;
-    // La manche précédente est-elle encore à l'écran (fin de manche, récap) ?
-    // Oui si la lecture est un préfixe STRICT de la dernière revue finalisée
-    // (mots ET couleurs). SINON c'est une nouvelle manche, ÉVENTUELLEMENT à
-    // clé identique (collision k+lettre fréquente en duel) : l'ancien garde
-    // « au moins autant d'essais que la fois précédente » bloquait alors À
-    // JAMAIS toute manche PLUS COURTE que la précédente (duel gagné en 2
-    // après une manche en 4) — elle n'était jamais finalisée et le résumé
-    // perdait ses mots. La finalisation ne passe donc plus par la longueur :
-    // uniquement par la détection de fin de manche.
-    const revuePrec = revues.length ? revues[0] : null;
-    const encoreLaPrecedente = !!revuePrec
-      && revuePrec.k === source.k && revuePrec.lettre === source.lettre
-      && revuePrec.attempts.length >= source.attempts.length
-      && revuePrec.attempts.slice(0, source.attempts.length).every((a, i) =>
-        a.word === source.attempts[i].word
-        && a.result.length === source.attempts[i].result.length
-        && a.result.every((s, j) => s === source.attempts[i].result[j]));
-    if (encoreLaPrecedente) return;
+    if (cle !== derniereCle || source.attempts.length < dernierNbEssais) {
+      derniereCle = cle;
+      dernierNbEssais = source.attempts.length;
+      return;
+    }
+    dernierNbEssais = source.attempts.length;
     let derniere = source.attempts[source.attempts.length - 1];
     // Fin de manche : en duel le joueur peut PERDRE (adversaire plus rapide,
     // 6 essais épuisés, temps écoulé) — la dernière ligne n'est alors pas
@@ -910,14 +924,7 @@
       solution = motVertQuelconque(source.k, source.lettre);
       if (!solution) solution = trouverSolutionDOM(source.k, source.lettre);
     }
-    if (!solution) {
-      // Pas de fin de manche détectable : on met juste les marqueurs à jour.
-      derniereCle = cle;
-      dernierNbEssais = source.attempts.length;
-      return;
-    }
-    derniereCle = cle;
-    dernierNbEssais = source.attempts.length;
+    if (!solution) return;
     // Fin de duel instantanée : le dernier essai validé n'a peut-être jamais
     // été vu par le polling — l'écran de fin le porte, on complète le tampon.
     if (buf && derniere.word !== solution) {
@@ -927,6 +934,21 @@
         source = mancheBuf;
         derniere = source.attempts[source.attempts.length - 1];
         log(`🧩 Dernier essai récupéré depuis l'écran de fin : « ${derniere.word} » (${source.attempts.length} essai(s))`);
+      }
+    }
+    // Fin SANS ligne verte chez le joueur (manche perdue : ligne verte de
+    // l'adversaire, révélation DOM, récap…) : la preuve n'est pas sur le
+    // plateau du joueur, une lecture éphémère peut donc faire passer la
+    // manche pour finie ALORS QU'ELLE SE JOUE ENCORE. On ne finalise que si
+    // le MÊME état de fin (mêmes essais + même solution) est revu au passage
+    // suivant ; une manche GAGNÉE (ligne verte du joueur) reste instantanée.
+    if (!derniere.result.every(r => r === 1)) {
+      const sigFin = cle + '|' + source.attempts.map(a => a.word).join(',');
+      if (finEnAttente && finEnAttente.sig === sigFin && finEnAttente.sol === solution) {
+        finEnAttente = null;
+      } else {
+        finEnAttente = { sig: sigFin, sol: solution };
+        return;
       }
     }
     // Normalisation AVANT finalisation : « basse-cour » devient « bassescour »
@@ -1095,7 +1117,7 @@
       motJoue, E: joue.E, Ebest: scan.top.length ? scan.top[0].E : joue.E,
       bitsERE, delta, verdict, gagne, force: forcer, perdGagne,
       alternatives, nbCandidats,
-      rangE: scan.rangRef ?? 1, nbAnalyses: scan.total,
+      rangE: scan.rangRef ?? scan.total, nbAnalyses: scan.total,
       gainJoue: scan.gainEREJoue != null ? scan.gainEREJoue : ereGainMot(motJoue, remaining, partie.k),
       rang: rangDe(motJoue),
       meilleur: scan.top.length ? scan.top[0].mot.w : null,
@@ -1351,39 +1373,52 @@
   .tr-rangligne{margin-top:6px;font-size:11.5px}
   .tr-note{margin-top:6px;font-size:10px}
 
-  /* ---- v0.6.8 : panneau latéral express (bouton sous le lanceur) ---- */
+  /* ---- v0.6.9 : panneau latéral pleine hauteur — la revue complète, compressée ---- */
   .tr-lanceur-mini{margin-top:8px}
   .tr-lanceur-mini .tr-ico{background:radial-gradient(circle,#e879f9,#8b5cf6)}
-  .tr-mini{position:fixed;left:14px;top:50%;transform:translateY(-50%);z-index:999985;
-    width:302px;max-height:80vh;display:flex;flex-direction:column;
-    background:rgba(11,14,26,.94);backdrop-filter:blur(10px);color:#eaf2ff;
-    font:13px/1.45 system-ui,sans-serif;border:1px solid rgba(139,92,246,.35);border-radius:18px;
-    box-shadow:0 12px 44px rgba(0,0,0,.55);animation:tr-slide .28s ease;overflow:hidden}
-  .tr-mini-head{display:flex;align-items:center;gap:9px;padding:12px 14px;flex:none;
+  .tr-mini{position:fixed;left:0;top:0;bottom:0;z-index:999985;width:min(470px,44vw);display:flex;flex-direction:column;
+    background:rgba(11,14,26,.96);backdrop-filter:blur(10px);color:#eaf2ff;
+    font:13px/1.45 system-ui,sans-serif;border-right:1px solid rgba(139,92,246,.35);border-radius:0;
+    box-shadow:12px 0 44px rgba(0,0,0,.45);animation:tr-slide .28s ease;overflow:hidden}
+  .tr-mini-head{display:flex;align-items:center;gap:9px;padding:11px 14px;flex:none;
     border-bottom:1px solid rgba(255,255,255,.08);background:rgba(139,92,246,.08)}
   .tr-mini-titre{font-weight:800;font-size:13px;letter-spacing:.4px}
   .tr-mini-sol{font:700 12px/1.3 monospace;color:#22d3ee}
   .tr-mini-fermer{margin-left:auto;width:26px;height:26px;border-radius:9px;border:1px solid rgba(255,255,255,.12);
     background:rgba(255,255,255,.04);color:#eaf2ff;font-size:13px;cursor:pointer;flex:none;transition:background .15s}
   .tr-mini-fermer:hover{background:rgba(232,121,249,.2)}
-  .tr-mini-corps{overflow-y:auto;padding:10px 12px;flex:1}
-  .tr-mini-ligne{display:flex;align-items:center;gap:9px;padding:7px 9px;border-radius:12px;margin-bottom:6px;
+  .tr-mini-corps{overflow-y:auto;padding:10px 14px;flex:1;min-height:0}
+  .tr-mini-meta{display:flex;align-items:center;gap:14px;padding:8px 10px;border-radius:12px;margin-bottom:10px;
     background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06)}
-  .tr-mini-tuiles{display:flex;gap:2px;flex:none}
-  .tr-mini-tuiles b{width:15px;height:15px;border-radius:4px;display:flex;align-items:center;justify-content:center;
-    font:700 9px/1 system-ui;color:#fff}
-  .tr-mini-tuiles b.a{background:rgba(255,255,255,.1);color:#8a93b2}
-  .tr-mini-tuiles b.p{background:#b45309}
-  .tr-mini-tuiles b.o{background:#15803d}
-  .tr-mini-mot{font:700 13px/1 monospace;letter-spacing:.8px}
-  .tr-mini-mot i{display:block;font:500 9.5px/1.5 system-ui;font-style:normal;color:#5b6584;letter-spacing:0}
-  .tr-mini-verdict{margin-left:auto;display:flex;align-items:center;gap:7px;flex:none}
-  .tr-mini-E{font:600 10.5px/1 monospace;color:#9aa6c8;white-space:nowrap}
-  .tr-mini-glyphe{width:26px;height:26px;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:12px;flex:none}
-  .tr-mini-sec{margin:10px 0 6px;font:700 10.5px/1 system-ui;letter-spacing:1px;color:#9aa6c8;text-transform:uppercase}
-  .tr-mini-sec b{color:#e879f9}
-  .tr-mini-adv{font:600 11.5px/1.7 monospace;color:#c7d2fe;word-break:break-all}
+  .tr-mini-meta .tr-precision{gap:10px}
+  .tr-mini-meta .tr-val{font-size:22px}
+  .tr-mini-meta .tr-lib{font-size:9px}
+  .tr-mini-adv{font:600 11px/1.5 monospace;color:#c7d2fe;word-break:break-all;margin-left:auto;text-align:right}
   .tr-mini-adv.gagne{color:#6ee7b7}
+  .tr-mini-strip{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+  .tr-mini-strip .tr-case{width:42px;height:48px;border-radius:10px}
+  .tr-mini-strip .tr-case .tr-glyph{font-size:14px}
+  .tr-mini-strip .tr-case .tr-mot{font-size:8px}
+  .tr-mini-strip .tr-case .tr-num{font-size:8px}
+  .tr-mini .tr-carte{width:100%;padding:12px 14px;border-radius:14px}
+  .tr-mini .tr-fleche{width:32px;height:32px}
+  .tr-mini .tr-badge{width:40px;height:40px;font-size:19px}
+  .tr-mini .tr-tuile{width:34px;height:34px;font-size:15px}
+  .tr-mini .tr-verdictlabel{font-size:11px;margin-top:3px}
+  .tr-mini .tr-delta{font-size:11px;padding:5px 9px}
+  .tr-mini .tr-barre-titre b{font-size:10.5px}
+  .tr-mini .tr-barre-titre span{font-size:10.5px}
+  .tr-mini .tr-piste{height:8px}
+  .tr-mini .tr-rangligne{margin-top:5px;font-size:10.5px}
+  .tr-mini .tr-alt-titre{margin:9px 0 5px;font-size:11px}
+  .tr-mini .tr-alt{padding:3px 8px;margin-bottom:3px}
+  .tr-mini .tr-alt .tr-w{font-size:12px;width:92px}
+  .tr-mini .tr-alt .tr-w i{font-size:8.5px}
+  .tr-mini .tr-mini-piste{gap:3px}
+  .tr-mini .tr-mini-piste .tr-piste{height:5px}
+  .tr-mini .tr-valeurs{font-size:9px;width:92px}
+  .tr-mini .tr-rangnum{width:22px}
+  .tr-mini .tr-note{font-size:9px;margin-top:6px}
   .tr-mini-vide{padding:26px 10px;text-align:center;opacity:.65;font-size:12.5px}
   .tr-mini-pied{flex:none;padding:10px 12px;border-top:1px solid rgba(255,255,255,.08)}
   .tr-mini-btn{width:100%;padding:9px 0;border-radius:12px;border:none;cursor:pointer;
@@ -1417,6 +1452,71 @@
     const v = freqVal ? freqVal.get(mot) : null;
     if (v) return Math.max(3, Math.min(100, 100 * (Math.log10(v) - 2) / 7));
     return largeurFreq(rang);
+  }
+
+  // ==================== BUILDERS DE CARTE (partagés revue / panneau latéral) ====================
+  // La revue complète et le panneau express affichent EXACTEMENT la même
+  // carte : un seul constructeur (htmlCarte), le panneau n'étant qu'une
+  // version CSS compacte (.tr-mini) du même DOM.
+
+  function pastilleCand(c) {
+    return `<div class="tr-cand${c ? '' : ' nc'}" title="${c ? 'Candidat possible à ce moment' : 'Pas candidat — ne peut pas être la solution ce coup'}">${c ? 'C' : 'NC'}</div>`;
+  }
+
+  function altLigne(a, res) {
+    const ereVal = a.ere != null ? a.ere : res.gainJoue;
+    return `
+      <div class="tr-alt${a.mot === res.meilleur ? ' meilleur' : ''}${a.joue ? ' joue' : ''}">
+        <div class="tr-rangnum">#${a.rang}</div>
+        ${badgeHTML(a.verdict, true)}
+        <div class="tr-w">${a.mot}${a.joue ? '<i>← ton coup</i>' : (a.mot === res.meilleur ? '<i>le meilleur ici</i>' : '')}</div>
+        <div class="tr-mini-piste">
+          ${barrePiste(largeurScore(a.E, res.Ebest), 'score')}
+          ${barrePiste(largeurFreqVal(a.mot, rangDe(a.mot)), 'freq')}
+        </div>
+        <div class="tr-valeurs">E ${a.E.toFixed(2)} · ERE ${ereVal != null ? ereVal.toFixed(2) : '—'}</div>
+        ${pastilleCand(a.cand)}
+      </div>`;
+  }
+
+  function htmlCarte(res, p, i) {
+    const n = p.attempts.length;
+    const clsTuile = { 0: 'absent', 1: 'ok', 2: 'pres' };
+    const tuiles = p.attempts[i].result.map((s, j) =>
+      `<div class="tr-tuile ${clsTuile[s]}" style="animation-delay:${60 + j * 50}ms">${res.motJoue[j]}</div>`).join('');
+    const dansTop = res.alternatives.some(a => a.joue);
+    const altLignes = res.alternatives.map(a => altLigne(a, res)).join('') +
+      (dansTop ? '' : `<div class="tr-gap">⋯ ton coup n'est pas dans le top 5</div>` +
+        altLigne({ mot: res.motJoue, E: res.E, rang: res.rangE, verdict: res.verdict, cand: res.candJoue, joue: true }, res));
+    return `
+      <div class="tr-nav">
+        <button class="tr-fleche" id="tr-prev" ${i === 0 ? 'disabled' : ''} title="Coup précédent (←)">‹</button>
+        <div class="tr-progress"><i style="width:${Math.round(100 * (i + 1) / n)}%"></i></div>
+        <div class="tr-compte">Coup ${i + 1} / ${n}</div>
+        <button class="tr-fleche" id="tr-next" ${i === n - 1 ? 'disabled' : ''} title="Coup suivant (→)">›</button>
+      </div>
+      <div class="tr-coup">
+        ${badgeHTML(res.verdict)}
+        <div>
+          <div class="tr-tuiles">${tuiles}</div>
+          <div class="tr-verdictlabel">${res.verdict.label}${res.gagne ? ' · coup gagnant 🎯' : ''} · ${res.nbCandidats} candidat(s) possible(s) à ce moment</div>
+        </div>
+        ${pastilleCand(res.candJoue)}
+        <div class="tr-delta ${res.verdict.cls}" title="Précision du coup : 100 % au top 1, étalée linéairement par écart au meilleur">Δ ${res.delta.toFixed(2)} · ${Math.round(precisionCoup(res.verdict.cls, res.delta))}%</div>
+      </div>
+      <div class="tr-bloc">
+        <div class="tr-barre-titre"><b>Score eatt</b><span>${res.E.toFixed(2)} coups attendus (meilleur : ${res.Ebest.toFixed(2)})</span></div>
+        ${barrePiste(largeurScore(res.E, res.Ebest), 'score')}
+      </div>
+      <div class="tr-bloc">
+        <div class="tr-barre-titre"><b>Fréquence du mot</b><span title="Espace résiduel effectif — masse de lettres fréquentes éliminée en espérance par ton coup">ERE ${res.gainJoue != null ? res.gainJoue.toFixed(2) : '—'}</span></div>
+        ${barrePiste(largeurFreqVal(res.motJoue, res.rang), 'freq')}
+      </div>
+      <div class="tr-rangligne">${res.rangE <= 1 ? "C'était la <b>meilleure option</b> du dictionnaire" : `<b>${res.rangE}<sup>e</sup> meilleure option</b> sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués`}</div>
+      <div class="tr-alt-titre">Top 5 des meilleures options <span>sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués</span></div>
+      ${altLignes || '<div class="tr-erreur">Analyse indisponible pour ce coup.</div>'}
+      <div class="tr-note">!! brillant · ★ meilleur · ✓︎ bon · 👍 correct · 🧩 forcé (trouvé, seul candidat) · ?! imprécision · ✗︎ coup manqué · ?? gaffe &nbsp;—&nbsp; <b style="color:#6ee7b7">C</b> candidat possible · <b style="color:#8a93b2">NC</b> hors candidats (bonus de classement à partir du coup 2 seulement) &nbsp;—&nbsp; à score égal, départage par les lettres éliminées (pondérées fréquence) &nbsp;—&nbsp; barre haute : score eatt · barre basse : fréquence (log) · ← → pour naviguer</div>
+    `;
   }
 
   // ==================== UI : OVERLAY ====================
@@ -1493,9 +1593,9 @@
   let miniEl = null;
   let miniOuvert = false;
   let miniToken = 0;
+  let miniIdx = 0;
 
   function fermerMini() {
-    if (!miniOuvert && !miniEl) return;
     miniOuvert = false;
     miniToken++;
     if (miniEl) { miniEl.remove(); miniEl = null; }
@@ -1504,12 +1604,15 @@
 
   function touchesMini(e) {
     if (e.key === 'Escape' && !overlayOuvert) fermerMini();
+    else if (e.key === 'ArrowLeft' && !chargementEnCours) naviguerMini(-1);
+    else if (e.key === 'ArrowRight' && !chargementEnCours) naviguerMini(1);
   }
 
   function basculerMini() {
     if (miniOuvert) { fermerMini(); return; }
-    if (!partieFinie) return;
+    if (!partieFinie || overlayOuvert) return;
     miniOuvert = true;
+    miniIdx = 0;
     const tok = ++miniToken;
     miniEl = document.createElement('div');
     miniEl.className = 'tr-mini';
@@ -1519,18 +1622,52 @@
     rendreMini(tok);
   }
 
-  const tuilesMini = (word, result) => `<span class="tr-mini-tuiles">${(word || '').split('').map((c, j) =>
-    `<b class="${result && result[j] === 1 ? 'o' : result && result[j] === 2 ? 'p' : 'a'}">${c}</b>`).join('')}</span>`;
+  function naviguerMini(dir) {
+    if (!miniEl || !partieFinie) return;
+    const n = partieFinie.attempts.length;
+    const cible = miniIdx + dir;
+    if (cible < 0 || cible >= n) return;
+    miniIdx = cible;
+    majMiniStrip();
+    rendreMiniCarte(++miniToken);
+  }
+
+  function majMiniStrip() {
+    if (!miniEl || !partieFinie) return;
+    const strip = miniEl.querySelector('#tr-mini-strip');
+    if (!strip) return;
+    strip.innerHTML = '';
+    partieFinie.attempts.forEach((a, i) => {
+      const cached = analyses.get(i);
+      const div = document.createElement('div');
+      div.className = 'tr-case' + (i === miniIdx ? ' active' : '') + (cached ? ' ' + cached.verdict.cls : '');
+      div.innerHTML = `<div class="tr-glyph">${cached ? cached.verdict.glyph : '…'}</div>
+        <div class="tr-mot">${a.word}</div><div class="tr-num">#${i + 1}</div>`;
+      div.onclick = () => { if (miniIdx !== i) { miniIdx = i; majMiniStrip(); rendreMiniCarte(++miniToken); } };
+      strip.appendChild(div);
+    });
+    majMiniMeta();
+  }
+
+  function majMiniMeta() {
+    const el = miniEl && miniEl.querySelector('#tr-mini-precision');
+    const lib = miniEl && miniEl.querySelector('#tr-mini-precision-lib');
+    if (!el || !partieFinie) return;
+    const n = partieFinie.attempts.length;
+    let done = 0, sum = 0;
+    for (let i = 0; i < n; i++) {
+      const a = analyses.get(i);
+      if (!a) continue;
+      done++;
+      sum += precisionCoup(a.verdict.cls, a.delta);
+    }
+    el.textContent = done ? Math.round(sum / done) + '%' : '…';
+    if (lib) lib.innerHTML = `précision<br>${done}/${n} coups analysés`;
+  }
 
   function rendreMini(tok) {
     if (!miniEl || tok !== miniToken || !partieFinie) return;
     const p = partieFinie;
-    const lignes = p.attempts.map((a, i) => `
-      <div class="tr-mini-ligne" data-idx="${i}">
-        ${tuilesMini(a.word, a.result)}
-        <div class="tr-mini-mot">${a.word}<i>coup ${i + 1}</i></div>
-        <div class="tr-mini-verdict"><span class="tr-mini-E" data-e="${i}">E …</span><span data-gly="${i}"></span></div>
-      </div>`).join('');
     const adv = p.adv && p.adv.length ? p.adv : null;
     const gagneDuel = p.trouve && adv && p.attempts.length <= adv.length;
     miniEl.innerHTML = `
@@ -1542,28 +1679,55 @@
         <button class="tr-mini-fermer" id="tr-mini-close" title="Fermer (Échap)">✕</button>
       </div>
       <div class="tr-mini-corps">
-        ${lignes}
-        ${adv ? `<div class="tr-mini-sec" style="color:${gagneDuel ? '#6ee7b7' : '#fca5a5'}">Adversaire · ${adv.length} coup(s) · ${gagneDuel ? 'derrière toi' : 'devant toi'}</div>
-        <div class="tr-mini-adv">${adv.map(a => a.word).join(' · ')}</div>` : ''}
+        <div class="tr-mini-meta">
+          <div class="tr-precision">
+            <div class="tr-val" id="tr-mini-precision">…</div>
+            <div class="tr-lib" id="tr-mini-precision-lib">précision</div>
+          </div>
+          ${adv ? `<span class="tr-mini-adv${gagneDuel ? ' gagne' : ''}" title="Essais de l'adversaire">Adversaire : ${adv.map(a => a.word).join(' · ')}</span>` : ''}
+        </div>
+        <div class="tr-mini-strip" id="tr-mini-strip"></div>
+        <div class="tr-mini-carte" id="tr-mini-carte"></div>
       </div>
-      <div class="tr-mini-pied"><button class="tr-mini-btn" id="tr-mini-full">🔍 Ouvrir la revue complète</button></div>
+      <div class="tr-mini-pied"><button class="tr-mini-btn" id="tr-mini-full">🔎 Ouvrir la revue complète</button></div>
     `;
     miniEl.querySelector('#tr-mini-close').onclick = fermerMini;
     miniEl.querySelector('#tr-mini-full').onclick = () => { fermerMini(); ouvrirOverlay(); };
+    majMiniStrip();
     remplirMini(tok);
+    rendreMiniCarte(tok);
+  }
+
+  async function rendreMiniCarte(tok) {
+    const box = miniEl && miniEl.querySelector('#tr-mini-carte');
+    if (!box || !partieFinie || tok !== miniToken) return;
+    const p = partieFinie;
+    const i = miniIdx;
+    box.innerHTML = `<div class="tr-spinner"><div class="tr-roue"></div><div id="tr-mini-maj">Analyse du coup ${i + 1}…</div></div>`;
+    const majTxt = (txt) => { const el = box.querySelector('#tr-mini-maj'); if (el) el.textContent = txt; };
+    let res = null;
+    try { res = await analyserCoup(i, p, majTxt); } catch (e) { res = null; }
+    if (!miniEl || tok !== miniToken || miniIdx !== i) return;
+    if (!res) {
+      box.innerHTML = '<div class="tr-erreur">Analyse indisponible pour ce coup (mot hors dictionnaire ?).</div>';
+      return;
+    }
+    box.innerHTML = '<div class="tr-carte">' + htmlCarte(res, p, i) + '</div>';
+    box.querySelector('#tr-prev').onclick = () => naviguerMini(-1);
+    box.querySelector('#tr-next').onclick = () => naviguerMini(1);
+    requestAnimationFrame(() => {
+      box.querySelectorAll('.tr-piste i').forEach(el => { el.style.width = el.dataset.cible + '%'; });
+    });
   }
 
   async function remplirMini(tok) {
     const p = partieFinie;
     for (let i = 0; i < p.attempts.length; i++) {
       if (!miniEl || tok !== miniToken) return;
-      let res = null;
-      try { res = await analyserCoup(i, p, () => {}); } catch (e) { res = null; }
+      try { await analyserCoup(i, p, () => {}); } catch (e) {}
       if (!miniEl || tok !== miniToken) return;
-      const eEl = miniEl.querySelector(`[data-e="${i}"]`);
-      if (eEl) eEl.textContent = res ? `E ${res.E.toFixed(2)}` : 'E —';
-      const gEl = miniEl.querySelector(`[data-gly="${i}"]`);
-      if (gEl && res) gEl.outerHTML = badgeHTML(res.verdict, true);
+      majMiniStrip();
+      if (miniIdx === i) rendreMiniCarte(tok);
     }
   }
 
@@ -1659,58 +1823,8 @@
       return;
     }
 
-    const pastilleCand = (c) => `<div class="tr-cand${c ? '' : ' nc'}" title="${c ? 'Candidat possible à ce moment' : 'Pas candidat — ne peut pas être la solution ce coup'}">${c ? 'C' : 'NC'}</div>`;
-    const ereVal = (a) => (a.ere != null ? a.ere : res.gainJoue);
-    const altLigne = (a) => `
-      <div class="tr-alt${a.mot === res.meilleur ? ' meilleur' : ''}${a.joue ? ' joue' : ''}">
-        <div class="tr-rangnum">#${a.rang}</div>
-        ${badgeHTML(a.verdict, true)}
-        <div class="tr-w">${a.mot}${a.joue ? '<i>← ton coup</i>' : (a.mot === res.meilleur ? '<i>le meilleur ici</i>' : '')}</div>
-        <div class="tr-mini-piste">
-          ${barrePiste(largeurScore(a.E, res.Ebest), 'score')}
-          ${barrePiste(largeurFreqVal(a.mot, rangDe(a.mot)), 'freq')}
-        </div>
-        <div class="tr-valeurs">E ${a.E.toFixed(2)} · ERE ${ereVal(a) != null ? ereVal(a).toFixed(2) : '—'}</div>
-        ${pastilleCand(a.cand)}
-      </div>`;
-    const dansTop = res.alternatives.some(a => a.joue);
-    const altLignes = res.alternatives.map(a => altLigne(a)).join('') +
-      (dansTop ? '' : `<div class="tr-gap">⋯ ton coup n'est pas dans le top 5</div>` +
-        altLigne({ mot: res.motJoue, E: res.E, rang: res.rangE, verdict: res.verdict, cand: res.candJoue, joue: true }));
-    const clsTuile = { 0: 'absent', 1: 'ok', 2: 'pres' };
-    const tuiles = p.attempts[i].result.map((s, j) =>
-      `<div class="tr-tuile ${clsTuile[s]}" style="animation-delay:${60 + j * 50}ms">${res.motJoue[j]}</div>`).join('');
+    carte.innerHTML = htmlCarte(res, p, i);
 
-    carte.innerHTML = `
-      <div class="tr-nav">
-        <button class="tr-fleche" id="tr-prev" ${i === 0 ? 'disabled' : ''} title="Coup précédent (←)">‹</button>
-        <div class="tr-progress"><i style="width:${Math.round(100 * (i + 1) / n)}%"></i></div>
-        <div class="tr-compte">Coup ${i + 1} / ${n}</div>
-        <button class="tr-fleche" id="tr-next" ${i === n - 1 ? 'disabled' : ''} title="Coup suivant (→)">›</button>
-      </div>
-      <div class="tr-coup">
-        ${badgeHTML(res.verdict)}
-        <div>
-          <div class="tr-tuiles">${tuiles}</div>
-          <div class="tr-verdictlabel">${res.verdict.label}${res.gagne ? ' · coup gagnant 🎯' : ''} · ${res.nbCandidats} candidat(s) possible(s) à ce moment</div>
-        </div>
-        ${pastilleCand(res.candJoue)}
-        </div>
-        <div class="tr-delta ${res.verdict.cls}" title="Précision du coup : 100 % au top 1, étalée linéairement par écart au meilleur">Δ ${res.delta.toFixed(2)} · ${Math.round(precisionCoup(res.verdict.cls, res.delta))}%</div>
-      </div>
-      <div class="tr-bloc">
-        <div class="tr-barre-titre"><b>Score eatt</b><span>${res.E.toFixed(2)} coups attendus (meilleur : ${res.Ebest.toFixed(2)})</span></div>
-        ${barrePiste(largeurScore(res.E, res.Ebest), 'score')}
-      </div>
-      <div class="tr-bloc">
-        <div class="tr-barre-titre"><b>Fréquence du mot</b><span title="Espace résiduel effectif — masse de lettres fréquentes éliminée en espérance par ton coup">ERE ${res.gainJoue != null ? res.gainJoue.toFixed(2) : '—'}</span></div>
-        ${barrePiste(largeurFreqVal(res.motJoue, res.rang), 'freq')}
-      </div>
-      <div class="tr-rangligne">${res.rangE <= 1 ? "C'était la <b>meilleure option</b> du dictionnaire" : `<b>${res.rangE}<sup>e</sup> meilleure option</b> sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués`}</div>
-      <div class="tr-alt-titre">Top 5 des meilleures options <span>sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués</span></div>
-      ${altLignes || '<div class="tr-erreur">Analyse indisponible pour ce coup.</div>'}
-      <div class="tr-note">!! brillant · ★ meilleur · \u2713\uFE0E bon · 👍 correct · 🧩 forcé (trouvé, seul candidat) · ?! imprécision · \u2717\uFE0E coup manqué · ?? gaffe &nbsp;—&nbsp; <b style="color:#6ee7b7">C</b> candidat possible · <b style="color:#8a93b2">NC</b> hors candidats (bonus de classement à partir du coup 2 seulement) &nbsp;—&nbsp; à score égal, départage par les lettres éliminées (pondérées fréquence) &nbsp;—&nbsp; barre haute : score eatt · barre basse : fréquence (log) · ← → pour naviguer</div>
-    `;
     carte.querySelector('#tr-prev').onclick = () => naviguer(-1);
     carte.querySelector('#tr-next').onclick = () => naviguer(1);
     // Animation des barres : partir de 0 puis atteindre la cible.
