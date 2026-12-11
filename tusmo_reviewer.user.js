@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.9-reviewer
+// @version      0.6.10-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -1400,7 +1400,7 @@
   .tr-mini-strip .tr-case .tr-glyph{font-size:14px}
   .tr-mini-strip .tr-case .tr-mot{font-size:8px}
   .tr-mini-strip .tr-case .tr-num{font-size:8px}
-  .tr-mini .tr-carte{width:100%;padding:12px 14px;border-radius:14px}
+  .tr-mini .tr-carte{width:100%;padding:12px 14px;border-radius:14px;overflow-x:hidden}
   .tr-mini .tr-fleche{width:32px;height:32px}
   .tr-mini .tr-badge{width:40px;height:40px;font-size:19px}
   .tr-mini .tr-tuile{width:34px;height:34px;font-size:15px}
@@ -1479,7 +1479,7 @@
       </div>`;
   }
 
-  function htmlCarte(res, p, i) {
+  function htmlCarte(res, p, i, mini) {
     const n = p.attempts.length;
     const clsTuile = { 0: 'absent', 1: 'ok', 2: 'pres' };
     const tuiles = p.attempts[i].result.map((s, j) =>
@@ -1499,10 +1499,10 @@
         ${badgeHTML(res.verdict)}
         <div>
           <div class="tr-tuiles">${tuiles}</div>
-          <div class="tr-verdictlabel">${res.verdict.label}${res.gagne ? ' · coup gagnant 🎯' : ''} · ${res.nbCandidats} candidat(s) possible(s) à ce moment</div>
+          <div class="tr-verdictlabel">${res.verdict.label}${res.gagne ? ' · coup gagnant 🎯' : ''} · ${res.nbCandidats} candidat(s) possible(s) à ce moment${mini ? ` · <span title="Précision du coup : 100 % au top 1, étalée linéairement par écart au meilleur">${Math.round(precisionCoup(res.verdict.cls, res.delta))} %</span>` : ''}</div>
         </div>
-        ${pastilleCand(res.candJoue)}
-        <div class="tr-delta ${res.verdict.cls}" title="Précision du coup : 100 % au top 1, étalée linéairement par écart au meilleur">Δ ${res.delta.toFixed(2)} · ${Math.round(precisionCoup(res.verdict.cls, res.delta))}%</div>
+        ${pastilleCand(res.candJoue)}${mini ? '' : `
+        <div class="tr-delta ${res.verdict.cls}" title="Précision du coup : 100 % au top 1, étalée linéairement par écart au meilleur">Δ ${res.delta.toFixed(2)} · ${Math.round(precisionCoup(res.verdict.cls, res.delta))}%</div>`}
       </div>
       <div class="tr-bloc">
         <div class="tr-barre-titre"><b>Score eatt</b><span>${res.E.toFixed(2)} coups attendus (meilleur : ${res.Ebest.toFixed(2)})</span></div>
@@ -1712,7 +1712,7 @@
       box.innerHTML = '<div class="tr-erreur">Analyse indisponible pour ce coup (mot hors dictionnaire ?).</div>';
       return;
     }
-    box.innerHTML = '<div class="tr-carte">' + htmlCarte(res, p, i) + '</div>';
+    box.innerHTML = '<div class="tr-carte">' + htmlCarte(res, p, i, true) + '</div>';
     box.querySelector('#tr-prev').onclick = () => naviguerMini(-1);
     box.querySelector('#tr-next').onclick = () => naviguerMini(1);
     requestAnimationFrame(() => {
