@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.4-reviewer
+// @version      0.5-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, 👍 bon, ✓ correct, ?! imprécision, ?? gaffe), score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -26,13 +26,17 @@
   const EATT_BITS = 12;
   const BIAS_OPEN = 0.01;
   const BIAS_MID = 0.032;
-  const EPS = 0.01;          // zone d'ex æquo du critère eatt
-  const QUASI = 0.05;        // « coups équivalents » pour le badge brillant
-  // Pénalité de candidature : un mot hors des candidats restants ne peut pas
-  // gagner ce coup — son score ajusté est ×(1 + PEN_NC). Il ne reste en tête
-  // que s'il apporte vraiment beaucoup plus d'information.
-  const PEN_NC = 0.5;
-  // Seuils de notation (delta = E[joué] − E[meilleur], en coups attendus)
+  const EPS = 0.03;          // zone d'ex æquo du critère eatt (marge élargie)
+  const QUASI = 0.03;        // « coups équivalents » autour du meilleur
+  // Bonus ADDITIF de candidature, classement uniquement : un mot encore
+  // candidat est avancé de BONUS_CAND dans le classement (jamais dans le score
+  // affiché, qui reste E pur). Un non-candidat doit apporter ~0.15 coup de
+  // moins en espérance pour passer devant — boost, pas punition.
+  const BONUS_CAND = 0.15;
+  // Avance d'espérance sur le 2e choix à partir de laquelle un meilleur coup
+  // mérite le « !! » brillant (il écrase largement tout le reste).
+  const SEUIL_BRILLANT = 0.5;
+  // Seuils de notation (delta de classement = R[joué] − R[meilleur])
   const SEUIL_BON = 0.15;
   const SEUIL_CORRECT = 0.4;
   const SEUIL_IMPRECISION = 0.8;
@@ -61,11 +65,9 @@
 
   // ==================== NOTATION (style échecs) ====================
   // Le badge est un glyphe stylé, comme sur les sites d'échecs.
-  function verdictDe(estMeilleur, delta, unique) {
-    if (estMeilleur) {
-      if (unique) return { glyph: '!!', label: 'Coup brillant !', cls: 'brillant' };
-      return { glyph: '★', label: 'Meilleur coup', cls: 'meilleur' };
-    }
+  function verdictDe(estMeilleur, delta, brillant) {
+    if (brillant) return { glyph: '!!', label: 'Coup brillant !', cls: 'brillant' };
+    if (estMeilleur) return { glyph: '★', label: 'Meilleur coup', cls: 'meilleur' };
     if (delta < SEUIL_BON) return { glyph: '👍', label: 'Bon coup', cls: 'bon' };
     if (delta < SEUIL_CORRECT) return { glyph: '✓', label: 'Coup correct', cls: 'correct' };
     if (delta < SEUIL_IMPRECISION) return { glyph: '?!', label: 'Imprécision', cls: 'imprecision' };
@@ -218,27 +220,27 @@
       }
       const cand = candidats.has(m.w);
       if (cand) E -= invN;
-      const Ec = cand ? E : E * (1 + PEN_NC);
       const r = rangDe(m.w);
-      let Eaj = Ec;
+      let Eaj = E;
       if (rangBest !== Infinity) {
         const ratio = r <= rangBest ? 1 : rangBest / r;
-        Eaj = Ec * (1 + biais * (1 - ratio));
+        Eaj = E * (1 + biais * (1 - ratio));
       }
-      scores.push({ mot: m, E: Eaj, Ec, maxLose, cand });
+      const R = Eaj - (cand ? BONUS_CAND : 0);
+      scores.push({ mot: m, E, R, maxLose, cand });
     }
-    scores.sort((a, b) => a.E - b.E || rangDe(a.mot.w) - rangDe(b.mot.w));
+    scores.sort((a, b) => a.R - b.R || rangDe(a.mot.w) - rangDe(b.mot.w));
     let Ebest = null;
     if (scores.length) {
       Ebest = Infinity;
-      for (const s of scores) if (s.Ec < Ebest) Ebest = s.Ec;
+      for (const s of scores) if (s.R < Ebest) Ebest = s.R;
     }
     let nbQuasi = 0;
-    if (Ebest !== null) for (const s of scores) if (s.Ec <= Ebest + QUASI) nbQuasi++;
+    if (Ebest !== null) for (const s of scores) if (s.R <= Ebest + QUASI) nbQuasi++;
     let rangRef = null;
     if (refEc !== undefined && refEc !== null) {
       rangRef = 1;
-      for (const s of scores) if (s.Ec < refEc - EPS) rangRef++;
+      for (const s of scores) if (s.R < refEc - EPS) rangRef++;
     }
     return { top: scores.slice(0, topN), Ebest, nbQuasi, total: scores.length, rangRef };
   }
@@ -261,7 +263,7 @@
     }
     const candidat = remaining.some(s => s.w === mot);
     if (candidat) E -= invN;
-    return { E, Ec: candidat ? E : E * (1 + PEN_NC), maxLose, candidat };
+    return { E, R: E - (candidat ? BONUS_CAND : 0), maxLose, candidat };
   }
 
   // ==================== LECTURE DE GRILLE (v7.6) ====================
@@ -514,40 +516,64 @@
     if (!remaining.length) return null;
     const motJoue = partie.attempts[i].word;
     const joue = eDuMot(motJoue, remaining, partie.k);
-    const scan = eattTop(pool, remaining, partie.k, MAX_ATTEMPTS - i, 5, joue.Ec);
+    const scan = eattTop(pool, remaining, partie.k, MAX_ATTEMPTS - i, 5, joue.R);
     if (scan.Ebest === null) return null;
     const gagne = i === partie.attempts.length - 1;
-    const estMeilleur = joue.Ec <= scan.Ebest + EPS;
-    const unique = scan.nbQuasi <= 1;
-    const delta = Math.max(0, joue.Ec - scan.Ebest);
-    // Garde d'affichage : un non-candidat jamais affiché « brillant/meilleur »,
-    // même si la pénalité PEN_NC le laisse en tête (il apporte énormément).
-    const capVerdict = (v, cand) => (!cand && (v.cls === 'brillant' || v.cls === 'meilleur'))
-      ? { glyph: '👍', label: 'Bon coup — mais pas un candidat possible', cls: 'bon' }
-      : v;
-    let verdict = gagne && estMeilleur
-      ? verdictDe(true, 0, unique)
-      : verdictDe(estMeilleur, delta, unique);
-    verdict = capVerdict(verdict, joue.candidat);
+    const estMeilleur = joue.R <= scan.Ebest + EPS;
+    const delta = Math.max(0, joue.R - scan.Ebest);
+    const nbCandidats = remaining.length;
+    const coupsApres = MAX_ATTEMPTS - i - 1;
+    // La victoire n'est plus garantie : le pire des feedbacks laisse plus de
+    // candidats qu'il ne reste de coups. Gaffe « réelle », comme aux échecs.
+    const perdGagne = !gagne && joue.maxLose > coupsApres;
+    // Avance du meilleur sur son dauphin (échelle de classement R).
+    const avance = scan.top.length >= 2 ? Math.max(0, scan.top[1].R - scan.top[0].R) : Infinity;
+    // Brillant : mot trouvé alors que plusieurs candidats étaient possibles
+    // (trouver le bon n'était PAS évident), ou meilleur coup qui écrase le
+    // dauphin de SEUIL_BRILLANT. Avec un seul candidat restant, jouer le mot
+    // est un coup forcé : jamais brillant.
+    const brillantJoue = (gagne && nbCandidats >= 2)
+      || (estMeilleur && nbCandidats >= 2 && avance >= SEUIL_BRILLANT);
+    const forcer = gagne && nbCandidats === 1;
+    // Gaffe UNIQUEMENT si la victoire devient non garantie (sémantique échecs :
+    // une gaffe est un coup qui perd la partie). Sinon, au pire imprécision.
+    const GAFFE = { glyph: '??', label: 'Gaffe — la victoire n’est plus garantie', cls: 'gaffe' };
+    const FORCE = { glyph: '✓', label: 'Coup forcé — seul candidat possible', cls: 'correct' };
+    let verdict = forcer ? FORCE : verdictDe(estMeilleur, delta, brillantJoue);
+    if (perdGagne && !estMeilleur && !forcer) verdict = GAFFE;
     const alternatives = scan.top.map(t => {
-      const estBest = t.Ec <= scan.Ebest + EPS;
+      const estBest = t.R <= scan.Ebest + EPS;
+      const br = estBest && nbCandidats >= 2
+        && (scan.top.length >= 2 ? (t.R <= scan.top[0].R + EPS && avance >= SEUIL_BRILLANT) : true);
+      const perd = t.maxLose > coupsApres;
+      let v;
+      if (forcer && t.mot.w === motJoue) v = FORCE;
+      else {
+        v = verdictDe(estBest, Math.max(0, t.R - scan.Ebest), br);
+        if (perd && !estBest) v = GAFFE;
+        else if (!perd && v.cls === 'gaffe') v = { glyph: '?!', label: 'Imprécision', cls: 'imprecision' };
+      }
       return {
         mot: t.mot.w,
-        E: t.Ec,
-        verdict: capVerdict(verdictDe(estBest, Math.max(0, t.Ec - scan.Ebest), scan.nbQuasi <= 1), t.cand),
+        E: t.E,
+        R: t.R,
+        cand: t.cand,
+        verdict: v,
         joue: t.mot.w === motJoue,
       };
     });
     const idxJoue = alternatives.findIndex(a => a.joue);
-    if (idxJoue > 0 && alternatives[idxJoue].E <= scan.Ebest + EPS) {
+    if (idxJoue > 0 && alternatives[idxJoue].R <= scan.Ebest + EPS) {
       alternatives.unshift(...alternatives.splice(idxJoue, 1));
     }
     const res = {
-      motJoue, E: joue.Ec, Ebest: scan.Ebest, delta, verdict, gagne,
-      alternatives, nbCandidats: remaining.length,
+      motJoue, E: joue.E, Ebest: scan.top.length ? scan.top[0].E : joue.E,
+      delta, verdict, gagne, force: forcer, perdGagne,
+      alternatives, nbCandidats,
       rangE: scan.rangRef ?? 1, nbAnalyses: scan.total,
       rang: rangDe(motJoue),
       meilleur: scan.top.length ? scan.top[0].mot.w : null,
+      candJoue: joue.candidat,
     };
     cache.set(cle, res);
     return res;
@@ -646,6 +672,9 @@
   .tr-mini-piste{flex:1;display:flex;flex-direction:column;gap:4px}
   .tr-mini-piste .tr-piste{height:8px}
   .tr-valeurs{font:600 11px/1.4 monospace;color:#9aa6c8;width:118px;text-align:right;white-space:nowrap}
+  .tr-cand{flex:none;font:800 9.5px/1 system-ui;letter-spacing:.6px;padding:4px 7px;border-radius:999px;
+    color:#6ee7b7;background:rgba(52,211,153,.12);border:1px solid rgba(52,211,153,.4)}
+  .tr-cand.nc{color:#8a93b2;background:rgba(138,147,178,.08);border-color:rgba(138,147,178,.3)}
 
   .tr-spinner{display:flex;flex-direction:column;align-items:center;gap:14px;padding:60px 0}
   .tr-spinner .tr-roue{width:44px;height:44px;border-radius:50%;border:3px solid rgba(255,255,255,.1);
@@ -901,6 +930,7 @@
       return;
     }
 
+    const pastilleCand = (c) => `<div class="tr-cand${c ? '' : ' nc'}" title="${c ? 'Candidat possible à ce moment' : 'Pas candidat — ne peut pas être la solution ce coup'}">${c ? 'C' : 'NC'}</div>`;
     const altLigne = (a, rang) => `
       <div class="tr-alt${a.mot === res.meilleur ? ' meilleur' : ''}${a.joue ? ' joue' : ''}">
         <div class="tr-rangnum">#${rang}</div>
@@ -911,11 +941,12 @@
           ${barrePiste(largeurFreq(rangDe(a.mot)), 'freq')}
         </div>
         <div class="tr-valeurs">E ${a.E.toFixed(2)} · ${texteRang(rangDe(a.mot))}</div>
+        ${pastilleCand(a.cand)}
       </div>`;
     const dansTop = res.alternatives.some(a => a.joue);
     const altLignes = res.alternatives.map((a, j) => altLigne(a, j + 1)).join('') +
       (dansTop ? '' : `<div class="tr-gap">⋯ ton coup n'est pas dans le top 5</div>` +
-        altLigne({ mot: res.motJoue, E: res.E, verdict: res.verdict, joue: true }, res.rangE));
+        altLigne({ mot: res.motJoue, E: res.E, verdict: res.verdict, cand: res.candJoue, joue: true }, res.rangE));
     const clsTuile = { 0: 'absent', 1: 'ok', 2: 'pres' };
     const tuiles = p.attempts[i].result.map((s, j) =>
       `<div class="tr-tuile ${clsTuile[s]}" style="animation-delay:${60 + j * 50}ms">${res.motJoue[j]}</div>`).join('');
@@ -933,6 +964,8 @@
           <div class="tr-tuiles">${tuiles}</div>
           <div class="tr-verdictlabel">${res.verdict.label}${res.gagne ? ' · coup gagnant 🎯' : ''} · ${res.nbCandidats} candidat(s) possible(s) à ce moment</div>
         </div>
+        ${pastilleCand(res.candJoue)}
+        </div>
         <div class="tr-delta ${res.verdict.cls}">Δ ${res.delta.toFixed(2)}</div>
       </div>
       <div class="tr-bloc">
@@ -946,7 +979,7 @@
       <div class="tr-rangligne">${res.rangE <= 1 ? "C'était la <b>meilleure option</b> du dictionnaire" : `<b>${res.rangE}<sup>e</sup> meilleure option</b> sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués`}</div>
       <div class="tr-alt-titre">Top 5 des meilleures options <span>sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués</span></div>
       ${altLignes || '<div class="tr-erreur">Analyse indisponible pour ce coup.</div>'}
-      <div class="tr-note">!! brillant · ★ meilleur · 👍 bon · ✓ correct · ?! imprécision · ?? gaffe &nbsp;—&nbsp; barre haute : score eatt (100 % = meilleur) · barre basse : fréquence (log) · ← → pour naviguer</div>
+      <div class="tr-note">!! brillant · ★ meilleur · 👍 bon · ✓ correct · ?! imprécision · ?? gaffe &nbsp;—&nbsp; <b style="color:#6ee7b7">C</b> candidat possible · <b style="color:#8a93b2">NC</b> hors candidats &nbsp;—&nbsp; barre haute : score eatt (100 % = meilleur) · barre basse : fréquence (log) · ← → pour naviguer</div>
     `;
     carte.querySelector('#tr-prev').onclick = () => naviguer(-1);
     carte.querySelector('#tr-next').onclick = () => naviguer(1);
@@ -1021,7 +1054,7 @@
   // Hook de debug/test (comme __TS_DEBUG du solveur) : permet de piloter le
   // moteur depuis la console ou depuis un harnais Node.
   window.__TR_DEBUG = {
-    eattTop, eDuMot, feedbackCode, poolPour, remainingAvant,
+    eattTop, eDuMot, feedbackCode, poolPour, remainingAvant, analyserCoup,
     injecter(mots, sols, frq) {
       dico = mots.map(w => ({ w, codes: Uint8Array.from(w, c => c.charCodeAt(0) - 97) }));
       solutionsSet = new Set(sols);
