@@ -44,7 +44,7 @@
   // à partir du coup 2 l'information déjà récoltée oriente vers les mots
   // plausibles, on peut donc renforcer le biais. Sans casser la garantie.
   const EATT_FREQ_BIAS_OUVERTURE = 0.01;  // coup 1
-  const EATT_FREQ_BIAS = 0.05;            // coups 2+ (optimum du sweep log 0.01-5)
+  const EATT_FREQ_BIAS = 0.032;           // coups 2+ (optimum du sweep fin, valide sur 4 tirages)
   const SOLUTIONS_KEY = 'tusmo_solutions_infini';
   const CANDIDATE_BONUS = 1.2;
   const MAX_ATTEMPTS = 6;

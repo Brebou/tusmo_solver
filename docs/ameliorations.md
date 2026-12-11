@@ -267,3 +267,29 @@ Lectures :
 
 Correction au passage : la table console du banc affichait les temps de
 décision ×1000 (le JSON était correct) ; le graphe lit le JSON.
+
+### Sweep fin autour de l'optimum (0.02 → 0.12, 16 points log-spacés)
+
+Même protocole (openers1only-eatt, 870 réels). Graphe : `docs/sweep_biais_fin.svg`.
+
+| biais | 0.02 | 0.025 | 0.029 | **0.032** | 0.036–0.066 | 0.074 | ≥ 0.084 |
+|---|---|---|---|---|---|---|---|
+| coups moy. | 2.720 | 2.718 | 2.712 | **2.708** | 2.709–2.713 | 2.718 | 2.722 (saturation) |
+
+L'optimum N'EST PAS plat : il y a un **bassin net 0.028–0.066** avec fond à
+~0.032–0.052 (2.708–2.709), une remontée progressive en dessous de 0.028 et un
+palier de saturation à 2.722 au-dessus de 0.08. Amplitude totale du bassin :
+0.014 coup.
+
+Validation croisée du fond (production complète openers1-eatt, avec table du
+2ᵉ coup) :
+
+| Tirage | biais 0.032 | biais 0.05 |
+|---|---|---|
+| 870 réels | **2.703** | 2.704 |
+| Aléatoire seed 1 (400) | **2.804** | 2.810 |
+| Aléatoire seed 2 (400) | **2.791** | 2.800 |
+| Aléatoire seed 3 (400) | **2.804** | 2.807 |
+
+0.032 gagne sur les 4 tirages — **adopté : biais du coup 2+ = 0.032**
+(solveur + coach). Zéro défaite partout.
