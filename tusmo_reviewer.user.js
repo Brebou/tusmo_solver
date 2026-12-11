@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.5-reviewer
+// @version      0.5.1-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, 👍 bon, ✓ correct, ?! imprécision, ?? gaffe), score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -242,7 +242,9 @@
       rangRef = 1;
       for (const s of scores) if (s.R < refEc - EPS) rangRef++;
     }
-    return { top: scores.slice(0, topN), Ebest, nbQuasi, total: scores.length, rangRef };
+    let maxLoseBest = Infinity;
+    for (const s of scores) if (s.maxLose < maxLoseBest) maxLoseBest = s.maxLose;
+    return { top: scores.slice(0, topN), Ebest, nbQuasi, total: scores.length, rangRef, maxLoseBest };
   }
 
   // E du mot joué, calculé indépendamment (même critère, sans biais relatif).
@@ -523,24 +525,35 @@
     const delta = Math.max(0, joue.R - scan.Ebest);
     const nbCandidats = remaining.length;
     const coupsApres = MAX_ATTEMPTS - i - 1;
-    // La victoire n'est plus garantie : le pire des feedbacks laisse plus de
-    // candidats qu'il ne reste de coups. Gaffe « réelle », comme aux échecs.
-    const perdGagne = !gagne && joue.maxLose > coupsApres;
+    // La victoire n'est plus garantie : le coup brise une ligne gagnante qui
+    // existait (le meilleur coup garantissait maxLose ≤ coups restants) —
+    // gaffe « réelle », comme aux échecs. À l'ouverture, AUCUN coup ne garantit
+    // encore la victoire (classes géantes) → pas de gaffe possible.
+    const perdGagne = !gagne && joue.maxLose > coupsApres && scan.maxLoseBest <= coupsApres;
     // Avance du meilleur sur son dauphin (échelle de classement R).
     const avance = scan.top.length >= 2 ? Math.max(0, scan.top[1].R - scan.top[0].R) : Infinity;
-    // Brillant : mot trouvé alors que plusieurs candidats étaient possibles
-    // (trouver le bon n'était PAS évident), ou meilleur coup qui écrase le
-    // dauphin de SEUIL_BRILLANT. Avec un seul candidat restant, jouer le mot
-    // est un coup forcé : jamais brillant.
-    const brillantJoue = (gagne && nbCandidats >= 2)
-      || (estMeilleur && nbCandidats >= 2 && avance >= SEUIL_BRILLANT);
+    // Brillant = génie d'INFORMATION (avance écrasante sur le dauphin), pas la
+    // chance de tomber sur le bon mot : un coup gagnant n'est jamais brillant
+    // par lui-même (l'écran affiche déjà « coup gagnant 🎯 »).
+    const brillantJoue = estMeilleur && !gagne && nbCandidats >= 2 && avance >= SEUIL_BRILLANT;
     const forcer = gagne && nbCandidats === 1;
+    // Coup manqué : il ne restait qu'UN candidat (la solution) et ce n'est
+    // pas lui qui a été joué — la victoire était là, on l'a laissée passer.
+    const manque = !gagne && nbCandidats === 1;
     // Gaffe UNIQUEMENT si la victoire devient non garantie (sémantique échecs :
     // une gaffe est un coup qui perd la partie). Sinon, au pire imprécision.
     const GAFFE = { glyph: '??', label: 'Gaffe — la victoire n’est plus garantie', cls: 'gaffe' };
+    const IMPR = { glyph: '?!', label: 'Imprécision', cls: 'imprecision' };
     const FORCE = { glyph: '✓', label: 'Coup forcé — seul candidat possible', cls: 'correct' };
-    let verdict = forcer ? FORCE : verdictDe(estMeilleur, delta, brillantJoue);
-    if (perdGagne && !estMeilleur && !forcer) verdict = GAFFE;
+    const MANQUE = { glyph: '✗', label: 'Coup manqué — le seul candidat n’a pas été joué', cls: 'manque' };
+    const GAGNANT = { glyph: '🎯', label: 'Coup gagnant', cls: 'meilleur' };
+    let verdict = forcer ? FORCE
+      : manque ? MANQUE
+      : gagne ? GAGNANT
+      : verdictDe(estMeilleur, delta, brillantJoue);
+    // Gaffe : la victoire était garantie ET le coup la brise ET il perd déjà
+    // nettement au classement. Sinon, au pire imprécision.
+    if (perdGagne && !estMeilleur && !forcer && !manque && !gagne && delta >= SEUIL_CORRECT) verdict = GAFFE;
     const alternatives = scan.top.map(t => {
       const estBest = t.R <= scan.Ebest + EPS;
       const br = estBest && nbCandidats >= 2
@@ -548,10 +561,13 @@
       const perd = t.maxLose > coupsApres;
       let v;
       if (forcer && t.mot.w === motJoue) v = FORCE;
+      else if (t.mot.w === motJoue && gagne) v = GAGNANT;
       else {
-        v = verdictDe(estBest, Math.max(0, t.R - scan.Ebest), br);
-        if (perd && !estBest) v = GAFFE;
-        else if (!perd && v.cls === 'gaffe') v = { glyph: '?!', label: 'Imprécision', cls: 'imprecision' };
+        const perdT = t.maxLose > coupsApres && scan.maxLoseBest <= coupsApres;
+        const dT = Math.max(0, t.R - scan.Ebest);
+        v = verdictDe(estBest, dT, br);
+        if (perdT && !estBest && dT >= SEUIL_CORRECT) v = GAFFE;
+        else if (v.cls === 'gaffe') v = IMPR;
       }
       return {
         mot: t.mot.w,
@@ -646,6 +662,7 @@
   .tr-badge.bon{background:rgba(52,211,153,.12);color:#a7f3d0;border:1.5px solid rgba(52,211,153,.6)}
   .tr-badge.correct{background:rgba(34,211,238,.1);color:#a5f3fc;border:1.5px solid rgba(34,211,238,.5)}
   .tr-badge.imprecision{background:rgba(251,191,36,.12);color:#fcd34d;border:1.5px solid rgba(251,191,36,.55)}
+  .tr-badge.manque{background:rgba(251,146,60,.12);color:#fdba74;border:1.5px solid rgba(251,146,60,.6)}
   .tr-badge.gaffe{background:rgba(248,113,113,.12);color:#fca5a5;border:1.5px solid rgba(248,113,113,.6)}
   .tr-verdictlabel{font:600 13px/1 system-ui;opacity:.8;margin-top:5px}
 
@@ -690,6 +707,7 @@
   .tr-case.bon{border-color:rgba(52,211,153,.3)}
   .tr-case.correct{border-color:rgba(34,211,238,.3)}
   .tr-case.imprecision{border-color:rgba(251,191,36,.4)}
+  .tr-case.manque{border-color:rgba(251,146,60,.45);background:rgba(251,146,60,.05)}
   .tr-case.gaffe{border-color:rgba(248,113,113,.5);background:rgba(248,113,113,.06)}
 
   .tr-recap{display:flex;align-items:center;gap:22px;flex-wrap:wrap;padding:2px 28px 10px}
@@ -718,6 +736,7 @@
     border:1px solid rgba(255,255,255,.14);color:#c6cfee;background:rgba(255,255,255,.04)}
   .tr-delta.brillant,.tr-delta.meilleur{color:#6ee7b7;border-color:rgba(52,211,153,.5)}
   .tr-delta.imprecision{color:#fcd34d;border-color:rgba(251,191,36,.45)}
+  .tr-delta.manque{color:#fdba74;border-color:rgba(251,146,60,.5)}
   .tr-delta.gaffe{color:#fca5a5;border-color:rgba(248,113,113,.5)}
 
   .tr-rangligne{font:600 12.5px/1.5 system-ui;color:#9aa6c8;margin-top:14px}
@@ -979,7 +998,7 @@
       <div class="tr-rangligne">${res.rangE <= 1 ? "C'était la <b>meilleure option</b> du dictionnaire" : `<b>${res.rangE}<sup>e</sup> meilleure option</b> sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués`}</div>
       <div class="tr-alt-titre">Top 5 des meilleures options <span>sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués</span></div>
       ${altLignes || '<div class="tr-erreur">Analyse indisponible pour ce coup.</div>'}
-      <div class="tr-note">!! brillant · ★ meilleur · 👍 bon · ✓ correct · ?! imprécision · ?? gaffe &nbsp;—&nbsp; <b style="color:#6ee7b7">C</b> candidat possible · <b style="color:#8a93b2">NC</b> hors candidats &nbsp;—&nbsp; barre haute : score eatt (100 % = meilleur) · barre basse : fréquence (log) · ← → pour naviguer</div>
+      <div class="tr-note">!! brillant · ★ meilleur · 👍 bon · ✓ correct · ?! imprécision · ✗ coup manqué · ?? gaffe &nbsp;—&nbsp; <b style="color:#6ee7b7">C</b> candidat possible · <b style="color:#8a93b2">NC</b> hors candidats &nbsp;—&nbsp; barre haute : score eatt (100 % = meilleur) · barre basse : fréquence (log) · ← → pour naviguer</div>
     `;
     carte.querySelector('#tr-prev').onclick = () => naviguer(-1);
     carte.querySelector('#tr-next').onclick = () => naviguer(1);
@@ -1007,7 +1026,7 @@
     });
   }
 
-  const POINTS_VERDICT = { brillant: 100, meilleur: 97, bon: 88, correct: 74, imprecision: 48, gaffe: 15 };
+  const POINTS_VERDICT = { brillant: 100, meilleur: 97, bon: 88, correct: 74, imprecision: 48, manque: 32, gaffe: 15 };
 
   function majRecap() {
     if (!overlayEl || !partieFinie) return;
