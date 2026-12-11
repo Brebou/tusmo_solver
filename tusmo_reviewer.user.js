@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.4-reviewer
+// @version      0.6.5-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -62,10 +62,11 @@
   let dico = null;          // [{w, codes}] mots proposables
   let solutionsSet = null;  // Set des solutions possibles
   let freq = null;          // Map mot -> rang (1 = le plus fréquent)
+  let freqVal = null;       // Map mot -> valeur de fréquence brute (comptage du corpus)
   let tableOuvreurs = null; // ouvreurs précalculés du solveur (coup 1 du bot)
   let overlayOuvert = false;
 
-  let revues = [];          // 3 dernières manches (0 = la plus récente)
+  let revues = [];          // 10 dernières manches (0 = la plus récente)
   let revueIdx = 0;         // revue affichée dans l'overlay
   let partieFinie = null;   // alias de la revue affichée
   let analyses = new Map(); // cache d'analyse de la revue affichée
@@ -78,6 +79,9 @@
   // sa ligne active est visible (elle disparaît à la fin de la manche, exact
   // moment où il faut relire le bon plateau parmi les deux).
   let memoPlateaux = new Map();
+  // Tampon de la manche en cours : essais capturés pendant le jeu, pour ne
+  // rien perdre quand la vue change à la fin (écran de résultat du duel).
+  let mancheBuf = null;
 
   // ==================== NOTATION (style échecs) ====================
   // Le badge est un glyphe stylé, comme sur les sites d'échecs.
@@ -214,9 +218,12 @@
           maj('Chargement des fréquences…');
           try {
             freq = new Map();
+            freqVal = new Map();
             const remplirFreq = (txt) => txt.split(/\r?\n/).forEach((ligne, i) => {
               const mot = ligne.split(' ')[0].trim().toLowerCase();
               if (mot && !freq.has(mot)) freq.set(mot, i + 1);
+              const val = Number(ligne.split(' ')[1]);
+              if (mot && val > 0) freqVal.set(mot, val);
             });
             try { remplirFreq(await gmFetch(FREQ_URL)); }
             catch (e1) {
@@ -225,6 +232,7 @@
             }
           } catch (e) {
             freq = null;
+            freqVal = null;
             log('⚠️ fréquences indisponibles', e);
           }
           log(`📚 ${dico.length} mots, ${solutionsSet.size} solutions, ${freq ? freq.size : 0} fréquences`);
@@ -308,7 +316,7 @@
 
   // Scan eatt complet : renvoie le top N des coups triés par E croissant
   // (départage fréquence dans la zone EPS), + Ebest + nb de quasi-ex æquo.
-  function eattTop(pool, remaining, k, attemptsLeft, topN, refEc, refMot) {
+  function eattTop(pool, remaining, k, attemptsLeft, topN, refEc, refMot, filtreOuverture) {
     const W = prefiltrer(pool, remaining, k, MAX_PAIRS);
     const nClasses = 3 ** k;
     const classes = new Int32Array(nClasses);
@@ -326,7 +334,7 @@
         if (r !== undefined && r < rangBest) rangBest = r;
       }
     }
-    const scores = [];
+    let scores = [];
     for (const m of W) {
       classes.fill(0);
       for (const s of remaining) classes[feedbackCode(m.codes, s.codes, k)]++;
@@ -353,6 +361,15 @@
       scores.push({ mot: m, E, R, maxLose, cand });
     }
     scores.sort((a, b) => a.R - b.R || rangDe(a.mot.w) - rangDe(b.mot.w));
+    // REVUE SEULEMENT (le bot ne passe pas ce filtre) : à l'ouverture, les mots
+    // sans donnée de fréquence sont presque toujours des raretés que Tusmo ne
+    // tire quasiment jamais — on les retire du classement pour qu'il corresponde
+    // aux vraies probabilités du jeu, SAUF le mot joué par le joueur (il doit
+    // voir son mot apparaître, fût-il rare). Les coups ≥ 2 gardent tout.
+    if (coup === 0 && filtreOuverture && freq && refMot) {
+      const visibles = scores.filter(s => freq.has(s.mot.w) || s.mot.w === refMot);
+      if (visibles.length) scores = visibles;
+    }
     // Départage lexicographique (à partir du coup 2, l'ouverture reste pure) :
     // parmi les ex æquo (R à QUASI près du meilleur, et autour du mot joué
     // pour classer son rang exactement), la masse de lettres FRÉQUENTES
@@ -385,23 +402,27 @@
     }
     let nbQuasi = 0;
     if (Ebest !== null) for (const s of scores) if (s.R <= Ebest + QUASI) nbQuasi++;
+    // Gain ERE du mot joué, calculé une seule fois (réutilisé par le rang et
+    // exposé à l'interface pour remplacer le rang de fréquence).
+    let refGain = null;
+    if (refMot) {
+      const dansGroupe = groupe ? groupe.find(s => s.mot.w === refMot) : null;
+      if (dansGroupe) refGain = dansGroupe.gainERE;
+      else {
+        const etat = etatERE(remaining, k);
+        const codesRef = Uint8Array.from(refMot, c => c.charCodeAt(0) - 97);
+        classes.fill(0);
+        for (const sol of remaining) classes[feedbackCode(codesRef, sol.codes, k)]++;
+        refGain = gainERE(codesRef, classes, invN, etat, k);
+      }
+    }
     let rangRef = null;
     if (refEc !== undefined && refEc !== null) {
       rangRef = 1;
-      if (coup > 0 && refMot && groupe) {
+      if (coup > 0 && refMot && groupe && refGain !== null) {
         // Rang lexicographique EXACT : strictement mieux par le score, puis,
         // à score égal, ceux que le départage (gain structurel, puis
         // fréquence) place devant le mot joué — pas seulement l'espérance.
-        const dansGroupe = groupe.find(s => s.mot.w === refMot);
-        let refGain;
-        if (dansGroupe) refGain = dansGroupe.gainERE;
-        else {
-          const etat = etatERE(remaining, k);
-          const codesRef = Uint8Array.from(refMot, c => c.charCodeAt(0) - 97);
-          classes.fill(0);
-          for (const sol of remaining) classes[feedbackCode(codesRef, sol.codes, k)]++;
-          refGain = gainERE(codesRef, classes, invN, etat, k);
-        }
         const refRang = rangDe(refMot);
         for (const s of scores) {
           if (s.mot.w === refMot) continue;
@@ -416,7 +437,7 @@
     }
     let maxLoseBest = Infinity;
     for (const s of scores) if (s.maxLose < maxLoseBest) maxLoseBest = s.maxLose;
-    return { top: scores.slice(0, topN), Ebest, nbQuasi, total: scores.length, rangRef, maxLoseBest };
+    return { top: scores.slice(0, topN), Ebest, nbQuasi, total: scores.length, rangRef, maxLoseBest, gainEREJoue: refGain };
   }
 
   // E du mot joué, calculé indépendamment (même critère, sans biais relatif).
@@ -684,17 +705,46 @@
     return null;
   }
 
-  // Sinon la solution est révélée dans la page (popup de fin de manche,
-  // écran de résultat du duel, manche solo épuisée…).
+  // Sinon la solution est révélée dans la page (écran de fin de duel « Le mot
+  // était X », popup de fin de manche, manche solo épuisée…). On scanne le
+  // texte avec des formulations tolérantes, puis les éléments mis en valeur
+  // (le mot est souvent en <strong>) — tout validé par longueur + première
+  // lettre + dictionnaire, donc quasi aucun risque de faux positif.
   function trouverSolutionDOM(k, lettre) {
     let txt = '';
-    try { txt = (document.body.innerText || '').toLowerCase(); } catch (e) { return null; }
-    if (!txt) return null;
-    const rx = /(?:le\s+mot\s+(?:était|etait|myst[eè]re|a\s+trouver|à\s+trouver)|(?:mot|myst[eè]re)\s*:)\s*([a-z\u00e0-\u00ff]+)/g;
+    const forts = [];
+    try {
+      txt = (document.body.innerText || '').toLowerCase();
+      for (const el of document.querySelectorAll('strong, b, .end-word, .end-fallback, [class*="answer"]')) {
+        const t = sansDiacritiques((el.textContent || '').trim().toLowerCase());
+        if (t) forts.push(t);
+      }
+    } catch (e) { return null; }
+    const essais = [];
+    const rx = /(?:le\s+mot[^a-z\u00e0-\u00ff]{0,10}(?:était|etait)|(?:mot|myst[eè]re)\s*:|mot\s+(?:à|a)\s+trouver)[^a-z\u00e0-\u00ff]{0,14}([a-z\u00e0-\u00ff]+)/g;
     let m;
-    while ((m = rx.exec(txt)) !== null) {
-      const w = sansDiacritiques(m[1]);
+    while ((m = rx.exec(txt)) !== null) essais.push(sansDiacritiques(m[1]));
+    for (const t of forts) {
+      for (const mm of t.matchAll(/[a-z\u00e0-\u00ff]{4,10}/g)) essais.push(mm[0]);
+    }
+    for (const w of essais) {
       if (w.length === k && w[0] === lettre && motValide(w)) return w;
+    }
+    return null;
+  }
+
+  // Ligne toute verte sur N'IMPORTE quel plateau visible (écran de fin de
+  // duel : le récap « Moi » et « Adversaire » portent tous deux des lettres,
+  // le gagnant y a sa ligne gagnante).
+  function motVertQuelconque(k, lettre) {
+    let boards = [];
+    try {
+      const cells = collectCells();
+      boards = cells.length ? buildBoards(cells) : [];
+    } catch (e) { return null; }
+    for (const b of boards) {
+      const w = motVertAdversaire(b, k, lettre);
+      if (w) return w;
     }
     return null;
   }
@@ -719,36 +769,61 @@
       const cells = collectCells();
       lu = cells.length ? lireGrilleDuel(buildBoards(cells)) : null;
     } catch (e) { return; }
-    if (!lu || !lu.startLetter || !lu.attempts.length) return;
-    const cle = lu.k + lu.startLetter;
-    if (cle !== derniereCle || lu.attempts.length < dernierNbEssais) {
+    // Tampon de manche : les essais sont capturés PENDANT le jeu, quand le
+    // plateau du joueur est sans ambiguïté. En duel, à la fin, la vue change
+    // (écran de résultat) et le plateau peut disparaître ou être remplacé —
+    // le tampon garantit qu'on n'a pas perdu la partie jouée.
+    if (lu && lu.startLetter && lu.attempts.length) {
+      const cleLu = lu.k + lu.startLetter;
+      if (!mancheBuf || mancheBuf.cle !== cleLu) {
+        mancheBuf = { cle: cleLu, k: lu.k, lettre: lu.startLetter, attempts: [] };
+      }
+      let coherent = lu.attempts.length >= mancheBuf.attempts.length;
+      for (let i = 0; coherent && i < mancheBuf.attempts.length; i++) {
+        if (mancheBuf.attempts[i].word !== lu.attempts[i].word) coherent = false;
+      }
+      if (coherent) {
+        mancheBuf.attempts = lu.attempts.map(a => ({ word: a.word, result: a.result }));
+      }
+    }
+    const buf = (mancheBuf && mancheBuf.attempts.length) ? mancheBuf : null;
+    const source = buf ? buf : (lu && lu.attempts.length ? lu : null);
+    if (!source) return;
+    const cle = source.k + source.lettre;
+    if (cle !== derniereCle || source.attempts.length < dernierNbEssais) {
       derniereCle = cle;
-      dernierNbEssais = lu.attempts.length;
+      dernierNbEssais = source.attempts.length;
       return;
     }
-    dernierNbEssais = lu.attempts.length;
-    const derniere = lu.attempts[lu.attempts.length - 1];
-    // Fin de manche : en duel le joueur peut PERDRE (adversaire plus rapide ou
-    // 6 essais épuisés) — la dernière ligne n'est alors pas toute verte et la
-    // solution se trouve ailleurs : ligne verte du plateau adverse (preuve que
-    // la manche est finie, il a trouvé le mot), ou révélation dans la page.
+    dernierNbEssais = source.attempts.length;
+    const derniere = source.attempts[source.attempts.length - 1];
+    // Fin de manche : en duel le joueur peut PERDRE (adversaire plus rapide,
+    // 6 essais épuisés, temps écoulé) — la dernière ligne n'est alors pas
+    // toute verte et la solution se trouve ailleurs : ligne verte du plateau
+    // adverse (preuve que la manche est finie, il a trouvé le mot), ligne
+    // verte sur n'importe quel plateau du récap, ou révélation dans la page.
     let solution = null;
     if (derniere.result.every(r => r === 1)) solution = derniere.word;
-    if (!solution && lu.adversaire) solution = motVertAdversaire(lu.adversaire, lu.k, lu.startLetter);
-    if (!solution && !lu.activeLine) solution = trouverSolutionDOM(lu.k, lu.startLetter);
+    if (!solution && lu && lu.adversaire) solution = motVertAdversaire(lu.adversaire, source.k, source.lettre);
+    const saisieEnCours = lu ? lu.activeLine : '';
+    if (!solution && !saisieEnCours) {
+      solution = motVertQuelconque(source.k, source.lettre);
+      if (!solution) solution = trouverSolutionDOM(source.k, source.lettre);
+    }
     if (!solution) return;
-    const signature = cle + '|' + lu.attempts.map(a => a.word).join(',');
+    const signature = cle + '|' + source.attempts.map(a => a.word).join(',');
     if (revues.length && revues[0].signature === signature) return;
     const trouve = derniere.word === solution;
     const nouvelle = {
-      k: lu.k, lettre: lu.startLetter,
-      attempts: lu.attempts.map(a => ({ word: a.word, result: a.result })),
+      k: source.k, lettre: source.lettre,
+      attempts: source.attempts.map(a => ({ word: a.word, result: a.result })),
       solution, signature, trouve, analyses: new Map()
     };
     if (!revues.some(r => r.signature === signature)) {
       revues.unshift(nouvelle);
-      if (revues.length > 3) revues.pop();
+      if (revues.length > 10) revues.pop();
     }
+    mancheBuf = null;
     revueIdx = 0;
     partieFinie = revues[0];
     analyses = partieFinie.analyses;
@@ -813,9 +888,11 @@
     if (!remaining.length) return null;
     const motJoue = partie.attempts[i].word;
     const joue = eDuMot(motJoue, remaining, partie.k, i);
-    const scan = eattTop(pool, remaining, partie.k, MAX_ATTEMPTS - i, 5, joue.R, motJoue);
+    const scan = eattTop(pool, remaining, partie.k, MAX_ATTEMPTS - i, 5, joue.R, motJoue, true);
     if (scan.Ebest === null) return null;
-    const gagne = i === partie.attempts.length - 1;
+    // Gagné = le mot joué EST la solution (et non « dernier essai ») : en duel
+    // une manche peut être PERDUE, le dernier essai n'est alors pas gagnant.
+    const gagne = motJoue === partie.solution;
     const estMeilleur = joue.R <= scan.Ebest + EPS;
     const delta = Math.max(0, joue.R - scan.Ebest);
     const nbCandidats = remaining.length;
@@ -842,7 +919,7 @@
     // une gaffe est un coup qui perd la partie). Sinon, au pire imprécision.
     const GAFFE = { glyph: '??', label: 'Gaffe — la victoire n’est plus garantie', cls: 'gaffe' };
     const IMPR = { glyph: '?!', label: 'Imprécision', cls: 'imprecision' };
-    const FORCE = { glyph: '🔒', label: 'Coup forcé — seul candidat possible, et tu l\'as trouvé', cls: 'correct' };
+    const FORCE = { glyph: '□', label: 'Coup forcé — seul candidat possible, et tu l\'as trouvé', cls: 'correct' };
     const MANQUE = { glyph: '\u2717\uFE0E', label: 'Coup manqué — le seul candidat n’a pas été joué', cls: 'manque' };
     const GAGNANT = { glyph: '🎯', label: 'Coup gagnant', cls: 'meilleur' };
     let verdict = forcer ? FORCE
@@ -871,6 +948,7 @@
         mot: t.mot.w,
         E: t.E,
         R: t.R,
+        ere: t.gainERE !== undefined ? t.gainERE : ereGainMot(t.mot.w, remaining, partie.k),
         cand: t.cand,
         verdict: v,
         joue: t.mot.w === motJoue,
@@ -885,6 +963,7 @@
       bitsERE, delta, verdict, gagne, force: forcer, perdGagne,
       alternatives, nbCandidats,
       rangE: scan.rangRef ?? 1, nbAnalyses: scan.total,
+      gainJoue: scan.gainEREJoue != null ? scan.gainEREJoue : ereGainMot(motJoue, remaining, partie.k),
       rang: rangDe(motJoue),
       meilleur: scan.top.length ? scan.top[0].mot.w : null,
       candJoue: joue.candidat,
@@ -1159,9 +1238,12 @@
     return Math.max(3, Math.min(100, 100 * (1 - Math.log10(rang) / 6)));
   }
 
-  function texteRang(rang) {
-    if (!rang) return 'fréquence indisponible';
-    return rang >= 1000000 ? 'hors base fréquence' : `rang ${rang.toLocaleString('fr-FR')}`;
+  // Largeur de la barre de fréquence : valeur BRUTE du corpus quand elle
+  // existe (échelle log 100 → 10^9), repli sur le rang sinon.
+  function largeurFreqVal(mot, rang) {
+    const v = freqVal ? freqVal.get(mot) : null;
+    if (v) return Math.max(3, Math.min(100, 100 * (Math.log10(v) - 2) / 7));
+    return largeurFreq(rang);
   }
 
   // ==================== UI : OVERLAY ====================
@@ -1317,6 +1399,7 @@
     }
 
     const pastilleCand = (c) => `<div class="tr-cand${c ? '' : ' nc'}" title="${c ? 'Candidat possible à ce moment' : 'Pas candidat — ne peut pas être la solution ce coup'}">${c ? 'C' : 'NC'}</div>`;
+    const ereVal = (a) => (a.ere != null ? a.ere : res.gainJoue);
     const altLigne = (a, rang) => `
       <div class="tr-alt${a.mot === res.meilleur ? ' meilleur' : ''}${a.joue ? ' joue' : ''}">
         <div class="tr-rangnum">#${rang}</div>
@@ -1324,9 +1407,9 @@
         <div class="tr-w">${a.mot}${a.joue ? '<i>← ton coup</i>' : (a.mot === res.meilleur ? '<i>le meilleur ici</i>' : '')}</div>
         <div class="tr-mini-piste">
           ${barrePiste(largeurScore(a.E, res.Ebest), 'score')}
-          ${barrePiste(largeurFreq(rangDe(a.mot)), 'freq')}
+          ${barrePiste(largeurFreqVal(a.mot, rangDe(a.mot)), 'freq')}
         </div>
-        <div class="tr-valeurs">E ${a.E.toFixed(2)} · ${texteRang(rangDe(a.mot))}</div>
+        <div class="tr-valeurs">E ${a.E.toFixed(2)} · ERE ${ereVal(a) != null ? ereVal(a).toFixed(2) : '—'}</div>
         ${pastilleCand(a.cand)}
       </div>`;
     const dansTop = res.alternatives.some(a => a.joue);
@@ -1359,13 +1442,13 @@
         ${barrePiste(largeurScore(res.E, res.Ebest), 'score')}
       </div>
       <div class="tr-bloc">
-        <div class="tr-barre-titre"><b>Fréquence du mot</b><span>${texteRang(res.rang)}</span></div>
-        ${barrePiste(largeurFreq(res.rang), 'freq')}
+        <div class="tr-barre-titre"><b>Fréquence du mot</b><span title="Espace résiduel effectif — masse de lettres fréquentes éliminée en espérance par ton coup">ERE ${res.gainJoue != null ? res.gainJoue.toFixed(2) : '—'}</span></div>
+        ${barrePiste(largeurFreqVal(res.motJoue, res.rang), 'freq')}
       </div>
       <div class="tr-rangligne">${res.rangE <= 1 ? "C'était la <b>meilleure option</b> du dictionnaire" : `<b>${res.rangE}<sup>e</sup> meilleure option</b> sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués`}</div>
       <div class="tr-alt-titre">Top 5 des meilleures options <span>sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués</span></div>
       ${altLignes || '<div class="tr-erreur">Analyse indisponible pour ce coup.</div>'}
-      <div class="tr-note">!! brillant · ★ meilleur · \u2713\uFE0E bon · 👍 correct · 🔒 forcé (trouvé, seul candidat) · ?! imprécision · \u2717\uFE0E coup manqué · ?? gaffe &nbsp;—&nbsp; <b style="color:#6ee7b7">C</b> candidat possible · <b style="color:#8a93b2">NC</b> hors candidats (bonus de classement à partir du coup 2 seulement) &nbsp;—&nbsp; à score égal, départage par les lettres éliminées (pondérées fréquence) &nbsp;—&nbsp; barre haute : score eatt · barre basse : fréquence (log) · ← → pour naviguer</div>
+      <div class="tr-note">!! brillant · ★ meilleur · \u2713\uFE0E bon · 👍 correct · □ forcé (trouvé, seul candidat) · ?! imprécision · \u2717\uFE0E coup manqué · ?? gaffe &nbsp;—&nbsp; <b style="color:#6ee7b7">C</b> candidat possible · <b style="color:#8a93b2">NC</b> hors candidats (bonus de classement à partir du coup 2 seulement) &nbsp;—&nbsp; à score égal, départage par les lettres éliminées (pondérées fréquence) &nbsp;—&nbsp; barre haute : score eatt · barre basse : fréquence (log) · ← → pour naviguer</div>
     `;
     carte.querySelector('#tr-prev').onclick = () => naviguer(-1);
     carte.querySelector('#tr-next').onclick = () => naviguer(1);
@@ -1424,6 +1507,7 @@
   // appel avance d'au plus maxEtapes coups, et le graphe se met à jour au fil
   // de l'eau.
   async function avancerBot(p, maxEtapes) {
+    if (!dico || !solutionsSet) await chargerDonnees(() => {});
     if (!p.botSim) p.botSim = { pts: [], rem: null, t: 0, fini: false };
     const sim = p.botSim;
     if (sim.fini) return;
@@ -1453,6 +1537,9 @@
       await new Promise(r => setTimeout(r, 0));
     }
     if (sim.t >= MAX_ATTEMPTS || !sim.rem.length) sim.fini = true;
+    // Simulation terminée : le pool de candidats (des dizaines de milliers
+    // d'objets) ne sert plus — libéré, seuls les points de la courbe restent.
+    if (sim.fini) sim.rem = null;
   }
 
   // ==================== GRAPHE LIVE : ESPÉRANCE COUP PAR COUP ====================
@@ -1572,25 +1659,37 @@
         if (sol) sol.innerHTML = `Solution <span class="tr-sol">« ${p.solution} »</span>`;
         const statut = overlayEl && overlayEl.querySelector('#tr-charg-statut');
         const majCharg = (txt) => { if (statut && statut.isConnected) statut.textContent = txt; };
-        for (let i = 0; i < n; i++) {
-          if (tok !== analyseToken || !overlayEl) return;
-          majCharg(`Analyse du coup ${i + 1}/${n}…`);
-          await Promise.all([analyserCoup(i, p, majCharg), avancerBot(p, 1)]);
+        try {
+          // Données chargées AVANT la boucle : sinon avancerBot (lancé en
+          // parallèle) lit dico/solutionsSet encore null au tout premier
+          // lancement, lève une exception silencieuse et l'écran reste collé.
+          await chargerDonnees(majCharg);
+          for (let i = 0; i < n; i++) {
+            if (tok !== analyseToken || !overlayEl) return;
+            majCharg(`Analyse du coup ${i + 1}/${n}…`);
+            await Promise.all([analyserCoup(i, p, majCharg), avancerBot(p, 1)]);
+            if (tok !== analyseToken || !overlayEl) return;
+            majGraphe();
+          }
+          majCharg('Simulation du bot parfait…');
+          await avancerBot(p, Infinity);
           if (tok !== analyseToken || !overlayEl) return;
           majGraphe();
+          // Tenue 1 seconde APRÈS l'affichage effectif du graphe complet :
+          // on attend le paint (double rAF) avant de démarrer le compte.
+          await new Promise(r => typeof requestAnimationFrame === 'function'
+            ? requestAnimationFrame(() => requestAnimationFrame(r)) : setTimeout(r, 30));
+          if (tok !== analyseToken || !overlayEl) return;
+          await new Promise(r => setTimeout(r, 1000));
+          if (tok !== analyseToken || !overlayEl) return;
+          revelerRevue();
+        } catch (e) {
+          // Une erreur ne doit JAMAIS laisser l'écran de chargement collé.
+          log('❌ analyse auto:', e);
+          majCharg('Erreur pendant l\'analyse — affichage de la revue quand même.');
+          await new Promise(r => setTimeout(r, 1200));
+          if (tok === analyseToken && overlayEl) revelerRevue();
         }
-        majCharg('Simulation du bot parfait…');
-        await avancerBot(p, Infinity);
-        if (tok !== analyseToken || !overlayEl) return;
-        majGraphe();
-        // Tenue 1 seconde APRÈS l'affichage effectif du graphe complet :
-        // on attend le paint (double rAF) avant de démarrer le compte.
-        await new Promise(r => typeof requestAnimationFrame === 'function'
-          ? requestAnimationFrame(() => requestAnimationFrame(r)) : setTimeout(r, 30));
-        if (tok !== analyseToken || !overlayEl) return;
-        await new Promise(r => setTimeout(r, 1000));
-        if (tok !== analyseToken || !overlayEl) return;
-        revelerRevue();
       }
     }
     // Arrière-plan : les AUTRES manches en mémoire, chacune dans SON cache —
@@ -1626,6 +1725,7 @@
   window.__TR_DEBUG = {
     eattTop, eDuMot, feedbackCode, poolPour, remainingAvant, analyserCoup, bitsEREAvant, avancerBot,
     etatERE, gainERE, ereGainMot,
+    aFreq: (w) => (freq ? freq.has(w) : false),
     lireGrilleDuel, motVertAdversaire, trouverSolutionDOM, choisirPlateauJoueur, lireGrillePlateau,
     injecter(mots, sols, frq) {
       dico = mots.map(w => ({ w, codes: Uint8Array.from(w, c => c.charCodeAt(0) - 97) }));
