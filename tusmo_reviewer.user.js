@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.11-reviewer
+// @version      0.6.12-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -1572,6 +1572,35 @@
   .tr-cmp-n .des{color:#fca5a5}
   .tr-cmp-n .egal{color:#5b6584}
   .tr-cmp-note{margin-top:4px;font:500 9px/1.4 system-ui;color:#5b6584}
+
+  /* ---- v0.6.12 : draft MOBILE — format portrait, aucun espace latéral.
+       Le panneau express devient PLEIN ÉCRAN (c'est déjà son rôle), les
+       boutons se compactent en haut à droite, la revue complète défile
+       verticalement avec la colonne des coups empilée au-dessus. ---- */
+  @media (max-width: 700px){
+    .tr-lanceur{padding:7px 11px;gap:6px;font:700 11px/1 system-ui}
+    .tr-lanceur .tr-pastille{min-width:15px;height:15px;font-size:10px}
+    .tr-mini{width:100vw;max-width:none;border-right:none;box-shadow:none}
+    .tr-mini-head{padding:10px 12px}
+    .tr-mini-corps{padding:8px 10px}
+    .tr-mini-meta{gap:8px;flex-wrap:wrap;padding:7px 9px}
+    .tr-mini-adv{margin-left:0;width:100%;text-align:left}
+    .tr-mini-strip .tr-case{width:38px;height:44px}
+    .tr-mini .tr-carte{padding:10px 11px}
+    .tr-mini .tr-alt .tr-w{width:76px;font-size:11px}
+    .tr-mini .tr-valeurs{width:80px;font-size:8.5px}
+    .tr-overlay{overflow-y:auto}
+    .tr-principal{flex-direction:column;padding:6px 12px 14px;gap:8px}
+    .tr-colonne{width:100%;flex-direction:row;flex-wrap:wrap;overflow:visible}
+    .tr-colonne .tr-recap{border-bottom:none;padding:4px 2px}
+    .tr-colonne .tr-strip{flex-direction:row;flex-wrap:wrap;gap:6px}
+    .tr-colonne .tr-case{width:42px;height:48px}
+    .tr-corps{padding:0}
+    .tr-carte{padding:12px 13px;border-radius:14px}
+    .tr-tuile{width:36px;height:36px;font-size:16px}
+    .tr-alt .tr-w{width:84px;font-size:12.5px}
+    .tr-graphe{margin:0 12px 4px}
+  }
   `;
 
   function badgeHTML(v, mini) {
@@ -2415,9 +2444,21 @@
   let dernierDragFini = 0;
   let dragInstalle = false;
 
+  // Draft mobile : en portrait on ne décale pas les boutons sous le panneau
+  // solveur (il n'a pas de place à côté), tout vit en haut à droite.
+  function estMobile() {
+    return typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 700px)').matches;
+  }
+
   // Haut droite par défaut ; juste sous le panneau du solveur s'il est présent.
   function positionnerLanceur(btn) {
     if (btn.dataset.place === 'manuel') return;
+    if (estMobile()) {
+      btn.style.top = '10px';
+      btn.style.left = 'auto';
+      btn.style.right = '10px';
+      return;
+    }
     const ts = document.getElementById('ts-state');
     const panneau = ts && ts.parentElement;
     let top = 14;
@@ -2433,21 +2474,31 @@
   // Le bouton du panneau express vit SOUS le bouton Revue et le suit (drag
   // compris) tant qu'il n'a pas été déplacé lui-même.
   function creerBoutonMini() {
+    const lbl = estMobile() ? 'Express' : 'Panneau express';
     let b = document.getElementById('tr-lanceur-mini');
     if (!b) {
       b = document.createElement('div');
       b.className = 'tr-lanceur tr-lanceur-mini';
       b.id = 'tr-lanceur-mini';
-      b.innerHTML = `<span class="tr-ico"></span><span class="tr-txt">Panneau express</span><span class="tr-pastille">·</span>`;
+      b.innerHTML = `<span class="tr-ico"></span><span class="tr-txt">${lbl}</span><span class="tr-pastille">·</span>`;
       b.onclick = () => {
         if (!partieFinie) {
           b.querySelector('.tr-txt').textContent = 'Termine une manche d\'abord 🙂';
-          setTimeout(() => { const s = b.querySelector('.tr-txt'); if (s) s.textContent = 'Panneau express'; }, 1800);
+          setTimeout(() => { const s = b.querySelector('.tr-txt'); if (s) s.textContent = lbl; }, 1800);
           return;
         }
         basculerMini();
       };
       document.body.appendChild(b);
+    } else {
+      const t = b.querySelector('.tr-txt');
+      if (t && (t.textContent === 'Panneau express' || t.textContent === 'Express') && t.textContent !== lbl) t.textContent = lbl;
+    }
+    if (estMobile()) {
+      b.style.top = '52px';
+      b.style.left = 'auto';
+      b.style.right = '10px';
+      return;
     }
     const main = document.getElementById('tr-lanceur');
     if (!main) return;
