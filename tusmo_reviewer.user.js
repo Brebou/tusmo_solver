@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.5-reviewer
+// @version      0.6.7-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -432,7 +432,10 @@
           else if (Math.abs(s.gainERE - refGain) <= 1e-9 && rangDe(s.mot.w) < refRang) rangRef++;
         }
       } else {
-        for (const s of scores) if (s.R < refEc - EPS) rangRef++;
+        // Même philosophie : rang STRICT à l'ouverture (coup 0), tolérance EPS
+        // ensuite où les quasi-équivalences sont réelles.
+        const tol = coup === 0 ? 1e-9 : EPS;
+        for (const s of scores) if (s.R < refEc - tol) rangRef++;
       }
     }
     let maxLoseBest = Infinity;
@@ -693,6 +696,32 @@
     return ds ? ds.has(w) : false;
   }
 
+  // Les mots Tusmo peuvent sortir du dictionnaire embarqué (« basse-cour »,
+  // « blotti »…) : sans injection, les codes base 3 deviennent FAUX (un tiret
+  // donne un code négatif qui pourrit l'histogramme), les pools n'ont pas le
+  // mot et la simulation bot ne peut jamais trouver la solution — l'analyse
+  // entière explose. Normalisation (traits d'union, apostrophes) puis
+  // injection PONCTUELLE dans le dictionnaire et l'ensemble des solutions.
+  function normaliserMot(w) {
+    return (w || '').toLowerCase().normalize('NFD').replace(ACCENTS, '').replace(/[^a-z]/g, '');
+  }
+  function injecterSiAbsent(w, estSolution) {
+    if (!w || !/^[a-z]+$/.test(w) || w.length < 4 || w.length > 12) return false;
+    let ajoute = false;
+    const ds = dicoSet();
+    if (ds && !ds.has(w)) {
+      ds.add(w);
+      dico.push({ w, codes: Uint8Array.from(w, c => c.charCodeAt(0) - 97) });
+      poolCache.clear();
+      ajoute = true;
+    }
+    if (estSolution && solutionsSet && !solutionsSet.has(w)) {
+      solutionsSet.add(w);
+      ajoute = true;
+    }
+    return ajoute;
+  }
+
   // Fin de manche perdue : l'adversaire a trouvé — sa ligne gagnante est
   // tout verte sur son plateau.
   function motVertAdversaire(board, k, lettre) {
@@ -721,14 +750,24 @@
       }
     } catch (e) { return null; }
     const essais = [];
-    const rx = /(?:le\s+mot[^a-z\u00e0-\u00ff]{0,10}(?:était|etait)|(?:mot|myst[eè]re)\s*:|mot\s+(?:à|a)\s+trouver)[^a-z\u00e0-\u00ff]{0,14}([a-z\u00e0-\u00ff]+)/g;
+    // Les réponses à trait d'union (« basse-cour ») sont capturées ENTIÈRES :
+    // le groupe accepte les jonctions - et ', et un candidat composé est
+    // accepté sans dictionnaire (le contexte « le mot était » / <strong> est
+    // déjà une preuve forte, le dictionnaire ne le connaît pas).
+    const rx = /(?:le\s+mot[^a-z\u00e0-\u00ff]{0,10}(?:était|etait)|(?:mot|myst[eè]re)\s*:|mot\s+(?:à|a)\s+trouver)[^a-z\u00e0-\u00ff]{0,14}([a-z\u00e0-\u00ff]+(?:[-'][a-z\u00e0-\u00ff]+)*)/g;
     let m;
-    while ((m = rx.exec(txt)) !== null) essais.push(sansDiacritiques(m[1]));
-    for (const t of forts) {
-      for (const mm of t.matchAll(/[a-z\u00e0-\u00ff]{4,10}/g)) essais.push(mm[0]);
+    while ((m = rx.exec(txt)) !== null) {
+      const w = normaliserMot(m[1]);
+      if (w) essais.push({ w, brut: /[-']/.test(m[1]) });
     }
-    for (const w of essais) {
-      if (w.length === k && w[0] === lettre && motValide(w)) return w;
+    for (const t of forts) {
+      for (const mm of t.matchAll(/[a-z\u00e0-\u00ff]+(?:[-'][a-z\u00e0-\u00ff]+)*/g)) {
+        const w = normaliserMot(mm[0]);
+        if (w) essais.push({ w, brut: /[-']/.test(mm[0]) });
+      }
+    }
+    for (const { w, brut } of essais) {
+      if (w.length === k && w[0] === lettre && (motValide(w) || brut)) return w;
     }
     return null;
   }
@@ -747,6 +786,42 @@
       if (w) return w;
     }
     return null;
+  }
+
+  // Dernier mot d'un duel râté par le polling : la partie se finit INSTANTANÉMENT
+  // au dernier mot posé (victoire ou 6ᵉ essai), la vue bascule sur l'écran de
+  // résultat avant le prochain passage (1500 ms) — le tampon garde alors n−1
+  // essais. L'écran de fin (récap « Moi ») porte TOUTES les lignes validées,
+  // lettres et couleurs comprises : on relit tous les plateaux visibles et on
+  // garde celui qui prolonge le tampon sans le contredire (même préfixe
+  // d'essais). Préférence : la ligne finale qui EST la solution, sinon le
+  // plateau le plus long (l'adversaire gagnant en 3 a forcément moins de
+  // lignes qu'un joueur allé au bout).
+  function completerTampon(k, lettre, bufAttempts, solution) {
+    let boards = [];
+    try {
+      const cells = collectCells();
+      boards = cells.length ? buildBoards(cells) : [];
+    } catch (e) { return null; }
+    let best = null;
+    for (const b of boards) {
+      const g = lireGrillePlateau(b);
+      if (g.k !== k || g.startLetter !== lettre) continue;
+      if (g.attempts.length <= bufAttempts.length) continue;
+      let coherent = true;
+      for (let i = 0; i < bufAttempts.length; i++) {
+        if (bufAttempts[i].word !== g.attempts[i].word) { coherent = false; break; }
+      }
+      if (!coherent) continue;
+      if (!best) { best = g; continue; }
+      const gFini = g.attempts[g.attempts.length - 1].word === solution;
+      const bFini = best.attempts[best.attempts.length - 1].word === solution;
+      if (g.attempts.length > best.attempts.length
+        || (g.attempts.length === best.attempts.length && gFini && !bFini)) {
+        best = g;
+      }
+    }
+    return best;
   }
 
   function readGrid() {
@@ -787,7 +862,7 @@
       }
     }
     const buf = (mancheBuf && mancheBuf.attempts.length) ? mancheBuf : null;
-    const source = buf ? buf : (lu && lu.attempts.length ? lu : null);
+    let source = buf ? buf : (lu && lu.attempts.length ? lu : null);
     if (!source) return;
     const cle = source.k + source.lettre;
     if (cle !== derniereCle || source.attempts.length < dernierNbEssais) {
@@ -796,7 +871,7 @@
       return;
     }
     dernierNbEssais = source.attempts.length;
-    const derniere = source.attempts[source.attempts.length - 1];
+    let derniere = source.attempts[source.attempts.length - 1];
     // Fin de manche : en duel le joueur peut PERDRE (adversaire plus rapide,
     // 6 essais épuisés, temps écoulé) — la dernière ligne n'est alors pas
     // toute verte et la solution se trouve ailleurs : ligne verte du plateau
@@ -811,6 +886,22 @@
       if (!solution) solution = trouverSolutionDOM(source.k, source.lettre);
     }
     if (!solution) return;
+    // Fin de duel instantanée : le dernier essai validé n'a peut-être jamais
+    // été vu par le polling — l'écran de fin le porte, on complète le tampon.
+    if (buf && derniere.word !== solution) {
+      const complet = completerTampon(source.k, source.lettre, source.attempts, solution);
+      if (complet) {
+        mancheBuf.attempts = complet.attempts.map(a => ({ word: a.word, result: a.result }));
+        source = mancheBuf;
+        derniere = source.attempts[source.attempts.length - 1];
+        log(`🧩 Dernier essai récupéré depuis l'écran de fin : « ${derniere.word} » (${source.attempts.length} essai(s))`);
+      }
+    }
+    // Normalisation AVANT finalisation : « basse-cour » devient « bassescour »
+    // (la grille n'a que des lettres) — tous les calculs en dépendent.
+    solution = normaliserMot(solution);
+    for (const a of source.attempts) a.word = normaliserMot(a.word);
+    derniere = source.attempts[source.attempts.length - 1];
     const signature = cle + '|' + source.attempts.map(a => a.word).join(',');
     if (revues.length && revues[0].signature === signature) return;
     const trouve = derniere.word === solution;
@@ -881,18 +972,26 @@
     if (cache.has(cle)) return cache.get(cle);
     await chargerDonnees(maj);
     if (!dico) return null;
+    // Injection ponctuelle des mots hors dictionnaire AVANT tout calcul (codes,
+    // pools, simulation bot) — sinon l'analyse du coup est fausse ou explose.
+    const solNorm = normaliserMot(partie.solution);
+    for (const a of partie.attempts) injecterSiAbsent(normaliserMot(a.word), false);
+    injecterSiAbsent(solNorm, true);
     maj(`Analyse du coup ${i + 1}…`);
     await new Promise(r => setTimeout(r, 30)); // laisse le spinner s'afficher
     const pool = poolPour(partie.k, partie.lettre);
     const remaining = remainingAvant(i, partie);
     if (!remaining.length) return null;
-    const motJoue = partie.attempts[i].word;
+    const motJoue = normaliserMot(partie.attempts[i].word);
     const joue = eDuMot(motJoue, remaining, partie.k, i);
     const scan = eattTop(pool, remaining, partie.k, MAX_ATTEMPTS - i, 5, joue.R, motJoue, true);
     if (scan.Ebest === null) return null;
     // Gagné = le mot joué EST la solution (et non « dernier essai ») : en duel
     // une manche peut être PERDUE, le dernier essai n'est alors pas gagnant.
     const gagne = motJoue === partie.solution;
+    // VERDICT : EPS (0.03) partout — un coup dans les 3 % du meilleur EST un
+    // meilleur coup, à l'ouverture comme ensuite. C'est le RANG qui reste
+    // strict à l'ouverture (fait dans eattTop), pas la cote.
     const estMeilleur = joue.R <= scan.Ebest + EPS;
     const delta = Math.max(0, joue.R - scan.Ebest);
     const nbCandidats = remaining.length;
@@ -919,7 +1018,7 @@
     // une gaffe est un coup qui perd la partie). Sinon, au pire imprécision.
     const GAFFE = { glyph: '??', label: 'Gaffe — la victoire n’est plus garantie', cls: 'gaffe' };
     const IMPR = { glyph: '?!', label: 'Imprécision', cls: 'imprecision' };
-    const FORCE = { glyph: '□', label: 'Coup forcé — seul candidat possible, et tu l\'as trouvé', cls: 'correct' };
+    const FORCE = { glyph: '🧩', label: 'Coup forcé — seul candidat possible, et tu l\'as trouvé', cls: 'correct' };
     const MANQUE = { glyph: '\u2717\uFE0E', label: 'Coup manqué — le seul candidat n’a pas été joué', cls: 'manque' };
     const GAGNANT = { glyph: '🎯', label: 'Coup gagnant', cls: 'meilleur' };
     let verdict = forcer ? FORCE
@@ -1435,7 +1534,7 @@
         </div>
         ${pastilleCand(res.candJoue)}
         </div>
-        <div class="tr-delta ${res.verdict.cls}">Δ ${res.delta.toFixed(2)}</div>
+        <div class="tr-delta ${res.verdict.cls}" title="Précision du coup : 100 % au top 1, étalée linéairement par écart au meilleur">Δ ${res.delta.toFixed(2)} · ${Math.round(precisionCoup(res.verdict.cls, res.delta))}%</div>
       </div>
       <div class="tr-bloc">
         <div class="tr-barre-titre"><b>Score eatt</b><span>${res.E.toFixed(2)} coups attendus (meilleur : ${res.Ebest.toFixed(2)})</span></div>
@@ -1448,7 +1547,7 @@
       <div class="tr-rangligne">${res.rangE <= 1 ? "C'était la <b>meilleure option</b> du dictionnaire" : `<b>${res.rangE}<sup>e</sup> meilleure option</b> sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués`}</div>
       <div class="tr-alt-titre">Top 5 des meilleures options <span>sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués</span></div>
       ${altLignes || '<div class="tr-erreur">Analyse indisponible pour ce coup.</div>'}
-      <div class="tr-note">!! brillant · ★ meilleur · \u2713\uFE0E bon · 👍 correct · □ forcé (trouvé, seul candidat) · ?! imprécision · \u2717\uFE0E coup manqué · ?? gaffe &nbsp;—&nbsp; <b style="color:#6ee7b7">C</b> candidat possible · <b style="color:#8a93b2">NC</b> hors candidats (bonus de classement à partir du coup 2 seulement) &nbsp;—&nbsp; à score égal, départage par les lettres éliminées (pondérées fréquence) &nbsp;—&nbsp; barre haute : score eatt · barre basse : fréquence (log) · ← → pour naviguer</div>
+      <div class="tr-note">!! brillant · ★ meilleur · \u2713\uFE0E bon · 👍 correct · 🧩 forcé (trouvé, seul candidat) · ?! imprécision · \u2717\uFE0E coup manqué · ?? gaffe &nbsp;—&nbsp; <b style="color:#6ee7b7">C</b> candidat possible · <b style="color:#8a93b2">NC</b> hors candidats (bonus de classement à partir du coup 2 seulement) &nbsp;—&nbsp; à score égal, départage par les lettres éliminées (pondérées fréquence) &nbsp;—&nbsp; barre haute : score eatt · barre basse : fréquence (log) · ← → pour naviguer</div>
     `;
     carte.querySelector('#tr-prev').onclick = () => naviguer(-1);
     carte.querySelector('#tr-next').onclick = () => naviguer(1);
@@ -1476,7 +1575,26 @@
     });
   }
 
-  const POINTS_VERDICT = { brillant: 100, meilleur: 97, bon: 88, correct: 74, imprecision: 48, manque: 32, gaffe: 15 };
+  // Précision CONTINUE d'un coup, étalée par SCORE (delta au meilleur) et non
+  // par classement : tous les mots au même delta reçoivent le même pourcentage.
+  // Paliers alignés sur les cotes : top 1 = 100, meilleur 96–100, bon 85–95,
+  // correct 70–85, imprécision 40–70 ; manqué et gaffe gardent un plancher.
+  function precisionCoup(cls, delta) {
+    if (cls === 'brillant') return 100;
+    if (cls === 'manque') return 32;
+    if (cls === 'gaffe') return 15;
+    const d = Math.max(0, delta);
+    const paliers = [
+      { jusqu: EPS, haut: 100, bas: 96 },
+      { jusqu: SEUIL_BON, haut: 95, bas: 85 },
+      { jusqu: SEUIL_CORRECT, haut: 85, bas: 70 },
+      { jusqu: SEUIL_IMPRECISION, haut: 70, bas: 40 },
+    ];
+    for (const p of paliers) {
+      if (d <= p.jusqu) return p.haut - (p.haut - p.bas) * d / p.jusqu;
+    }
+    return 40;
+  }
 
   function majRecap() {
     if (!overlayEl || !partieFinie) return;
@@ -1488,7 +1606,7 @@
       const a = analyses.get(i);
       if (!a) continue;
       done++;
-      sum += POINTS_VERDICT[a.verdict.cls] || 0;
+      sum += precisionCoup(a.verdict.cls, a.delta);
     }
     const precision = done ? Math.round(sum / done) : null;
     box.innerHTML = `
@@ -1508,6 +1626,9 @@
   // de l'eau.
   async function avancerBot(p, maxEtapes) {
     if (!dico || !solutionsSet) await chargerDonnees(() => {});
+    const solNorm = normaliserMot(p.solution);
+    injecterSiAbsent(solNorm, true);
+    if (solNorm) p.solution = solNorm;
     if (!p.botSim) p.botSim = { pts: [], rem: null, t: 0, fini: false };
     const sim = p.botSim;
     if (sim.fini) return;
@@ -1726,7 +1847,8 @@
     eattTop, eDuMot, feedbackCode, poolPour, remainingAvant, analyserCoup, bitsEREAvant, avancerBot,
     etatERE, gainERE, ereGainMot,
     aFreq: (w) => (freq ? freq.has(w) : false),
-    lireGrilleDuel, motVertAdversaire, trouverSolutionDOM, choisirPlateauJoueur, lireGrillePlateau,
+    precisionCoup,
+    lireGrilleDuel, motVertAdversaire, trouverSolutionDOM, choisirPlateauJoueur, lireGrillePlateau, completerTampon,
     injecter(mots, sols, frq) {
       dico = mots.map(w => ({ w, codes: Uint8Array.from(w, c => c.charCodeAt(0) - 97) }));
       solutionsSet = new Set(sols);
