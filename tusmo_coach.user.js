@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Coach
 // @namespace    https://tusmo.fr/
-// @version      1.0-coach
+// @version      1.2-coach
 // @description  Bot pédagogique Tusmo : vous jouez, le coach note chaque coup (écart au meilleur coup eatt), donne des indices progressifs et un récap de fin de manche
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -10,6 +10,7 @@
 // @match        *://*.tusmo.fr/*
 // @run-at       document-idle
 // @grant        GM_xmlhttpRequest
+// @grant        GM_setClipboard
 // @connect      raw.githubusercontent.com
 // ==/UserScript==
 
@@ -25,11 +26,11 @@
   const OUVREURS_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/ouvreurs.json';
   const FREQ_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/fr_freq.txt';
   const MAX_PAIRS = 3000000;
-  const EATT_BITS = 8;
+  const EATT_BITS = 12;
   // Biais de fréquence DYNAMIQUE (même sélection que eattWord du solveur) :
   // quasi nul à l'ouverture, renforcé à partir du coup 2.
   const EATT_FREQ_BIAS_OUVERTURE = 0.01;  // coup 1
-  const EATT_FREQ_BIAS = 0.1;             // coups 2+
+  const EATT_FREQ_BIAS = 0.032;           // coups 2+ (optimum du sweep fin, valide sur 4 tirages)
   // Seuils de notation : delta = E[coups|ton mot] − E[coups|meilleur mot]
   const SEUIL_BON = 0.25;
   const SEUIL_DISCUTABLE = 0.7;
@@ -448,6 +449,7 @@
     const EPS = 0.01;
     let best = null, bestE = Infinity, bestRang = Infinity;
     let bestSafe = null, bestSafeE = Infinity, bestSafeRang = Infinity;
+    let bestScindeur = null, bestScindeurLose = Infinity, bestScindeurE = Infinity, bestScindeurRang = Infinity;
     for (const m of W) {
       classes.fill(0);
       const g = codeDe(m);
@@ -471,10 +473,11 @@
         if (bestSafe === null || Eaj < bestSafeE - EPS) { bestSafeE = Eaj; bestSafeRang = r; bestSafe = m; }
         else if (Eaj < bestSafeE + EPS && r < bestSafeRang) { bestSafeE = Math.min(bestSafeE, Eaj); bestSafeRang = r; bestSafe = m; }
       }
+      if (maxLose < bestScindeurLose || (maxLose === bestScindeurLose && (Eaj < bestScindeurE - EPS || (Eaj < bestScindeurE + EPS && r < bestScindeurRang)))) { bestScindeurLose = maxLose; bestScindeurE = Eaj; bestScindeurRang = r; bestScindeur = m; }
       if (best === null || Eaj < bestE - EPS) { bestE = Eaj; bestRang = r; best = m; }
       else if (Eaj < bestE + EPS && r < bestRang) { bestE = Math.min(bestE, Eaj); bestRang = r; best = m; }
     }
-    const mot = bestSafe !== null ? bestSafe : best;
+    const mot = bestSafe !== null ? bestSafe : (bestScindeur !== null ? bestScindeur : best);
     return mot ? statsDuCoup(mot, remaining, k, attemptsLeft) : null;
   }
 
@@ -568,10 +571,16 @@
   function simulerBot(solution) {
     const k = solution.length;
     const lettre = solution[0];
-    const joues = new Set();
     let remaining = motsSolutions.filter(m => m.length === k && m[0] === lettre);
+    return simulerBotDepuis(solution, remaining, new Set(), k, lettre, 0);
+  }
+
+  // Continuation du bot depuis un état ARBITRAIRE (contre-factuel de la revue) :
+  // candidats restants, mots déjà joués, essais déjà consommés. Renvoie le
+  // nombre TOTAL de coups (essaisDeja + continuation) ou null en cas d'échec.
+  function simulerBotDepuis(solution, remaining, joues, k, lettre, essaisDeja) {
     const codes = [];
-    for (let t = 1; t <= MAX_ATTEMPTS; t++) {
+    for (let t = essaisDeja + 1; t <= MAX_ATTEMPTS; t++) {
       const pool = poolDe(k, lettre, joues);
       const mot = coupDuBot(codes, codes.map(c => c.code), pool, remaining, k, lettre);
       if (!mot) return null;
@@ -677,58 +686,147 @@
 
   // Revue rétrospective de la manche gagnée : pour CHAQUE tentative, la même
   // qualification qu'en live, plus ce que le coup a VRAIMENT apporté sur le
-  // mot à trouver — candidats réellement restés en jeu vs le meilleur coup.
+  // mot à trouver — et surtout le CONTRE-FACTUEL EXACT : on simule la
+  // continuation du bot de référence depuis l'état réel après le coup du
+  // joueur ET depuis l'état qu'aurait laissé le meilleur coup. Différence =
+  // le coût RÉEL du coup sur ce mot précis (pas une espérance).
   function construireRevue(grid) {
     if (!partie || !partie.solution) return null;
     const solution = partie.solution;
     const n = grid.attempts.length;
     const coups = [];
+    const cacheContinuations = new Map();
+    const continuationDe = (remaining, joues, essaisDeja) => {
+      if (!remaining.length) return null;
+      const cle = remaining.length + '|' + [...joues].join(',') + '|' + essaisDeja;
+      if (cacheContinuations.has(cle)) return cacheContinuations.get(cle);
+      const r = simulerBotDepuis(solution, remaining, joues, grid.k, grid.startLetter, essaisDeja);
+      cacheContinuations.set(cle, r);
+      return r;
+    };
+    let bitsJoueur = 0, bitsRef = 0;
     for (let i = 0; i < n; i++) {
+      let cheminRefApres = null;
       const avant = candidatsDe(grid, i);
       const mot = grid.attempts[i].word;
       const gagne = i === n - 1;
       if (!avant.length) {
-        coups.push({ mot, emoji: '❔', label: 'indéterminable', delta: null, apres: null, refMot: null, refApres: null, gagne });
+        coups.push({ mot, emoji: '❔', label: 'indéterminable', delta: null, apres: null, refMot: null, refApres: null, gagne, totalJoueur: null, totalRef: null, bitsJoueur: null, bitsRef: null });
         continue;
       }
       const note = evaluerCoup(mot, avant, poolDe(grid.k, grid.startLetter), grid.k, MAX_ATTEMPTS - i);
       const codeReel = feedbackCode(codeDe(mot), codeDe(solution), grid.k);
-      const apres = filtreParCode(avant, mot, codeReel, grid.k).length;
-      let refApres = null;
+      const apresListe = filtreParCode(avant, mot, codeReel, grid.k);
+      const apres = apresListe.length;
+      const bitsJ = (note && note.H !== null && note.H !== undefined) ? note.H : null;
+      if (bitsJ !== null) bitsJoueur += bitsJ;
+      let refApres = null, apresRefListe = null;
+      let totalJoueur = null, totalRef = null, bitsR = null;
       if (note && note.refMot) {
         const codeRefReel = feedbackCode(codeDe(note.refMot), codeDe(solution), grid.k);
-        refApres = filtreParCode(avant, note.refMot, codeRefReel, grid.k).length;
+        apresRefListe = filtreParCode(avant, note.refMot, codeRefReel, grid.k);
+        refApres = apresRefListe.length;
+        bitsR = (note.refH !== null && note.refH !== undefined) ? note.refH : null;
+        if (bitsR !== null) bitsRef += bitsR;
+        if (gagne) {
+          totalJoueur = n; totalRef = n;
+        } else {
+          // Contre-factuel : continuation du bot après TON coup vs après le
+          // meilleur coup. Si le meilleur coup trouvait directement le mot
+          // (feedback tout vert), la référence s'arrête à ce coup.
+          const jouesJ = new Set(grid.attempts.slice(0, i + 1).map(a => a.word));
+          const contJ = (codeReel === 3 ** grid.k - 1)
+            ? { coups: i + 1, chemin: [] }
+            : continuationDe(apresListe, jouesJ, i + 1);
+          const jouesR = new Set(grid.attempts.slice(0, i).map(a => a.word));
+          jouesR.add(note.refMot);
+          const contR = (codeRefReel === 3 ** grid.k - 1)
+            ? { coups: i + 1, chemin: [] }
+            : continuationDe(apresRefListe, jouesR, i + 1);
+          cheminRefApres = (contR && codeRefReel !== 3 ** grid.k - 1) ? contR.chemin : null;
+          totalJoueur = contJ ? contJ.coups : null;
+          totalRef = contR ? contR.coups : null;
+        }
       }
       coups.push({
         mot, emoji: note ? note.verdict.emoji : '❔', label: note ? note.verdict.label : 'indéterminable',
-        delta: note ? note.delta : null, apres, refMot: note ? note.refMot : null, refApres, gagne
+        delta: note ? note.delta : null, apres, refMot: note ? note.refMot : null, refApres,
+        gagne, totalJoueur, totalRef, bitsJoueur: bitsJ, bitsRef: bitsR,
+        cheminRef: cheminRefApres,
+        raison: note ? note.raison : null
       });
     }
     const sim = simulerBot(solution);
     const deltaTotal = coups.reduce((a, c) => a + (c.delta || 0), 0);
+    // Premier coup non gagnant = point de comparaison du coût réel total.
+    const premier = coups.find(c => !c.gagne && c.totalJoueur !== null) || null;
+    const pire = coups.reduce((a, c) => (c.delta !== null && (a === null || c.delta > a.delta)) ? c : a, null);
+    const infoPct = bitsRef > 0 ? Math.round(100 * bitsJoueur / bitsRef) : null;
     derniereRevue = {
       solution, k: grid.k, coups, joueur: n,
-      bot: sim ? sim.coups : null, cheminBot: sim ? sim.chemin : null, deltaTotal
+      bot: sim ? sim.coups : null, cheminBot: sim ? sim.chemin : null, deltaTotal,
+      totalJoueur: premier ? premier.totalJoueur : null,
+      totalRef: premier ? premier.totalRef : null,
+      pireMot: pire ? pire.mot : null, pireDelta: pire ? pire.delta : null,
+      infoPct
     };
     partie.revue = derniereRevue;
     return derniereRevue;
   }
 
+  function copierTexte(txt) {
+    try { if (typeof GM_setClipboard === 'function') { GM_setClipboard(txt); return; } } catch (e) {}
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).catch(() => {
+        const ta = document.createElement('textarea');
+        ta.value = txt; document.body.appendChild(ta); ta.select();
+        try { document.execCommand('copy'); } catch (e) {}
+        document.body.removeChild(ta);
+      });
+      return;
+    }
+    const ta = document.createElement('textarea');
+    ta.value = txt; document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+
   function texteRevue(r) {
     const lignes = [];
-    lignes.push(`🔍 Revue — « ${r.solution} » en ${r.joueur} coup(s)` +
-      (r.bot !== null ? ` (bot de référence : ${r.bot})` : ''));
+    let entete = `🔍 Revue — « ${r.solution} » en ${r.joueur} coup(s)`;
+    if (r.totalJoueur !== null && r.totalRef !== null) {
+      const ecart = r.totalJoueur - r.totalRef;
+      entete += `\n💡 Coût réel : ${r.totalJoueur} coups — le bot de référence, à ta place, trouvait en ${r.totalRef}`;
+      if (ecart > 0) entete += ` (+${ecart} coup(s) de retard)`;
+      else if (ecart === 0) entete += ' (même coût)';
+      else entete += ` (${r.totalJoueur} < ${r.totalRef} : tu as eu de la chance !)`;
+      entete += `\n📊 Information extraite : ${r.infoPct !== null ? r.infoPct + "% de l'optimal" : '?'}`;
+    } else if (r.bot !== null) {
+      entete += ` (bot de référence : ${r.bot})`;
+    }
+    lignes.push(entete);
     r.coups.forEach((c, i) => {
       if (c.delta === null && c.apres === null) {
         lignes.push(`${i + 1}. ❔ ${c.mot} — état indéterminable (mot hors dictionnaire ?)`);
         return;
       }
-      const entete = c.gagne ? '🎯 trouvé' : `${c.emoji} ${c.label}`;
+      const titre = c.gagne ? '🎯 trouvé' : `${c.emoji} ${c.label}`;
       const delta = c.delta === null ? '' : ` (${c.delta >= 0 ? '+' : ''}${c.delta.toFixed(2)})`;
-      let ligne = `${i + 1}. ${entete} — ${c.mot}${delta}`;
+      let ligne = `${i + 1}. ${titre} — ${c.mot}${delta}`;
       if (c.gagne) { lignes.push(ligne); return; }
       ligne += ` · réel : ${c.apres} candidat(s) resté(s)`;
-      if (c.refApres !== null) {
+      if (c.totalJoueur !== null && c.totalRef !== null) {
+        const e = c.totalJoueur - c.totalRef;
+        ligne += `\n   💡 au total ${c.totalJoueur} coup(s) — la référence « ${c.refMot} » donnait ${c.totalRef}`;
+        if (e > 0) {
+          ligne += ` (+${e} : ce coup t'a coûté cher)`;
+          if (c.cheminRef && c.cheminRef.length) {
+            ligne += `\n   🤖 à ta place, le bot terminait : ${c.cheminRef.join(' → ')}`;
+          }
+        }
+        else if (e === 0) ligne += ' (égal)';
+        else ligne += ` (${c.totalJoueur} < ${c.totalRef} : ce coup a PAYÉ sur ce mot — de la chance !)`;
+      } else if (c.refApres !== null) {
         if (c.refApres < c.apres) {
           const ratio = Math.max(1, Math.round(c.apres / Math.max(1, c.refApres)));
           ligne += ` — le meilleur « ${c.refMot} » n'en laissait que ${c.refApres} (${ratio}× moins)`;
@@ -738,9 +836,13 @@
           ligne += ` — mieux que le meilleur coup sur CE mot (${c.refApres})`;
         }
       }
+      if (c.bitsJoueur !== null && c.bitsRef !== null) {
+        ligne += `\n   📊 information ${c.bitsJoueur.toFixed(2)} bits vs optimal ${c.bitsRef.toFixed(2)}`;
+      }
       lignes.push(ligne);
     });
     lignes.push(`Écart total au meilleur : +${r.deltaTotal.toFixed(2)} coup(s)`);
+    if (r.pireMot && r.pireDelta > 0) lignes.push(`🔴 Coup le plus coûteux : « ${r.pireMot} » (+${r.pireDelta.toFixed(2)})`);
     if (r.cheminBot) lignes.push(`Bot : ${r.cheminBot.join(' → ')} (${r.bot} coups)`);
     return lignes.join('\n');
   }
@@ -918,6 +1020,11 @@
       afficherStats = !afficherStats;
       updatePanneau();
     }, '#3a3f5c'));
+
+    btnRow.appendChild(mkBtn('📋 Copier revue', () => {
+      if (!derniereRevue) { alert('Aucune revue disponible — trouve d\'abord un mot.'); return; }
+      copierTexte(texteRevue(derniereRevue));
+    }, '#2e86c1'));
 
     btnRow.appendChild(mkBtn('🧹 RàZ stats', () => {
       if (confirm('Remettre les statistiques de session à zéro ?')) {

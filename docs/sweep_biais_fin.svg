@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="560" font-family="monospace" font-size="12">
+<rect width="900" height="560" fill="#14161f"/>
+<text x="70" y="24" fill="#eafbef" font-size="15" font-weight="bold">Sweep du biais de fréquence — openers1only-eatt, 870 mots réels Tusmo</text>
+<line x1="70.0" y1="40" x2="70.0" y2="500" stroke="#2a2e40" stroke-width="1"/>
+<text x="70.0" y="518" fill="#9aa3b8" text-anchor="middle">0.02</text>
+<line x1="120.0" y1="40" x2="120.0" y2="500" stroke="#2a2e40" stroke-width="1"/>
+<text x="120.0" y="518" fill="#9aa3b8" text-anchor="middle">0.0225</text>
+<line x1="171.4" y1="40" x2="171.4" y2="500" stroke="#2a2e40" stroke-width="1"/>
+<text x="171.4" y="518" fill="#9aa3b8" text-anchor="middle">0.0254</text>
+<line x1="221.7" y1="40" x2="221.7" y2="500" stroke="#2a2e40" stroke-width="1"/>
+<text x="221.7" y="518" fill="#9aa3b8" text-anchor="middle">0.0286</text>
+<line x1="273.3" y1="40" x2="273.3" y2="500" stroke="#2a2e40" stroke-width="1"/>
+<text x="273.3" y="518" fill="#9aa3b8" text-anchor="middle">0.0323</text>
+<line x1="322.8" y1="40" x2="322.8" y2="500" stroke="#2a2e40" stroke-width="1"/>
+<text x="322.8" y="518" fill="#9aa3b8" text-anchor="middle">0.0363</text>
+<line x1="374.5" y1="40" x2="374.5" y2="500" stroke="#2a2e40" stroke-width="1"/>
+<text x="374.5" y="518" fill="#9aa3b8" text-anchor="middle">0.041</text>
+<line x1="424.2" y1="40" x2="424.2" y2="500" stroke="#2a2e40" stroke-width="1"/>
+<text x="424.2" y="518" fill="#9aa3b8" text-anchor="middle">0.0461</text>
+<line x1="475.3" y1="40" x2="475.3" y2="500" stroke="#2a2e40" stroke-width="1"/>
+<text x="475.3" y="518" fill="#9aa3b8" text-anchor="middle">0.052</text>
+<line x1="526.0" y1="40" x2="526.0" y2="500" stroke="#2a2e40" stroke-width="1"/>
+<text x="526.0" y="518" fill="#9aa3b8" text-anchor="middle">0.0586</text>
+<line x1="576.4" y1="40" x2="576.4" y2="500" stroke="#2a2e40" stroke-width="1"/>
+<text x="576.4" y="518" fill="#9aa3b8" text-anchor="middle">0.066</text>
+<line x1="627.2" y1="40" x2="627.2" y2="500" stroke="#2a2e40" stroke-width="1"/>
+<text x="627.2" y="518" fill="#9aa3b8" text-anchor="middle">0.0744</text>
+<line x1="678.2" y1="40" x2="678.2" y2="500" stroke="#2a2e40" stroke-width="1"/>
+<text x="678.2" y="518" fill="#9aa3b8" text-anchor="middle">0.0839</text>
+<line x1="728.7" y1="40" x2="728.7" y2="500" stroke="#2a2e40" stroke-width="1"/>
+<text x="728.7" y="518" fill="#9aa3b8" text-anchor="middle">0.0945</text>
+<line x1="779.4" y1="40" x2="779.4" y2="500" stroke="#2a2e40" stroke-width="1"/>
+<text x="779.4" y="518" fill="#9aa3b8" text-anchor="middle">0.1065</text>
+<line x1="830.0" y1="40" x2="830.0" y2="500" stroke="#2a2e40" stroke-width="1"/>
+<text x="830.0" y="518" fill="#9aa3b8" text-anchor="middle">0.12</text>
+<text x="450" y="542" fill="#9aa3b8" text-anchor="middle">biais de fréquence (coup 2+, échelle log)</text>
+<line x1="70" y1="500.0" x2="830" y2="500.0" stroke="#2a2e40" stroke-width="1"/>
+<text x="62" y="504.0" fill="#9aa3b8" text-anchor="end">2.65</text>
+<line x1="70" y1="385.0" x2="830" y2="385.0" stroke="#2a2e40" stroke-width="1"/>
+<text x="62" y="389.0" fill="#9aa3b8" text-anchor="end">2.68</text>
+<line x1="70" y1="270.0" x2="830" y2="270.0" stroke="#2a2e40" stroke-width="1"/>
+<text x="62" y="274.0" fill="#9aa3b8" text-anchor="end">2.70</text>
+<line x1="70" y1="155.0" x2="830" y2="155.0" stroke="#2a2e40" stroke-width="1"/>
+<text x="62" y="159.0" fill="#9aa3b8" text-anchor="end">2.73</text>
+<line x1="70" y1="40.0" x2="830" y2="40.0" stroke="#2a2e40" stroke-width="1"/>
+<text x="62" y="44.0" fill="#9aa3b8" text-anchor="end">2.75</text>
+<text x="18" y="270" fill="#eafbef" transform="rotate(-90 18 270)" text-anchor="middle">coups moyens (pertes = 7)</text>
+<text x="838" y="504.0" fill="#7fb0d8">0.0</text>
+<text x="838" y="389.0" fill="#7fb0d8">0.0</text>
+<text x="838" y="274.0" fill="#7fb0d8">0.0</text>
+<text x="838" y="159.0" fill="#7fb0d8">0.0</text>
+<text x="838" y="44.0" fill="#7fb0d8">0.0</text>
+<text x="886" y="270" fill="#7fb0d8" transform="rotate(90 886 270)" text-anchor="middle">décision médiane (ms)</text>
+<polyline points="70.0,164.5 120.0,171.7 171.4,155.8 221.7,158.2 273.3,159.5 322.8,172.3 374.5,177.5 424.2,180.3 475.3,169.6 526.0,176.9 576.4,176.6 627.2,158.3 678.2,132.0 728.7,137.8 779.4,148.1 830.0,138.3" fill="none" stroke="#4d9fd8" stroke-width="2" stroke-dasharray="6 4"/>
+<circle cx="70.0" cy="164.5" r="3" fill="#4d9fd8"/>
+<circle cx="120.0" cy="171.7" r="3" fill="#4d9fd8"/>
+<circle cx="171.4" cy="155.8" r="3" fill="#4d9fd8"/>
+<circle cx="221.7" cy="158.2" r="3" fill="#4d9fd8"/>
+<circle cx="273.3" cy="159.5" r="3" fill="#4d9fd8"/>
+<circle cx="322.8" cy="172.3" r="3" fill="#4d9fd8"/>
+<circle cx="374.5" cy="177.5" r="3" fill="#4d9fd8"/>
+<circle cx="424.2" cy="180.3" r="3" fill="#4d9fd8"/>
+<circle cx="475.3" cy="169.6" r="3" fill="#4d9fd8"/>
+<circle cx="526.0" cy="176.9" r="3" fill="#4d9fd8"/>
+<circle cx="576.4" cy="176.6" r="3" fill="#4d9fd8"/>
+<circle cx="627.2" cy="158.3" r="3" fill="#4d9fd8"/>
+<circle cx="678.2" cy="132.0" r="3" fill="#4d9fd8"/>
+<circle cx="728.7" cy="137.8" r="3" fill="#4d9fd8"/>
+<circle cx="779.4" cy="148.1" r="3" fill="#4d9fd8"/>
+<circle cx="830.0" cy="138.3" r="3" fill="#4d9fd8"/>
+<polyline points="70.0,186.6 120.0,180.7 171.4,192.5 221.7,222.1 273.3,239.8 322.8,222.1 374.5,222.1 424.2,222.1 475.3,233.9 526.0,216.2 576.4,216.2 627.2,192.5 678.2,174.8 728.7,174.8 779.4,174.8 830.0,174.8" fill="none" stroke="#7fe08a" stroke-width="2.5"/>
+<circle cx="70.0" cy="186.6" r="4.5" fill="#7fe08a"/>
+<circle cx="120.0" cy="180.7" r="4.5" fill="#7fe08a"/>
+<circle cx="171.4" cy="192.5" r="4.5" fill="#7fe08a"/>
+<circle cx="221.7" cy="222.1" r="4.5" fill="#7fe08a"/>
+<circle cx="273.3" cy="239.8" r="4.5" fill="#7fe08a"/>
+<circle cx="322.8" cy="222.1" r="4.5" fill="#7fe08a"/>
+<circle cx="374.5" cy="222.1" r="4.5" fill="#7fe08a"/>
+<circle cx="424.2" cy="222.1" r="4.5" fill="#7fe08a"/>
+<circle cx="475.3" cy="233.9" r="4.5" fill="#7fe08a"/>
+<circle cx="526.0" cy="216.2" r="4.5" fill="#7fe08a"/>
+<circle cx="576.4" cy="216.2" r="4.5" fill="#7fe08a"/>
+<circle cx="627.2" cy="192.5" r="4.5" fill="#7fe08a"/>
+<circle cx="678.2" cy="174.8" r="4.5" fill="#7fe08a"/>
+<circle cx="728.7" cy="174.8" r="4.5" fill="#7fe08a"/>
+<circle cx="779.4" cy="174.8" r="4.5" fill="#7fe08a"/>
+<circle cx="830.0" cy="174.8" r="4.5" fill="#7fe08a"/>
+<line x1="273.3" y1="239.8" x2="273.3" y2="40" stroke="#ffd166" stroke-width="1.5" stroke-dasharray="3 3"/>
+<text x="273.3" y="34.0" fill="#ffd166" text-anchor="middle" font-weight="bold">meilleur : biais 0.0323 → 2.708 coups (760/760, méd 0.0 ms)</text>
+<rect x="70" y="536" width="14" height="4" fill="#7fe08a"/><text x="90" y="542" fill="#eafbef">coups moyens</text>
+<rect x="220" y="536" width="14" height="4" fill="#4d9fd8"/><text x="240" y="542" fill="#eafbef">décision médiane (droite)</text>
+<circle cx="470" cy="538" r="4.5" fill="#ff6b6b"/><text x="480" y="542" fill="#eafbef">défaite(s)</text>
+</svg>
