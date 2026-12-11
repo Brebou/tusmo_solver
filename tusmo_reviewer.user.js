@@ -432,7 +432,10 @@
           else if (Math.abs(s.gainERE - refGain) <= 1e-9 && rangDe(s.mot.w) < refRang) rangRef++;
         }
       } else {
-        for (const s of scores) if (s.R < refEc - EPS) rangRef++;
+        // Même philosophie : rang STRICT à l'ouverture (coup 0), tolérance EPS
+        // ensuite où les quasi-équivalences sont réelles.
+        const tol = coup === 0 ? 1e-9 : EPS;
+        for (const s of scores) if (s.R < refEc - tol) rangRef++;
       }
     }
     let maxLoseBest = Infinity;
@@ -893,7 +896,12 @@
     // Gagné = le mot joué EST la solution (et non « dernier essai ») : en duel
     // une manche peut être PERDUE, le dernier essai n'est alors pas gagnant.
     const gagne = motJoue === partie.solution;
-    const estMeilleur = joue.R <= scan.Ebest + EPS;
+    // Tolérance d'égalité : à partir du coup 2 seulement. À l'ouverture le
+    // classement est PUR — un écart de 0.02 d'espérance y est une VRAIE
+    // différence d'information, pas du bruit de flottement (sinon tout le
+    // paquet de mots d'ouverture serré dans 0.03 devient ex æquo n°1).
+    const tolEq = i === 0 ? 1e-9 : EPS;
+    const estMeilleur = joue.R <= scan.Ebest + tolEq;
     const delta = Math.max(0, joue.R - scan.Ebest);
     const nbCandidats = remaining.length;
     const coupsApres = MAX_ATTEMPTS - i - 1;
@@ -930,7 +938,7 @@
     // nettement au classement. Sinon, au pire imprécision.
     if (perdGagne && !estMeilleur && !forcer && !manque && !gagne && delta >= SEUIL_CORRECT) verdict = GAFFE;
     const alternatives = scan.top.map(t => {
-      const estBest = t.R <= scan.Ebest + EPS;
+      const estBest = t.R <= scan.Ebest + tolEq;
       const br = estBest && nbCandidats >= 2
         && (scan.top.length >= 2 ? (t.R <= scan.top[0].R + EPS && avance >= SEUIL_BRILLANT) : true);
       const perd = t.maxLose > coupsApres;
