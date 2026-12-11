@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.6-reviewer
+// @version      0.6.7-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -696,6 +696,32 @@
     return ds ? ds.has(w) : false;
   }
 
+  // Les mots Tusmo peuvent sortir du dictionnaire embarqué (« basse-cour »,
+  // « blotti »…) : sans injection, les codes base 3 deviennent FAUX (un tiret
+  // donne un code négatif qui pourrit l'histogramme), les pools n'ont pas le
+  // mot et la simulation bot ne peut jamais trouver la solution — l'analyse
+  // entière explose. Normalisation (traits d'union, apostrophes) puis
+  // injection PONCTUELLE dans le dictionnaire et l'ensemble des solutions.
+  function normaliserMot(w) {
+    return (w || '').toLowerCase().normalize('NFD').replace(ACCENTS, '').replace(/[^a-z]/g, '');
+  }
+  function injecterSiAbsent(w, estSolution) {
+    if (!w || !/^[a-z]+$/.test(w) || w.length < 4 || w.length > 12) return false;
+    let ajoute = false;
+    const ds = dicoSet();
+    if (ds && !ds.has(w)) {
+      ds.add(w);
+      dico.push({ w, codes: Uint8Array.from(w, c => c.charCodeAt(0) - 97) });
+      poolCache.clear();
+      ajoute = true;
+    }
+    if (estSolution && solutionsSet && !solutionsSet.has(w)) {
+      solutionsSet.add(w);
+      ajoute = true;
+    }
+    return ajoute;
+  }
+
   // Fin de manche perdue : l'adversaire a trouvé — sa ligne gagnante est
   // tout verte sur son plateau.
   function motVertAdversaire(board, k, lettre) {
@@ -724,14 +750,24 @@
       }
     } catch (e) { return null; }
     const essais = [];
-    const rx = /(?:le\s+mot[^a-z\u00e0-\u00ff]{0,10}(?:était|etait)|(?:mot|myst[eè]re)\s*:|mot\s+(?:à|a)\s+trouver)[^a-z\u00e0-\u00ff]{0,14}([a-z\u00e0-\u00ff]+)/g;
+    // Les réponses à trait d'union (« basse-cour ») sont capturées ENTIÈRES :
+    // le groupe accepte les jonctions - et ', et un candidat composé est
+    // accepté sans dictionnaire (le contexte « le mot était » / <strong> est
+    // déjà une preuve forte, le dictionnaire ne le connaît pas).
+    const rx = /(?:le\s+mot[^a-z\u00e0-\u00ff]{0,10}(?:était|etait)|(?:mot|myst[eè]re)\s*:|mot\s+(?:à|a)\s+trouver)[^a-z\u00e0-\u00ff]{0,14}([a-z\u00e0-\u00ff]+(?:[-'][a-z\u00e0-\u00ff]+)*)/g;
     let m;
-    while ((m = rx.exec(txt)) !== null) essais.push(sansDiacritiques(m[1]));
-    for (const t of forts) {
-      for (const mm of t.matchAll(/[a-z\u00e0-\u00ff]{4,10}/g)) essais.push(mm[0]);
+    while ((m = rx.exec(txt)) !== null) {
+      const w = normaliserMot(m[1]);
+      if (w) essais.push({ w, brut: /[-']/.test(m[1]) });
     }
-    for (const w of essais) {
-      if (w.length === k && w[0] === lettre && motValide(w)) return w;
+    for (const t of forts) {
+      for (const mm of t.matchAll(/[a-z\u00e0-\u00ff]+(?:[-'][a-z\u00e0-\u00ff]+)*/g)) {
+        const w = normaliserMot(mm[0]);
+        if (w) essais.push({ w, brut: /[-']/.test(mm[0]) });
+      }
+    }
+    for (const { w, brut } of essais) {
+      if (w.length === k && w[0] === lettre && (motValide(w) || brut)) return w;
     }
     return null;
   }
@@ -861,6 +897,11 @@
         log(`🧩 Dernier essai récupéré depuis l'écran de fin : « ${derniere.word} » (${source.attempts.length} essai(s))`);
       }
     }
+    // Normalisation AVANT finalisation : « basse-cour » devient « bassescour »
+    // (la grille n'a que des lettres) — tous les calculs en dépendent.
+    solution = normaliserMot(solution);
+    for (const a of source.attempts) a.word = normaliserMot(a.word);
+    derniere = source.attempts[source.attempts.length - 1];
     const signature = cle + '|' + source.attempts.map(a => a.word).join(',');
     if (revues.length && revues[0].signature === signature) return;
     const trouve = derniere.word === solution;
@@ -931,12 +972,17 @@
     if (cache.has(cle)) return cache.get(cle);
     await chargerDonnees(maj);
     if (!dico) return null;
+    // Injection ponctuelle des mots hors dictionnaire AVANT tout calcul (codes,
+    // pools, simulation bot) — sinon l'analyse du coup est fausse ou explose.
+    const solNorm = normaliserMot(partie.solution);
+    for (const a of partie.attempts) injecterSiAbsent(normaliserMot(a.word), false);
+    injecterSiAbsent(solNorm, true);
     maj(`Analyse du coup ${i + 1}…`);
     await new Promise(r => setTimeout(r, 30)); // laisse le spinner s'afficher
     const pool = poolPour(partie.k, partie.lettre);
     const remaining = remainingAvant(i, partie);
     if (!remaining.length) return null;
-    const motJoue = partie.attempts[i].word;
+    const motJoue = normaliserMot(partie.attempts[i].word);
     const joue = eDuMot(motJoue, remaining, partie.k, i);
     const scan = eattTop(pool, remaining, partie.k, MAX_ATTEMPTS - i, 5, joue.R, motJoue, true);
     if (scan.Ebest === null) return null;
@@ -1580,6 +1626,9 @@
   // de l'eau.
   async function avancerBot(p, maxEtapes) {
     if (!dico || !solutionsSet) await chargerDonnees(() => {});
+    const solNorm = normaliserMot(p.solution);
+    injecterSiAbsent(solNorm, true);
+    if (solNorm) p.solution = solNorm;
     if (!p.botSim) p.botSim = { pts: [], rem: null, t: 0, fini: false };
     const sim = p.botSim;
     if (sim.fini) return;
