@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.5.1-reviewer
-// @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, 👍 bon, ✓ correct, ?! imprécision, ?? gaffe), score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
+// @version      0.6.0-reviewer
+// @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ?? gaffe), graphe live de l'espérance coup par coup (toi vs bot), score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
 // @match        *://*.tusmo.xyz/*
@@ -23,6 +23,7 @@
   const SOLUTIONS_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/mots_solutions_coeur.txt';
   const FREQ_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/fr_freq_complet.txt';
   const FREQ_URL_REPLI = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/fr_freq.txt';
+  const OUVREURS_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/ouvreurs.json';
   const MAX_PAIRS = 1000000;
   const EATT_BITS = 12;
   const BIAS_OPEN = 0.01;
@@ -52,6 +53,7 @@
   let dico = null;          // [{w, codes}] mots proposables
   let solutionsSet = null;  // Set des solutions possibles
   let freq = null;          // Map mot -> rang (1 = le plus fréquent)
+  let tableOuvreurs = null; // ouvreurs précalculés du solveur (coup 1 du bot)
   let overlayOuvert = false;
 
   let revues = [];          // 3 dernières manches (0 = la plus récente)
@@ -69,10 +71,44 @@
   function verdictDe(estMeilleur, delta, brillant) {
     if (brillant) return { glyph: '!!', label: 'Coup brillant !', cls: 'brillant' };
     if (estMeilleur) return { glyph: '★', label: 'Meilleur coup', cls: 'meilleur' };
-    if (delta < SEUIL_BON) return { glyph: '👍', label: 'Bon coup', cls: 'bon' };
-    if (delta < SEUIL_CORRECT) return { glyph: '✓', label: 'Coup correct', cls: 'correct' };
+    if (delta < SEUIL_BON) return { glyph: '✓', label: 'Bon coup', cls: 'bon' };
+    if (delta < SEUIL_CORRECT) return { glyph: '👍', label: 'Coup correct', cls: 'correct' };
     if (delta < SEUIL_IMPRECISION) return { glyph: '?!', label: 'Imprécision', cls: 'imprecision' };
     return { glyph: '??', label: 'Gaffe…', cls: 'gaffe' };
+  }
+
+  // ==================== ESPACE RÉSIDUEL EFFECTIF (ERE) ====================
+  // Nombre de mots encore CONSTRUCTIBLES avec les seules contraintes
+  // structurelles des tentatives (indépendant du dictionnaire) : pour chaque
+  // position i, l'ensemble des lettres encore permises L_i, et ERE = Π |L_i|.
+  // On le manipule en bits : bitsERE = Σ log2 |L_i| (une position verte fixée
+  // = 0 bit, une position libre = jusqu'à log2(26) ≈ 4.7 bits).
+  function bitsEREAvant(i, partie) {
+    const k = partie.k;
+    const poss = Array.from({ length: k }, () => new Set(A));
+    const verte = Array(k).fill(null);
+    for (let t = 0; t < i; t++) {
+      const a = partie.attempts[t];
+      const mot = a.word;
+      const compte = {};
+      for (let j = 0; j < k; j++) {
+        if (a.result[j] === 1) verte[j] = mot[j];
+        else compte[mot[j]] = (compte[mot[j]] || 0) + 1;
+      }
+      // Jaunes : la lettre existe mais pas ici. Absentes : retirées de TOUTES
+      // les positions non vertes. (Simplification de base : on ignore le quota
+      // exact des lettres en doublon — un H « en trop » retire H partout.)
+      for (let j = 0; j < k; j++) {
+        if (verte[j]) { poss[j] = new Set([verte[j]]); continue; }
+        if (a.result[j] === 2) poss[j].delete(mot[j]);
+      }
+      for (let j = 0; j < k; j++) {
+        if (!verte[j]) for (const c in compte) poss[j].delete(c);
+      }
+    }
+    let bits = 0;
+    for (let j = 0; j < k; j++) if (poss[j].size > 1) bits += Math.log2(poss[j].size);
+    return bits;
   }
 
   // ==================== CHARGEMENT DES DONNÉES ====================
@@ -118,6 +154,10 @@
             log('⚠️ fréquences indisponibles', e);
           }
           log(`📚 ${dico.length} mots, ${solutionsSet.size} solutions, ${freq ? freq.size : 0} fréquences`);
+          try {
+            tableOuvreurs = JSON.parse(await gmFetch(OUVREURS_URL));
+            log('🧮 Ouvreurs du solveur chargés pour la simulation bot');
+          } catch (e) { tableOuvreurs = null; log('⚠️ Ouvreurs indisponibles — bot live:', e); }
         } catch (e) {
           log('❌ chargement:', e);
           maj('Erreur de chargement — réessaie.');
@@ -540,7 +580,13 @@
     // Brillant = génie d'INFORMATION (avance écrasante sur le dauphin), pas la
     // chance de tomber sur le bon mot : un coup gagnant n'est jamais brillant
     // par lui-même (l'écran affiche déjà « coup gagnant 🎯 »).
-    const brillantJoue = estMeilleur && !gagne && nbCandidats >= 2 && avance >= SEUIL_BRILLANT;
+    // Brillant : génie d'information par avance écrasante sur le dauphin, OU
+    // génie STRUCTUREL : le mot trouvé alors que l'espace résiduel effectif
+    // restait immense (≥ 11 bits ≈ 2000+ combinaisons imaginables) et que le
+    // dictionnaire en gardait plusieurs — c'était « pas évident » à voir.
+    const bitsERE = bitsEREAvant(i, partie);
+    const brillantJoue = estMeilleur && !gagne && nbCandidats >= 2
+      && (avance >= SEUIL_BRILLANT || (bitsERE >= 11 && nbCandidats >= 5));
     const forcer = gagne && nbCandidats === 1;
     // Coup manqué : il ne restait qu'UN candidat (la solution) et ce n'est
     // pas lui qui a été joué — la victoire était là, on l'a laissée passer.
@@ -549,7 +595,7 @@
     // une gaffe est un coup qui perd la partie). Sinon, au pire imprécision.
     const GAFFE = { glyph: '??', label: 'Gaffe — la victoire n’est plus garantie', cls: 'gaffe' };
     const IMPR = { glyph: '?!', label: 'Imprécision', cls: 'imprecision' };
-    const FORCE = { glyph: '✓', label: 'Coup forcé — seul candidat possible', cls: 'correct' };
+    const FORCE = { glyph: '👍', label: 'Coup forcé — seul candidat possible', cls: 'correct' };
     const MANQUE = { glyph: '✗', label: 'Coup manqué — le seul candidat n’a pas été joué', cls: 'manque' };
     const GAGNANT = { glyph: '🎯', label: 'Coup gagnant', cls: 'meilleur' };
     let verdict = forcer ? FORCE
@@ -589,7 +635,7 @@
     }
     const res = {
       motJoue, E: joue.E, Ebest: scan.top.length ? scan.top[0].E : joue.E,
-      delta, verdict, gagne, force: forcer, perdGagne,
+      bitsERE, delta, verdict, gagne, force: forcer, perdGagne,
       alternatives, nbCandidats,
       rangE: scan.rangRef ?? 1, nbAnalyses: scan.total,
       rang: rangDe(motJoue),
@@ -730,6 +776,20 @@
   .tr-pire{margin-left:auto;font:600 12px/1.5 system-ui;color:#9aa6c8;text-align:right}
   .tr-pire b{color:#fca5a5}
 
+  .tr-graphe{margin:0 28px 6px;padding:10px 14px 6px;border-radius:16px;border:1px solid rgba(255,255,255,.08);
+    background:linear-gradient(160deg,rgba(139,92,246,.07),rgba(34,211,238,.04));}
+  .tr-graphe-legende{display:flex;align-items:center;gap:16px;font:600 10.5px/1 system-ui;color:#9aa6c8;
+    text-transform:uppercase;letter-spacing:.8px;padding:0 2px 6px}
+  .tr-graphe-legende .tr-leg-joueur{color:#22d3ee}
+  .tr-graphe-legende .tr-leg-bot{color:#a78bfa}
+  .tr-graphe-legende .tr-leg-ere{margin-left:auto;color:#5b6584;text-transform:none;letter-spacing:0}
+  .tr-graphe svg{display:block;width:100%;height:auto}
+  .tr-graphe .tr-gemoji{font-size:13px;animation:tr-pop .35s ease both;transform-box:fill-box;transform-origin:center}
+  .tr-graphe .tr-gpulse{animation:tr-gpulse 1.2s ease-in-out infinite}
+  @keyframes tr-gpulse{0%,100%{opacity:.35}50%{opacity:1}}
+  .tr-graphe .tr-gligne{stroke-dasharray:600;stroke-dashoffset:600;animation:tr-draw .7s ease forwards}
+  @keyframes tr-draw{to{stroke-dashoffset:0}}
+
   .tr-tuiles{display:flex;gap:6px;margin-bottom:4px}
   .tr-tuile{width:52px;height:52px;border-radius:10px;display:flex;align-items:center;justify-content:center;
     font:800 24px/1 monospace;text-transform:uppercase;animation:tr-pop .3s ease both}
@@ -792,6 +852,10 @@
   .tr-rangnum{width:22px}
   .tr-note{margin-top:8px;font-size:10.5px}
   .tr-rangligne{margin-top:8px;font-size:12px}
+
+  /* ---- v0.6 : graphe compact ---- */
+  .tr-graphe{margin:0 20px 4px;padding:7px 10px 4px;border-radius:13px}
+  .tr-graphe-legende{gap:12px;padding:0 2px 3px;font-size:9.5px}
   `;
 
   function badgeHTML(v, mini) {
@@ -848,6 +912,7 @@
       <div class="tr-onglets" id="tr-onglets"></div>
       <div class="tr-strip" id="tr-strip"></div>
       <div class="tr-recap" id="tr-recap"></div>
+      <div class="tr-graphe" id="tr-graphe"></div>
       <div class="tr-corps"><div class="tr-carte" id="tr-carte"></div></div>
     `;
     document.body.appendChild(overlayEl);
@@ -920,6 +985,7 @@
     majSous();
     majStrip();
     majRecap();
+    majGraphe();
     rendreCarte();
   }
 
@@ -953,6 +1019,7 @@
       carte.innerHTML = '<div class="tr-erreur">Analyse indisponible pour ce coup (mot hors dictionnaire ?).</div>';
       return;
     }
+    majGraphe();
 
     const pastilleCand = (c) => `<div class="tr-cand${c ? '' : ' nc'}" title="${c ? 'Candidat possible à ce moment' : 'Pas candidat — ne peut pas être la solution ce coup'}">${c ? 'C' : 'NC'}</div>`;
     const altLigne = (a, rang) => `
@@ -1001,9 +1068,10 @@
         ${barrePiste(largeurFreq(res.rang), 'freq')}
       </div>
       <div class="tr-rangligne">${res.rangE <= 1 ? "C'était la <b>meilleure option</b> du dictionnaire" : `<b>${res.rangE}<sup>e</sup> meilleure option</b> sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués`}</div>
+      <div class="tr-rangligne">Espace résiduel effectif avant ce coup : <b>~2<sup>${res.bitsERE.toFixed(1)}</sup> ≈ ${Math.round(2 ** res.bitsERE).toLocaleString('fr-FR')} combinaisons</b> constructibles (structure seule, hors dictionnaire)</div>
       <div class="tr-alt-titre">Top 5 des meilleures options <span>sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués</span></div>
       ${altLignes || '<div class="tr-erreur">Analyse indisponible pour ce coup.</div>'}
-      <div class="tr-note">!! brillant · ★ meilleur · 👍 bon · ✓ correct · ?! imprécision · ✗ coup manqué · ?? gaffe &nbsp;—&nbsp; <b style="color:#6ee7b7">C</b> candidat possible · <b style="color:#8a93b2">NC</b> hors candidats &nbsp;—&nbsp; barre haute : score eatt (100 % = meilleur) · barre basse : fréquence (log) · ← → pour naviguer</div>
+      <div class="tr-note">!! brillant · ★ meilleur · ✓ bon · 👍 correct · ?! imprécision · ✗ coup manqué · ?? gaffe &nbsp;—&nbsp; <b style="color:#6ee7b7">C</b> candidat possible · <b style="color:#8a93b2">NC</b> hors candidats &nbsp;—&nbsp; barre haute : score eatt (100 % = meilleur) · barre basse : fréquence (log) · ← → pour naviguer</div>
     `;
     carte.querySelector('#tr-prev').onclick = () => naviguer(-1);
     carte.querySelector('#tr-next').onclick = () => naviguer(1);
@@ -1058,27 +1126,159 @@
     `;
   }
 
+  // ==================== SIMULATION DU BOT PARFAIT ====================
+  // Indépendante du chemin du joueur : elle ne dépend QUE de la solution
+  // finale. Le bot rejoue sa propre partie — ouverture précalculée (même table
+  // que le solveur) au coup 1, puis eatt optimal, avec la garantie de fin
+  // (candidats seulement quand restants ≤ coups restants). Incrémental : chaque
+  // appel avance d'au plus maxEtapes coups, et le graphe se met à jour au fil
+  // de l'eau.
+  async function avancerBot(p, maxEtapes) {
+    if (!p.botSim) p.botSim = { pts: [], rem: null, t: 0, fini: false };
+    const sim = p.botSim;
+    if (sim.fini) return;
+    if (!sim.rem) sim.rem = poolPour(p.k, p.lettre).filter(m => solutionsSet.has(m.w));
+    const codesSol = Uint8Array.from(p.solution, c => c.charCodeAt(0) - 97);
+    let etapes = 0;
+    while (!sim.fini && sim.t < MAX_ATTEMPTS && etapes < maxEtapes) {
+      if (!sim.rem.length) break;
+      const t = sim.t;
+      const restants = MAX_ATTEMPTS - t;
+      let choix = null;
+      const ouverture = t === 0 && tableOuvreurs ? (tableOuvreurs[p.k + p.lettre] || {}).w1 : null;
+      if (ouverture) choix = ouverture;
+      else {
+        const scan = eattTop(sim.rem.length <= restants ? sim.rem : poolPour(p.k, p.lettre), sim.rem, p.k, restants, 1);
+        if (!scan.top.length) break;
+        choix = scan.top[0].mot.w;
+      }
+      sim.pts.push({ E: eDuMot(choix, sim.rem, p.k).E, mot: choix });
+      if (choix === p.solution) { sim.fini = true; break; }
+      const item = { w: choix, codes: Uint8Array.from(choix, c => c.charCodeAt(0) - 97) };
+      sim.rem = filtreParCode(sim.rem, item, feedbackCode(item.codes, codesSol, p.k), p.k);
+      sim.t++;
+      etapes++;
+      if (revues[revueIdx] === p) majGraphe();
+      await new Promise(r => setTimeout(r, 0));
+    }
+    if (sim.t >= MAX_ATTEMPTS || !sim.rem.length) sim.fini = true;
+  }
+
+  // ==================== GRAPHE LIVE : ESPÉRANCE COUP PAR COUP ====================
+  // Deux courbes qui se construisent au fil de l'analyse : l'espérance de coups
+  // RESTANTS (y compris le coup en cours) pour les mots du joueur, et pour le
+  // bot parfait — simulé en autonomie sur la solution, sans tenir compte des
+  // coups du joueur. Un coup qui n'a rien apporté se voit immédiatement
+  // : la courbe du joueur stagne alors que celle du bot plonge.
+  const COULEUR_VERDICT = { brillant: '#67e8f9', meilleur: '#6ee7b7', bon: '#6ee7b7', correct: '#a5f3fc', imprecision: '#fcd34d', manque: '#fdba74', gaffe: '#f87171' };
+  function majGraphe() {
+    const box = overlayEl && overlayEl.querySelector('#tr-graphe');
+    if (!box || !partieFinie) return;
+    const p = partieFinie;
+    const n = p.attempts.length;
+    const W = 720, H = 150, ML = 36, MR = 16, MT = 20, MB = 24;
+    const PW = W - ML - MR, PH = H - MT - MB;
+    const jPts = [];
+    for (let i = 0; i < n; i++) {
+      const a = analyses.get(i);
+      if (a && isFinite(a.E)) jPts.push({ i, E: a.E, g: a.verdict.glyph, cls: a.verdict.cls });
+    }
+    const bPts = (p.botSim && p.botSim.pts || []).filter(t => isFinite(t.E));
+    let inner = '';
+    if (jPts.length || bPts.length) {
+      const vals = [...jPts.map(t => t.E), ...bPts.map(t => t.E)].filter(isFinite);
+      let y0 = Math.min(...vals) - 0.25, y1 = Math.max(...vals) + 0.25;
+      if (y1 - y0 < 0.9) { const m = (y0 + y1) / 2; y0 = m - 0.45; y1 = m + 0.45; }
+      const X = (i) => ML + (n === 1 ? PW / 2 : i / (n - 1) * PW);
+      const Y = (v) => MT + (y1 - v) / (y1 - y0) * PH;
+      const pas = (y1 - y0) <= 1 ? 0.25 : 0.5;
+      for (let v = Math.ceil(y0 / pas) * pas; v <= y1 + 1e-9; v += pas) {
+        inner += `<line x1="${ML}" y1="${Y(v).toFixed(1)}" x2="${ML + PW}" y2="${Y(v).toFixed(1)}" stroke="rgba(255,255,255,.07)"/>` +
+          `<text x="${ML - 7}" y="${(Y(v) + 3.5).toFixed(1)}" fill="#5b6584" font-size="9.5" text-anchor="end" font-family="monospace">${v.toFixed(pas < 0.5 ? 2 : 1)}</text>`;
+      }
+      // courbe du bot : simulation autonome sur la solution (peut finir avant
+      // le joueur — dans ce cas annotation du nombre de coups du bot).
+      if (bPts.length >= 2) {
+        const db = bPts.map((t, j) => (j ? 'L' : 'M') + X(j).toFixed(1) + ',' + Y(t.E).toFixed(1)).join(' ');
+        inner += `<path d="${db}" fill="none" stroke="#a78bfa" stroke-width="1.6" stroke-dasharray="5 4" opacity=".8" class="tr-gligne"/>`;
+      }
+      for (let j = 0; j < bPts.length; j++) {
+        inner += `<circle cx="${X(j).toFixed(1)}" cy="${Y(bPts[j].E).toFixed(1)}" r="2.4" fill="#a78bfa" opacity=".9"/>`;
+      }
+      if (bPts.length) {
+        const jf = bPts.length - 1;
+        const finBot = p.botSim.fini ? `bot : ${bPts.length} coup(s)` : 'bot : simulation…';
+        inner += `<text x="${Math.min(X(jf) + 8, ML + PW).toFixed(1)}" y="${(Y(bPts[jf].E) - 6).toFixed(1)}" fill="#a78bfa" font-size="9.5" font-weight="700">${finBot}</text>`;
+      }
+      // aire sous la courbe du joueur (dégradé discret)
+      if (jPts.length >= 2) {
+        const aire = jPts.map((t, j) => (j ? 'L' : 'M') + X(t.i).toFixed(1) + ',' + Y(t.E).toFixed(1)).join(' ') +
+          ` L${X(jPts[jPts.length - 1].i).toFixed(1)},${MT + PH} L${X(jPts[0].i).toFixed(1)},${MT + PH} Z`;
+        inner += `<path d="${aire}" fill="url(#tr-grad-joueur)" stroke="none" opacity=".85"/>`;
+      }
+      // courbe du joueur, pleine cyan
+      if (jPts.length >= 2) {
+        const dj = jPts.map((t, j) => (j ? 'L' : 'M') + X(t.i).toFixed(1) + ',' + Y(t.E).toFixed(1)).join(' ');
+        inner += `<path d="${dj}" fill="none" stroke="#22d3ee" stroke-width="2.4" class="tr-gligne"/>`;
+      }
+      for (const t of jPts) {
+        const coul = COULEUR_VERDICT[t.cls] || '#22d3ee';
+        inner += `<circle cx="${X(t.i).toFixed(1)}" cy="${Y(t.E).toFixed(1)}" r="3.4" fill="#0b0e1a" stroke="${coul}" stroke-width="2"/>` +
+          `<text class="tr-gemoji" x="${X(t.i).toFixed(1)}" y="${(Y(t.E) - 7).toFixed(1)}" text-anchor="middle">${t.g}</text>`;
+      }
+      for (let i = 0; i < n; i++) {
+        inner += `<text x="${X(i).toFixed(1)}" y="${H - 8}" fill="#5b6584" font-size="9.5" text-anchor="middle" font-family="monospace">#${i + 1}</text>` +
+          `<text x="${X(i).toFixed(1)}" y="${H - 17}" fill="#3f4763" font-size="7.5" text-anchor="middle" font-family="monospace">${p.attempts[i].word}</text>`;
+      }
+      const faits = jPts.length;
+      if (faits < n || (p.botSim && !p.botSim.fini)) {
+        inner += `<text class="tr-gpulse" x="${W - MR}" y="13" fill="#8b5cf6" font-size="10" text-anchor="end" font-weight="700">analyse ${faits}/${n}…</text>`;
+      }
+    } else {
+      inner = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#5b6584" font-size="12" class="tr-gpulse">la courbe se construit ici, coup après coup…</text>`;
+    }
+    box.innerHTML = `
+      <div class="tr-graphe-legende">
+        <span class="tr-leg-joueur">— toi</span>
+        <span class="tr-leg-bot">‥ bot parfait (simulation sur la solution)</span>
+        <span class="tr-leg-ere">ordonnée : coups attendus dès ce coup</span>
+      </div>
+      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
+        <defs><linearGradient id="tr-grad-joueur" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#22d3ee" stop-opacity=".16"/>
+          <stop offset="1" stop-color="#22d3ee" stop-opacity="0"/>
+        </linearGradient></defs>
+        ${inner}
+      </svg>`;
+  }
+
   // Auto-analyse de tous les coups en arrière-plan : le strip et le récap se
   // remplissent progressivement pendant que le joueur lit le premier coup.
   let analyseToken = 0;
   async function analyseAuto(tok) {
     // Analyse toutes les revues en mémoire, chacune dans SON cache — un
     // changement d'onglet en cours d'analyse ne corrompt plus les résultats.
+    // La simulation du bot avance d'un coup à chaque coup du joueur analysé :
+    // les deux courbes du graphe se construisent en même temps.
     for (const p of revues) {
       for (let i = 0; i < p.attempts.length; i++) {
         if (tok !== analyseToken || !overlayEl) return;
-        if (p.analyses.has(i)) continue;
-        await analyserCoup(i, p, () => {});
+        if (!p.analyses.has(i)) await analyserCoup(i, p, () => {});
         if (tok !== analyseToken || !overlayEl) return;
-        if (revues[revueIdx] === p) { majStrip(); majRecap(); }
+        await avancerBot(p, 1);
+        if (tok !== analyseToken || !overlayEl) return;
+        if (revues[revueIdx] === p) { majStrip(); majRecap(); majGraphe(); }
       }
+      await avancerBot(p, Infinity);
+      if (tok !== analyseToken || !overlayEl) return;
+      if (revues[revueIdx] === p) majGraphe();
     }
   }
 
   // Hook de debug/test (comme __TS_DEBUG du solveur) : permet de piloter le
   // moteur depuis la console ou depuis un harnais Node.
   window.__TR_DEBUG = {
-    eattTop, eDuMot, feedbackCode, poolPour, remainingAvant, analyserCoup,
+    eattTop, eDuMot, feedbackCode, poolPour, remainingAvant, analyserCoup, bitsEREAvant, avancerBot,
     injecter(mots, sols, frq) {
       dico = mots.map(w => ({ w, codes: Uint8Array.from(w, c => c.charCodeAt(0) - 97) }));
       solutionsSet = new Set(sols);
