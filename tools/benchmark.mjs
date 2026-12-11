@@ -51,7 +51,7 @@ function mulberry32(seed) {
 }
 
 function parseArgs(argv) {
-  const args = { list: 'coeur', solList: null, n: 200, algos: 'current,eatt,openers1-eatt', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, out: null, bits: 12, freq: true, trace: false, freqBias: null, biasOpen: 0.01, biasMid: 0.1, priorAlpha: 0.5, warmup: 15 };
+  const args = { list: 'coeur', solList: null, n: 200, algos: 'current,eatt,openers1-eatt', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, out: null, bits: 12, freq: true, trace: false, freqBias: null, biasOpen: 0.01, biasMid: 0.1, biasSched: null, biasEnd: null, priorAlpha: 0.5, warmup: 15 };
   for (let i = 2; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === '--list') args.list = argv[++i];
@@ -66,9 +66,12 @@ function parseArgs(argv) {
     else if (flag === '--out') args.out = argv[++i];
     else if (flag === '--bits') args.bits = parseFloat(argv[++i]);
     else if (flag === '--no-freq') args.freq = false;
+    else if (flag === '--freq-file') args.freqFile = argv[++i]; // data/fr_freq_complet.txt par défaut
     else if (flag === '--freq-bias') args.freqBias = parseFloat(argv[++i]); // null = programme dynamique
     else if (flag === '--bias-open') args.biasOpen = parseFloat(argv[++i]);
     else if (flag === '--bias-mid') args.biasMid = parseFloat(argv[++i]);
+    else if (flag === '--bias-sched') args.biasSched = argv[++i]; // "b1,b2,b3,b4,b5,b6" par coup
+    else if (flag === '--bias-end') args.biasEnd = argv[++i];     // "B:N" — biais B quand restants <= N
     else if (flag === '--prior-alpha') args.priorAlpha = parseFloat(argv[++i]);
     else if (flag === '--warmup') args.warmup = parseInt(argv[++i], 10);
     else if (flag === '--limit') args.limit = parseInt(argv[++i], 10); // sous-ensemble du fichier --solutions
@@ -96,9 +99,9 @@ function chargerMots(chemin) {
   return uniques.map(w => ({ w, codes: Uint8Array.from(w, c => c.charCodeAt(0) - 97) }));
 }
 
-function chargerFreq(actif) {
+function chargerFreq(actif, fichier) {
   if (!actif) return null;
-  const chemin = path.join(RACINE, 'data', 'fr_freq.txt');
+  const chemin = fichier ? path.resolve(RACINE, fichier) : path.join(RACINE, 'data', 'fr_freq_complet.txt');
   if (!fs.existsSync(chemin)) return null;
   const freq = new Map();
   fs.readFileSync(chemin, 'utf8').split(/\r?\n/).forEach((ligne, i) => {
@@ -279,11 +282,17 @@ const TOUT_VERT = null; // calculé par appel selon k
 let FREQ_BIAS = null;
 let BIAS_OPEN = 0.01;
 let BIAS_MID = 0.1;
+let BIAS_SCHED = null; // programme par coup : [b1..b6] (coup 1 = ouverture)
+let BIAS_END = null;   // boost fin de partie : { b, n } — biais b quand |restants| <= n
 
-function biaisDeFreq(attemptsLeft) {
-  if (FREQ_BIAS !== null) return FREQ_BIAS;
+function biaisDeFreq(attemptsLeft, nbRemaining) {
   const coup = MAX_ATTEMPTS - attemptsLeft;
-  return coup <= 0 ? BIAS_OPEN : BIAS_MID;
+  let b;
+  if (BIAS_SCHED) b = BIAS_SCHED[Math.min(coup, BIAS_SCHED.length - 1)];
+  else if (FREQ_BIAS !== null) b = FREQ_BIAS;
+  else b = coup <= 0 ? BIAS_OPEN : BIAS_MID;
+  if (BIAS_END && nbRemaining !== undefined && nbRemaining <= BIAS_END.n) b = BIAS_END.b;
+  return b;
 }
 
 // Prior bayésien de fréquence : poids d'une solution de rang r (1 = la plus
@@ -314,7 +323,7 @@ function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99, c
   // jusqu'à (1 + biais) ×, celui du mot le plus fréquent encore possible
   // reste à 1 × — les mots fréquents sont favorisés sans changer l'ordre des
   // écarts d'information dominants.
-  const biais = biaisDeFreq(attemptsLeft);
+  const biais = biaisDeFreq(attemptsLeft, N);
   let rangBest = Infinity;
   if (freq && biais > 0) {
     for (const s of remaining) {
@@ -504,6 +513,23 @@ const STRATEGIES = {
       return eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, algoCfg);
     },
   },
+  'openers1-noguarantee': {
+    // Comme openers1-eatt mais sans la restriction de garantie (isole son apport,
+    // ouvreurs fixes au coup 1 comme en production).
+    cfg: { guarantee: false },
+    pick: ({ pool, remaining, attempts, attemptsLeft, k, maxPairs, bits, freq, algoCfg, lettre, dernierCode }) => {
+      if (attempts.length === 0) {
+        const w1 = motDeTable(TABLE_OUVREURS, k, lettre, pool);
+        if (w1) return w1;
+        return heuristicWord(pool, remaining, k);
+      }
+      if (attempts.length === 1 && dernierCode !== null) {
+        const w2 = motDeClasse(TABLE_OUVREURS, k, lettre, dernierCode, pool);
+        if (w2) return w2;
+      }
+      return eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, algoCfg);
+    },
+  },
   'openers1-eatt': {
     // 1er coup : ouverture précalculée (coût nul). 2e coup : mot précalculé si la
     // classe de feedback est une des 10 plus probables (décision à coût nul),
@@ -625,12 +651,14 @@ async function main() {
   if (TABLE_OUVREURS) console.error(`Ouvreurs précalculés : ${Object.keys(TABLE_OUVREURS).length} (k,lettre)`);
   else if (args.algos.includes('openers2')) console.error('⚠️ data/ouvreurs.json absent → openers2 retombera sur entropy');
 
-  const freq = chargerFreq(args.freq);
+  const freq = chargerFreq(args.freq, args.freqFile);
   if (freq) console.error(`Fréquences : ${freq.size} mots (départage des quasi-ex æquo)`);
   const opts = { maxPairs: args.maxPairs, bits: args.bits, freq, priorAlpha: args.priorAlpha };
   FREQ_BIAS = args.freqBias;
   BIAS_OPEN = args.biasOpen;
   BIAS_MID = args.biasMid;
+  BIAS_SCHED = args.biasSched ? args.biasSched.split(',').map(parseFloat) : null;
+  BIAS_END = args.biasEnd ? (() => { const i = args.biasEnd.indexOf(':'); return { b: parseFloat(args.biasEnd.slice(0, i)), n: parseFloat(args.biasEnd.slice(i + 1)) }; })() : null;
 
   const algoNoms = args.algos.split(',').map(s => s.trim()).filter(Boolean);
   const inconnus = algoNoms.filter(a => !STRATEGIES[a]);
@@ -668,6 +696,7 @@ async function main() {
   }
   const tGlobal = performance.now() - tGlobal0;
 
+  if (args.freq) args.freqFile = args.freqFile || path.join('data', 'fr_freq_complet.txt');
   const rapport = { parametres: args, liste: chemin, solListe: cheminSol, nbSolutions: solutions.length, resultats: {} };
   console.log(`\n${solutions.length} mots à résoudre${args.solutions ? ' (rejoués)' : ` (graine ${args.seed})`} — guesses ${path.basename(chemin)}${cheminSol ? ` / candidats ${path.basename(cheminSol)}` : ''}\n`);
   const lignesTableau = [];

@@ -36718,6 +36718,7 @@ beauferie
 beauferies
 beaufitude
 beaufitudes
+beaufort
 beaufs
 beaujolais
 beaujolaise
@@ -39357,6 +39358,7 @@ bifocal
 bifocale
 bifocales
 bifocaux
+bifoliole
 bifonctionnel
 bifonctionnelle
 bifonctionnelles
@@ -42531,6 +42533,7 @@ bleutez
 bleutiez
 bleutions
 bleutons
+blind
 blinda
 blindage
 blindages
@@ -47618,6 +47621,7 @@ branchu
 branchue
 branchues
 branchus
+brand
 brandade
 brandades
 brande
@@ -48284,6 +48288,7 @@ breloques
 breme
 bremes
 brens
+brent
 bresil
 bresilien
 bresilienne
@@ -51005,6 +51010,7 @@ bufflon
 bufflonne
 bufflonnes
 bufflons
+buggerons
 buggies
 buggy
 buggys
@@ -54831,6 +54837,8 @@ camassiez
 camassions
 camat
 camates
+cambasses
+cambee
 cambiaire
 cambiaires
 cambial
@@ -55713,6 +55721,7 @@ canifs
 canin
 canine
 canines
+caninette
 canins
 canions
 canisse
@@ -68526,6 +68535,7 @@ christianophobie
 christianophobies
 christique
 christiques
+christmas
 christocentrisme
 christocentrismes
 christologie
@@ -69527,6 +69537,7 @@ cipolin
 cipolins
 cippe
 cippes
+ciprieres
 cira
 cirage
 cirages
@@ -72032,6 +72043,7 @@ cliquassions
 cliquat
 cliquates
 clique
+cliquee
 cliquent
 cliquer
 cliquera
@@ -87683,6 +87695,7 @@ coresponsable
 coresponsables
 coriace
 coriaces
+coriacite
 coriandre
 coriandres
 coricide
@@ -96478,6 +96491,7 @@ daimios
 daims
 daine
 daines
+daiquiri
 dais
 dakat
 dalailama
@@ -114792,6 +114806,7 @@ deloges
 delogez
 delogiez
 delogions
+deloguees
 deloqua
 deloquai
 deloquaient
@@ -149298,6 +149313,7 @@ ecoeurez
 ecoeuriez
 ecoeurions
 ecoeurons
+ecogardes
 ecogeste
 ecogestes
 ecohabitat
@@ -151092,6 +151108,7 @@ educative
 educatives
 educatrice
 educatrices
+eduenne
 edulcora
 edulcorai
 edulcoraient
@@ -157487,6 +157504,7 @@ eminatie
 eminaties
 eminatis
 eminca
+emincage
 emincai
 emincaient
 emincais
@@ -183014,6 +183032,7 @@ examinions
 examinons
 examole
 examoles
+exams
 exanewton
 exanewtons
 exanthemateuse
@@ -192806,6 +192825,7 @@ finlandisons
 finnois
 finnoise
 finnoises
+finns
 fins
 finslerienne
 finsleriennes
@@ -209541,6 +209561,7 @@ gourassiez
 gourassions
 gourat
 gourates
+gourbets
 gourbi
 gourbis
 gourd
@@ -242578,6 +242599,7 @@ lamprillon
 lamprillons
 lamproie
 lamproies
+lampsane
 lampyre
 lampyres
 lanca
@@ -243986,6 +244008,7 @@ lecherait
 lecheras
 lecherent
 lecherez
+lecheries
 lecheriez
 lecherions
 lecherons
@@ -247522,6 +247545,7 @@ lobes
 lobez
 lobiez
 lobions
+lobis
 lobons
 lobotomie
 lobotomies
@@ -253316,6 +253340,7 @@ manitou
 manitous
 manivelle
 manivelles
+mannala
 manne
 mannequin
 mannequina
@@ -267609,6 +267634,7 @@ moteur
 moteurs
 motif
 motifs
+motiles
 motilite
 motilites
 motion
@@ -273809,7 +273835,9 @@ niangons
 niant
 niaouli
 niaoulis
+niaquas
 niaque
+niaquer
 niaques
 nias
 niasse
@@ -278126,6 +278154,7 @@ odoriferant
 odoriferante
 odoriferantes
 odoriferants
+odorises
 odorologie
 odorologies
 odyssee
@@ -286259,6 +286288,7 @@ paquetages
 paquete
 paquetee
 paquetees
+paqueter
 paquetes
 paqueteur
 paqueteurs
@@ -291310,6 +291340,7 @@ pedopsychologue
 pedopsychologues
 pedum
 pedums
+pedzes
 pedzouille
 pedzouilles
 peeling
@@ -292598,6 +292629,7 @@ peotte
 peottes
 pep
 pepe
+pepees
 pepere
 peperes
 peperin
@@ -328618,6 +328650,7 @@ reboostez
 reboostiez
 reboostions
 reboostons
+reboote
 rebord
 reborda
 rebordai
@@ -330958,6 +330991,7 @@ reclusion
 reclusionnaire
 reclusionnaires
 reclusions
+reclusses
 recoda
 recodage
 recodages
@@ -358082,6 +358116,7 @@ rhodite
 rhodites
 rhodium
 rhodiums
+rhodo
 rhodochrosite
 rhodochrosites
 rhododendron
@@ -364894,6 +364929,7 @@ sambos
 samedi
 samedis
 sames
+samis
 samit
 samits
 samizdat
@@ -370338,6 +370374,7 @@ senorita
 senoritas
 senors
 sens
+sensas
 sensass
 sensation
 sensationnalisme
@@ -382179,6 +382216,7 @@ sublingual
 sublinguale
 sublinguales
 sublinguaux
+sublons
 subluminique
 subluminiques
 sublunaire
@@ -389635,6 +389673,7 @@ suzeraines
 suzerainete
 suzerainetes
 suzerains
+suzette
 svastika
 svastikas
 svelte
@@ -394228,6 +394267,7 @@ teinturieres
 teinturiers
 tejus
 tek
+tekes
 teks
 tel
 telamon
@@ -400239,6 +400279,7 @@ toperont
 topes
 topette
 topettes
+topeuses
 topez
 tophet
 tophets
