@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.5-reviewer
+// @version      0.6.6-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -896,12 +896,10 @@
     // Gagné = le mot joué EST la solution (et non « dernier essai ») : en duel
     // une manche peut être PERDUE, le dernier essai n'est alors pas gagnant.
     const gagne = motJoue === partie.solution;
-    // Tolérance d'égalité : à partir du coup 2 seulement. À l'ouverture le
-    // classement est PUR — un écart de 0.02 d'espérance y est une VRAIE
-    // différence d'information, pas du bruit de flottement (sinon tout le
-    // paquet de mots d'ouverture serré dans 0.03 devient ex æquo n°1).
-    const tolEq = i === 0 ? 1e-9 : EPS;
-    const estMeilleur = joue.R <= scan.Ebest + tolEq;
+    // VERDICT : EPS (0.03) partout — un coup dans les 3 % du meilleur EST un
+    // meilleur coup, à l'ouverture comme ensuite. C'est le RANG qui reste
+    // strict à l'ouverture (fait dans eattTop), pas la cote.
+    const estMeilleur = joue.R <= scan.Ebest + EPS;
     const delta = Math.max(0, joue.R - scan.Ebest);
     const nbCandidats = remaining.length;
     const coupsApres = MAX_ATTEMPTS - i - 1;
@@ -927,7 +925,7 @@
     // une gaffe est un coup qui perd la partie). Sinon, au pire imprécision.
     const GAFFE = { glyph: '??', label: 'Gaffe — la victoire n’est plus garantie', cls: 'gaffe' };
     const IMPR = { glyph: '?!', label: 'Imprécision', cls: 'imprecision' };
-    const FORCE = { glyph: '□', label: 'Coup forcé — seul candidat possible, et tu l\'as trouvé', cls: 'correct' };
+    const FORCE = { glyph: '🧩', label: 'Coup forcé — seul candidat possible, et tu l\'as trouvé', cls: 'correct' };
     const MANQUE = { glyph: '\u2717\uFE0E', label: 'Coup manqué — le seul candidat n’a pas été joué', cls: 'manque' };
     const GAGNANT = { glyph: '🎯', label: 'Coup gagnant', cls: 'meilleur' };
     let verdict = forcer ? FORCE
@@ -938,7 +936,7 @@
     // nettement au classement. Sinon, au pire imprécision.
     if (perdGagne && !estMeilleur && !forcer && !manque && !gagne && delta >= SEUIL_CORRECT) verdict = GAFFE;
     const alternatives = scan.top.map(t => {
-      const estBest = t.R <= scan.Ebest + tolEq;
+      const estBest = t.R <= scan.Ebest + EPS;
       const br = estBest && nbCandidats >= 2
         && (scan.top.length >= 2 ? (t.R <= scan.top[0].R + EPS && avance >= SEUIL_BRILLANT) : true);
       const perd = t.maxLose > coupsApres;
@@ -1443,7 +1441,7 @@
         </div>
         ${pastilleCand(res.candJoue)}
         </div>
-        <div class="tr-delta ${res.verdict.cls}">Δ ${res.delta.toFixed(2)}</div>
+        <div class="tr-delta ${res.verdict.cls}" title="Précision du coup : 100 % au top 1, étalée linéairement par écart au meilleur">Δ ${res.delta.toFixed(2)} · ${Math.round(precisionCoup(res.verdict.cls, res.delta))}%</div>
       </div>
       <div class="tr-bloc">
         <div class="tr-barre-titre"><b>Score eatt</b><span>${res.E.toFixed(2)} coups attendus (meilleur : ${res.Ebest.toFixed(2)})</span></div>
@@ -1456,7 +1454,7 @@
       <div class="tr-rangligne">${res.rangE <= 1 ? "C'était la <b>meilleure option</b> du dictionnaire" : `<b>${res.rangE}<sup>e</sup> meilleure option</b> sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués`}</div>
       <div class="tr-alt-titre">Top 5 des meilleures options <span>sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués</span></div>
       ${altLignes || '<div class="tr-erreur">Analyse indisponible pour ce coup.</div>'}
-      <div class="tr-note">!! brillant · ★ meilleur · \u2713\uFE0E bon · 👍 correct · □ forcé (trouvé, seul candidat) · ?! imprécision · \u2717\uFE0E coup manqué · ?? gaffe &nbsp;—&nbsp; <b style="color:#6ee7b7">C</b> candidat possible · <b style="color:#8a93b2">NC</b> hors candidats (bonus de classement à partir du coup 2 seulement) &nbsp;—&nbsp; à score égal, départage par les lettres éliminées (pondérées fréquence) &nbsp;—&nbsp; barre haute : score eatt · barre basse : fréquence (log) · ← → pour naviguer</div>
+      <div class="tr-note">!! brillant · ★ meilleur · \u2713\uFE0E bon · 👍 correct · 🧩 forcé (trouvé, seul candidat) · ?! imprécision · \u2717\uFE0E coup manqué · ?? gaffe &nbsp;—&nbsp; <b style="color:#6ee7b7">C</b> candidat possible · <b style="color:#8a93b2">NC</b> hors candidats (bonus de classement à partir du coup 2 seulement) &nbsp;—&nbsp; à score égal, départage par les lettres éliminées (pondérées fréquence) &nbsp;—&nbsp; barre haute : score eatt · barre basse : fréquence (log) · ← → pour naviguer</div>
     `;
     carte.querySelector('#tr-prev').onclick = () => naviguer(-1);
     carte.querySelector('#tr-next').onclick = () => naviguer(1);
@@ -1484,7 +1482,26 @@
     });
   }
 
-  const POINTS_VERDICT = { brillant: 100, meilleur: 97, bon: 88, correct: 74, imprecision: 48, manque: 32, gaffe: 15 };
+  // Précision CONTINUE d'un coup, étalée par SCORE (delta au meilleur) et non
+  // par classement : tous les mots au même delta reçoivent le même pourcentage.
+  // Paliers alignés sur les cotes : top 1 = 100, meilleur 96–100, bon 85–95,
+  // correct 70–85, imprécision 40–70 ; manqué et gaffe gardent un plancher.
+  function precisionCoup(cls, delta) {
+    if (cls === 'brillant') return 100;
+    if (cls === 'manque') return 32;
+    if (cls === 'gaffe') return 15;
+    const d = Math.max(0, delta);
+    const paliers = [
+      { jusqu: EPS, haut: 100, bas: 96 },
+      { jusqu: SEUIL_BON, haut: 95, bas: 85 },
+      { jusqu: SEUIL_CORRECT, haut: 85, bas: 70 },
+      { jusqu: SEUIL_IMPRECISION, haut: 70, bas: 40 },
+    ];
+    for (const p of paliers) {
+      if (d <= p.jusqu) return p.haut - (p.haut - p.bas) * d / p.jusqu;
+    }
+    return 40;
+  }
 
   function majRecap() {
     if (!overlayEl || !partieFinie) return;
@@ -1496,7 +1513,7 @@
       const a = analyses.get(i);
       if (!a) continue;
       done++;
-      sum += POINTS_VERDICT[a.verdict.cls] || 0;
+      sum += precisionCoup(a.verdict.cls, a.delta);
     }
     const precision = done ? Math.round(sum / done) : null;
     box.innerHTML = `
@@ -1734,6 +1751,7 @@
     eattTop, eDuMot, feedbackCode, poolPour, remainingAvant, analyserCoup, bitsEREAvant, avancerBot,
     etatERE, gainERE, ereGainMot,
     aFreq: (w) => (freq ? freq.has(w) : false),
+    precisionCoup,
     lireGrilleDuel, motVertAdversaire, trouverSolutionDOM, choisirPlateauJoueur, lireGrillePlateau,
     injecter(mots, sols, frq) {
       dico = mots.map(w => ({ w, codes: Uint8Array.from(w, c => c.charCodeAt(0) - 97) }));
