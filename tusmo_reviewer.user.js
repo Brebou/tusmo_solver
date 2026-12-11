@@ -407,6 +407,8 @@
 
   // ==================== DÉTECTION DE FIN DE MANCHE ====================
   function surveiller() {
+    assurerCSS();
+    creerLanceur();
     if (overlayOuvert) return;
     let grid;
     try { grid = readGrid(); } catch (e) { return; }
@@ -684,7 +686,6 @@
     overlayEl = document.createElement('div');
     overlayEl.className = 'tr-overlay';
     overlayEl.innerHTML = `
-      <style>${CSS}</style>
       <div class="tr-head">
         <div>
           <div class="tr-titre">🔍 Revue de partie</div>
@@ -894,7 +895,18 @@
   }
 
   // ==================== INIT ====================
-  async function init() {
+  // CSS et lanceur sont (ré)attachés à chaque passage de surveiller : une SPA
+  // qui reconstruit le body/head les retirerait sinon, sans retour.
+  function assurerCSS() {
+    if (document.getElementById('tr-style')) return;
+    const style = document.createElement('style');
+    style.id = 'tr-style';
+    style.textContent = CSS;
+    document.head.appendChild(style);
+  }
+
+  function creerLanceur() {
+    if (document.getElementById('tr-lanceur')) return;
     const lanceur = document.createElement('div');
     lanceur.className = 'tr-lanceur';
     lanceur.id = 'tr-lanceur';
@@ -908,7 +920,12 @@
       ouvrirOverlay();
     };
     document.body.appendChild(lanceur);
+    mettreAJourLanceur(!!partieFinie);
+  }
 
+  async function init() {
+    assurerCSS();
+    creerLanceur();
     let timer = null;
     new MutationObserver(() => {
       clearTimeout(timer);
