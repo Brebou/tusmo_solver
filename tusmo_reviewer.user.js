@@ -752,6 +752,42 @@
     return null;
   }
 
+  // Dernier mot d'un duel râté par le polling : la partie se finit INSTANTANÉMENT
+  // au dernier mot posé (victoire ou 6ᵉ essai), la vue bascule sur l'écran de
+  // résultat avant le prochain passage (1500 ms) — le tampon garde alors n−1
+  // essais. L'écran de fin (récap « Moi ») porte TOUTES les lignes validées,
+  // lettres et couleurs comprises : on relit tous les plateaux visibles et on
+  // garde celui qui prolonge le tampon sans le contredire (même préfixe
+  // d'essais). Préférence : la ligne finale qui EST la solution, sinon le
+  // plateau le plus long (l'adversaire gagnant en 3 a forcément moins de
+  // lignes qu'un joueur allé au bout).
+  function completerTampon(k, lettre, bufAttempts, solution) {
+    let boards = [];
+    try {
+      const cells = collectCells();
+      boards = cells.length ? buildBoards(cells) : [];
+    } catch (e) { return null; }
+    let best = null;
+    for (const b of boards) {
+      const g = lireGrillePlateau(b);
+      if (g.k !== k || g.startLetter !== lettre) continue;
+      if (g.attempts.length <= bufAttempts.length) continue;
+      let coherent = true;
+      for (let i = 0; i < bufAttempts.length; i++) {
+        if (bufAttempts[i].word !== g.attempts[i].word) { coherent = false; break; }
+      }
+      if (!coherent) continue;
+      if (!best) { best = g; continue; }
+      const gFini = g.attempts[g.attempts.length - 1].word === solution;
+      const bFini = best.attempts[best.attempts.length - 1].word === solution;
+      if (g.attempts.length > best.attempts.length
+        || (g.attempts.length === best.attempts.length && gFini && !bFini)) {
+        best = g;
+      }
+    }
+    return best;
+  }
+
   function readGrid() {
     const cells = collectCells();
     if (!cells.length) return null;
@@ -790,7 +826,7 @@
       }
     }
     const buf = (mancheBuf && mancheBuf.attempts.length) ? mancheBuf : null;
-    const source = buf ? buf : (lu && lu.attempts.length ? lu : null);
+    let source = buf ? buf : (lu && lu.attempts.length ? lu : null);
     if (!source) return;
     const cle = source.k + source.lettre;
     if (cle !== derniereCle || source.attempts.length < dernierNbEssais) {
@@ -799,7 +835,7 @@
       return;
     }
     dernierNbEssais = source.attempts.length;
-    const derniere = source.attempts[source.attempts.length - 1];
+    let derniere = source.attempts[source.attempts.length - 1];
     // Fin de manche : en duel le joueur peut PERDRE (adversaire plus rapide,
     // 6 essais épuisés, temps écoulé) — la dernière ligne n'est alors pas
     // toute verte et la solution se trouve ailleurs : ligne verte du plateau
@@ -814,6 +850,17 @@
       if (!solution) solution = trouverSolutionDOM(source.k, source.lettre);
     }
     if (!solution) return;
+    // Fin de duel instantanée : le dernier essai validé n'a peut-être jamais
+    // été vu par le polling — l'écran de fin le porte, on complète le tampon.
+    if (buf && derniere.word !== solution) {
+      const complet = completerTampon(source.k, source.lettre, source.attempts, solution);
+      if (complet) {
+        mancheBuf.attempts = complet.attempts.map(a => ({ word: a.word, result: a.result }));
+        source = mancheBuf;
+        derniere = source.attempts[source.attempts.length - 1];
+        log(`🧩 Dernier essai récupéré depuis l'écran de fin : « ${derniere.word} » (${source.attempts.length} essai(s))`);
+      }
+    }
     const signature = cle + '|' + source.attempts.map(a => a.word).join(',');
     if (revues.length && revues[0].signature === signature) return;
     const trouve = derniere.word === solution;
@@ -1752,7 +1799,7 @@
     etatERE, gainERE, ereGainMot,
     aFreq: (w) => (freq ? freq.has(w) : false),
     precisionCoup,
-    lireGrilleDuel, motVertAdversaire, trouverSolutionDOM, choisirPlateauJoueur, lireGrillePlateau,
+    lireGrilleDuel, motVertAdversaire, trouverSolutionDOM, choisirPlateauJoueur, lireGrillePlateau, completerTampon,
     injecter(mots, sols, frq) {
       dico = mots.map(w => ({ w, codes: Uint8Array.from(w, c => c.charCodeAt(0) - 97) }));
       solutionsSet = new Set(sols);
