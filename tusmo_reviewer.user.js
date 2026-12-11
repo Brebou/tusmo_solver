@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.1-reviewer
+// @version      0.6.2-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -35,6 +35,15 @@
   // affiché, qui reste E pur). Un non-candidat doit apporter ~0.15 coup de
   // moins en espérance pour passer devant — boost, pas punition.
   const BONUS_CAND = 0.15;
+  // Fréquences des lettres du français (texte courant, % classiques, lettres
+  // non accentuées) : éliminer un E ou un A est un gain massif, éliminer un
+  // X, un W ou un Z ne retire presque rien. Normalisé à 1 dans le code.
+  const FREQ_LETTRES = [8.13, 0.93, 3.38, 3.67, 16.06, 1.06, 0.97, 0.86, 7.56, 0.51, 0.29, 5.52,
+    2.96, 7.36, 5.29, 2.92, 1.35, 6.68, 8.08, 7.22, 5.96, 1.31, 0.05, 0.04, 3.06, 0.39];
+  // Départage structurel : à score égal, on regarde la masse de lettres
+  // (pondérée fréquence) que le coup élimine en espérance. Calculé sur la tête
+  // du classement seulement (coût borné).
+  const TOP_ERE = 64;
   // Avance d'espérance sur le 2e choix à partir de laquelle un meilleur coup
   // mérite le « !! » brillant (il écrase largement tout le reste).
   const SEUIL_BRILLANT = 0.5;
@@ -111,6 +120,65 @@
     let bits = 0;
     for (let j = 0; j < k; j++) if (poss[j].size > 1) bits += Math.log2(poss[j].size);
     return bits;
+  }
+
+  // ==================== ERE PONDERÉ (départage du classement) ====================
+  // État structurel courant : pour chaque position, le masque des lettres
+  // encore vues dans les candidats restants, et la masse de lettres associée
+  // (somme des fréquences — 26·la masse ≈ le nombre de lettres « utiles »).
+  function etatERE(remaining, k) {
+    const f = FREQ_LETTRES;
+    const sommef = f.reduce((a, b) => a + b, 0);
+    const fw = f.map(v => v / sommef);
+    const mask = new Int32Array(k);
+    for (const s of remaining) for (let j = 0; j < k; j++) mask[j] |= 1 << s.codes[j];
+    const mass = new Float64Array(k);
+    for (let j = 0; j < k; j++) {
+      let mj = 0, m = mask[j];
+      while (m) { const b = m & -m; mj += fw[31 - Math.clz32(b)]; m ^= b; }
+      mass[j] = mj;
+    }
+    return { mask, mass, fw };
+  }
+
+  // Gain structurel d'un coup : espérance (sur les classes de retour, via
+  // l'histogramme déjà calculé) de la MASSE de lettres éliminée. Un vert
+  // résout la position (masse restante = celle de la lettre seule), un jaune
+  // retire la lettre de sa position, un absent la retire de toutes les
+  // positions non vertes. Éliminer un E pèse ~400 fois plus qu'éliminer un X.
+  function gainERE(codes, classes, invN, etat, k) {
+    const { mask, mass, fw } = etat;
+    const nClasses = 3 ** k;
+    let gain = 0;
+    for (let c = 0; c < nClasses; c++) {
+      const cnt = classes[c];
+      if (!cnt) continue;
+      let absentMask = 0, cc = c;
+      for (let j = 0; j < k; j++) {
+        const d = cc % 3; cc = (cc - d) / 3 | 0;
+        if (d === 0) absentMask |= 1 << codes[j];
+      }
+      let somme = 0; cc = c;
+      for (let j = 0; j < k; j++) {
+        const d = cc % 3; cc = (cc - d) / 3 | 0;
+        if (d === 2) { somme += mass[j] - fw[codes[j]]; continue; }
+        let am = absentMask & mask[j];
+        while (am) { const b = am & -am; somme += fw[31 - Math.clz32(b)]; am ^= b; }
+        if (d === 1) somme += fw[codes[j]];
+      }
+      gain += cnt * invN * somme;
+    }
+    return gain;
+  }
+
+  // Version autonome (debug/harnais) : histogramme recalculé pour un mot.
+  function ereGainMot(mot, remaining, k) {
+    const etat = etatERE(remaining, k);
+    const nClasses = 3 ** k;
+    const classes = new Int32Array(nClasses);
+    const codes = Uint8Array.from(mot, c => c.charCodeAt(0) - 97);
+    for (const s of remaining) classes[feedbackCode(codes, s.codes, k)]++;
+    return gainERE(codes, classes, 1 / remaining.length, etat, k);
   }
 
   // ==================== CHARGEMENT DES DONNÉES ====================
@@ -281,6 +349,24 @@
       scores.push({ mot: m, E, R, maxLose, cand });
     }
     scores.sort((a, b) => a.R - b.R || rangDe(a.mot.w) - rangDe(b.mot.w));
+    // Départage lexicographique (à partir du coup 2, l'ouverture reste pure) :
+    // parmi les ex æquo (R à QUASI près du meilleur), la masse de lettres
+    // FRÉQUENTES éliminée en espérance départage — un mot qui retire un E ou
+    // un A passe devant un mot au score identique qui ne retire rien.
+    if (coup > 0 && scores.length > 1) {
+      const groupe = scores.filter(s => s.R <= scores[0].R + QUASI).slice(0, TOP_ERE);
+      if (groupe.length > 1) {
+        const etat = etatERE(remaining, k);
+        for (const s of groupe) {
+          classes.fill(0);
+          for (const sol of remaining) classes[feedbackCode(s.mot.codes, sol.codes, k)]++;
+          s.gainERE = gainERE(s.mot.codes, classes, invN, etat, k);
+        }
+        groupe.sort((a, b) => a.R - b.R || (b.gainERE || 0) - (a.gainERE || 0)
+          || rangDe(a.mot.w) - rangDe(b.mot.w));
+        for (let j = 0; j < groupe.length; j++) scores[j] = groupe[j];
+      }
+    }
     let Ebest = null;
     if (scores.length) {
       Ebest = Infinity;
@@ -871,6 +957,21 @@
   .tr-chargement .tr-graphe{width:min(760px,94%);margin:0;animation:tr-slide .3s ease}
   .tr-charg-statut{margin-top:12px;font-size:12px;color:#8b93b2;
     animation:tr-gpulse 1.2s ease-in-out infinite}
+
+  /* ---- v0.6.2 : blocs côte à côte — tout tient dans l'écran ---- */
+  #tr-revue{flex:1;display:flex;flex-direction:column;min-height:0}
+  .tr-principal{flex:1;display:flex;gap:14px;min-height:0;padding:10px 20px 14px}
+  .tr-colonne{width:112px;flex:none;display:flex;flex-direction:column;gap:12px;min-height:0;overflow-y:auto}
+  .tr-colonne .tr-strip{flex-direction:column;flex-wrap:nowrap;padding:0;gap:8px}
+  .tr-colonne .tr-case{width:100%;height:50px}
+  .tr-colonne .tr-case:hover{transform:none}
+  .tr-colonne .tr-case.active{transform:none}
+  .tr-recap{display:block;padding:10px 2px 2px;border-top:1px solid rgba(255,255,255,.08)}
+  .tr-precision{display:flex;flex-direction:column;gap:3px}
+  .tr-precision .tr-val{font-size:20px}
+  .tr-precision .tr-lib{font-size:9px}
+  .tr-corps{flex:1;min-width:0;padding:0;align-items:stretch}
+  .tr-carte{width:100%;max-width:none}
   `;
 
   function badgeHTML(v, mini) {
@@ -1089,10 +1190,9 @@
         ${barrePiste(largeurFreq(res.rang), 'freq')}
       </div>
       <div class="tr-rangligne">${res.rangE <= 1 ? "C'était la <b>meilleure option</b> du dictionnaire" : `<b>${res.rangE}<sup>e</sup> meilleure option</b> sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués`}</div>
-      <div class="tr-rangligne">Espace résiduel effectif avant ce coup : <b>~2<sup>${res.bitsERE.toFixed(1)}</sup> ≈ ${Math.round(2 ** res.bitsERE).toLocaleString('fr-FR')} combinaisons</b> constructibles (structure seule, hors dictionnaire)</div>
       <div class="tr-alt-titre">Top 5 des meilleures options <span>sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués</span></div>
       ${altLignes || '<div class="tr-erreur">Analyse indisponible pour ce coup.</div>'}
-      <div class="tr-note">!! brillant · ★ meilleur · \u2713\uFE0E bon · 👍 correct · ?! imprécision · \u2717\uFE0E coup manqué · ?? gaffe &nbsp;—&nbsp; <b style="color:#6ee7b7">C</b> candidat possible · <b style="color:#8a93b2">NC</b> hors candidats (bonus de classement à partir du coup 2 seulement) &nbsp;—&nbsp; barre haute : score eatt (100 % = meilleur) · barre basse : fréquence (log) · ← → pour naviguer</div>
+      <div class="tr-note">!! brillant · ★ meilleur · \u2713\uFE0E bon · 👍 correct · ?! imprécision · \u2717\uFE0E coup manqué · ?? gaffe &nbsp;—&nbsp; <b style="color:#6ee7b7">C</b> candidat possible · <b style="color:#8a93b2">NC</b> hors candidats (bonus de classement à partir du coup 2 seulement) &nbsp;—&nbsp; à score égal, départage par les lettres éliminées (pondérées fréquence) &nbsp;—&nbsp; barre haute : score eatt · barre basse : fréquence (log) · ← → pour naviguer</div>
     `;
     carte.querySelector('#tr-prev').onclick = () => naviguer(-1);
     carte.querySelector('#tr-next').onclick = () => naviguer(1);
@@ -1127,15 +1227,12 @@
     const box = overlayEl.querySelector('#tr-recap');
     if (!box) return;
     const n = partieFinie.attempts.length;
-    const counts = {};
-    let done = 0, sum = 0, pire = null;
+    let done = 0, sum = 0;
     for (let i = 0; i < n; i++) {
       const a = analyses.get(i);
       if (!a) continue;
       done++;
       sum += POINTS_VERDICT[a.verdict.cls] || 0;
-      counts[a.verdict.cls] = (counts[a.verdict.cls] || 0) + 1;
-      if (!pire || a.delta > pire.delta) pire = { i, delta: a.delta, mot: a.motJoue };
     }
     const precision = done ? Math.round(sum / done) : null;
     box.innerHTML = `
@@ -1143,7 +1240,6 @@
         <div class="tr-val">${precision === null ? '…' : precision + '%'}</div>
         <div class="tr-lib">précision<br>${done}/${n} coups analysés</div>
       </div>
-      <div class="tr-pire">${pire ? `pire coup : <b>#${pire.i + 1} ${pire.mot}</b> (Δ +${pire.delta.toFixed(2)})` : ''}</div>
     `;
   }
 
@@ -1173,7 +1269,8 @@
         if (!scan.top.length) break;
         choix = scan.top[0].mot.w;
       }
-      sim.pts.push({ E: eDuMot(choix, sim.rem, p.k).E, mot: choix });
+      // Coup gagnant du bot : E = 1 exactement (partie finie) → point à 0.
+      sim.pts.push({ E: choix === p.solution ? 1 : eDuMot(choix, sim.rem, p.k).E, mot: choix });
       if (choix === p.solution) { sim.fini = true; break; }
       const item = { w: choix, codes: Uint8Array.from(choix, c => c.charCodeAt(0) - 97) };
       sim.rem = filtreParCode(sim.rem, item, feedbackCode(item.codes, codesSol, p.k), p.k);
@@ -1205,7 +1302,9 @@
     const jPts = [];
     for (let i = 0; i < n; i++) {
       const a = analyses.get(i);
-      if (a && isFinite(a.E)) jPts.push({ i, E: a.E - 1, g: a.verdict.glyph, cls: a.verdict.cls });
+      // Coup gagnant : E forcé à 1 (partie terminée) → la courbe touche 0 même
+      // si le mot était tombé « par chance » parmi plusieurs candidats.
+      if (a && isFinite(a.E)) jPts.push({ i, E: (a.gagne ? 1 : a.E) - 1, g: a.verdict.glyph, cls: a.verdict.cls });
     }
     const bPts = (p.botSim && p.botSim.pts || []).filter(t => isFinite(t.E)).map(t => ({ E: t.E - 1, mot: t.mot }));
     let inner = '';
@@ -1311,7 +1410,12 @@
         await avancerBot(p, Infinity);
         if (tok !== analyseToken || !overlayEl) return;
         majGraphe();
-        await new Promise(r => setTimeout(r, 1000)); // tenue de l'écran d'attente
+        // Tenue 1 seconde APRÈS l'affichage effectif du graphe complet :
+        // on attend le paint (double rAF) avant de démarrer le compte.
+        await new Promise(r => typeof requestAnimationFrame === 'function'
+          ? requestAnimationFrame(() => requestAnimationFrame(r)) : setTimeout(r, 30));
+        if (tok !== analyseToken || !overlayEl) return;
+        await new Promise(r => setTimeout(r, 1000));
         if (tok !== analyseToken || !overlayEl) return;
         revelerRevue();
       }
@@ -1348,6 +1452,7 @@
   // moteur depuis la console ou depuis un harnais Node.
   window.__TR_DEBUG = {
     eattTop, eDuMot, feedbackCode, poolPour, remainingAvant, analyserCoup, bitsEREAvant, avancerBot,
+    etatERE, gainERE, ereGainMot,
     injecter(mots, sols, frq) {
       dico = mots.map(w => ({ w, codes: Uint8Array.from(w, c => c.charCodeAt(0) - 97) }));
       solutionsSet = new Set(sols);
