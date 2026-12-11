@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.12-reviewer
+// @version      0.6.13-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -785,11 +785,17 @@
   // Les deux à la fois (texte ambigu) ou ni l'un ni l'autre → pas de signal —
   // on ne reconstitue JAMAIS un dernier mot sur une supposition.
   const RE_VICTOIRE = /(victoire|bravo|bien jou[ée]|f[ée]licitation|tu as gagn[ée]|vous avez gagn[ée]|manche gagn[ée]|parfait)/i;
-  const RE_DEFAITE = /(perdu|d[ée]faite|dommage|manche perdue|rat[ée]|plus rapide)/i;
+  const RE_DEFAITE = /(perdu|d[ée]faite|dommage|manche perdue|rat[ée]|plus rapide|plus lent|[\u00e9\u00e8]chec|[\u00e9\u00e8]puis|adversaire (?:a )?(?:gagn|trouv)|avant toi)/i;
+  const RE_ADVERSE = /(adversaire|adverse|opposant)/i;
   function detecterVictoire() {
     let txt = '';
     try { txt = (document.body.innerText || '').toLowerCase(); } catch (e) { return false; }
-    return RE_VICTOIRE.test(txt) && !RE_DEFAITE.test(txt);
+    if (RE_DEFAITE.test(txt)) return false;
+    // « victoire » isolé peut venir de statistiques (« série de victoires »)
+    // ou d'un bandeau ADVERSE (« victoire de l'adversaire ») sur un écran de
+    // DÉFAITE : la ligne qui porte le mot-victoire doit être exempte de tout
+    // contexte adverse, sinon c'est la défaite qui parle.
+    return txt.split(/\n+/).some(l => RE_VICTOIRE.test(l) && !RE_ADVERSE.test(l));
   }
 
   // Victoire détectée mais solution introuvable par les voies normales :
@@ -817,7 +823,7 @@
   // Ligne toute verte sur N'IMPORTE quel plateau visible (écran de fin de
   // duel : le récap « Moi » et « Adversaire » portent tous deux des lettres,
   // le gagnant y a sa ligne gagnante).
-  function motVertQuelconque(k, lettre) {
+  function motVertQuelconque(k, lettre, motsJoueur) {
     let boards = [];
     try {
       const cells = collectCells();
@@ -825,7 +831,18 @@
     } catch (e) { return null; }
     for (const b of boards) {
       const w = motVertAdversaire(b, k, lettre);
-      if (w) return w;
+      if (!w) continue;
+      // Le plateau qui porte la ligne verte est-il celui du JOUEUR ? Un
+      // plateau qui ne prolonge pas ses essais connus appartient à
+      // l'adversaire (récap de fin d'un duel PERDU) : sa ligne gagnante ne
+      // doit JAMAIS être reconstituée comme un mot joué par le joueur.
+      let adverse = false;
+      if (motsJoueur && motsJoueur.length) {
+        const g = lireGrillePlateau(b);
+        adverse = !(g && g.attempts.length >= motsJoueur.length
+          && motsJoueur.every((m, i) => g.attempts[i] && g.attempts[i].word === m));
+      }
+      return { mot: w, adverse };
     }
     return null;
   }
@@ -1020,11 +1037,23 @@
     }
     const saisieEnCours = lu ? lu.activeLine : '';
     if (!solution && !saisieEnCours) {
-      solution = motVertQuelconque(source.k, source.lettre);
+      const mq = motVertQuelconque(source.k, source.lettre, source.attempts.map(a => a.word));
+      if (mq) { solution = mq.mot; parAdversaire = mq.adverse; }
       if (!solution) solution = trouverSolutionDOM(source.k, source.lettre);
       // Victoire sans AUCUNE piste lisible : l'écran de fin affiche pourtant
       // la solution, hors des tournures « le mot était… » — dernier filet.
       if (!solution && detecterVictoire()) solution = trouverSolutionLarge(source.k, source.lettre);
+      // Victoire ENCORE sans solution : l'onglet final montre le plateau du
+      // joueur ENTIer (toutes ses lignes validées, couleurs comprises). Le
+      // plateau qui prolonge le tampon sans le contredire est le sien — sa
+      // dernière ligne gagnante (tout vert) PORTE la solution.
+      if (!solution && buf && detecterVictoire()) {
+        const complet = completerTampon(source.k, source.lettre, source.attempts, null);
+        if (complet && complet.attempts.length > source.attempts.length) {
+          const dC = complet.attempts[complet.attempts.length - 1];
+          if (dC.result.every(r => r === 1)) solution = dC.word;
+        }
+      }
     }
     if (!solution) return;
     // Fin de duel instantanée : le dernier essai validé n'a peut-être jamais

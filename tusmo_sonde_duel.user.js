@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Tusmo Sonde Duel (diagnostic)
 // @namespace    https://tusmo.fr/
-// @version      0.1.0-sonde
-// @description  Sonde de diagnostic pour la capture du mode DUEL : reproduit exactement la lecture du Reviewer (cellules, plateaux géométriques, couleurs, popups) et loggue tout dans la console. Sans effet sur le jeu. En fin de partie, taper __SONDE() dans la console : le dump complet est copié dans le presse-papiers (et affiché), à coller tel quel.
+// @version      0.2.0-sonde
+// @description  Sonde de diagnostic pour la capture du mode DUEL : reproduit la lecture du Reviewer (cellules, plateaux géométriques, couleurs, popups) ET sonde l'ÉCRAN DE FIN (onglet final : squelette DOM filtré, boutons, texte complet) à chaque changement. Sans effet sur le jeu. En fin de partie, taper __SONDE() dans la console : le dump est copié dans le presse-papiers (et affiché), à coller tel quel. Clique les onglets « Moi » / « Adversaire » avant __SONDE() pour capturer chaque vue.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
 // @match        *://*.tusmo.xyz/*
@@ -168,6 +168,68 @@
     return out;
   }
 
+  // ==================== SONDE ÉCRAN DE FIN (onglet final) ====================
+  // C'est lÀ que tout se joue : la vue bascule sur l'écran de résultat dès le
+  // dernier mot posé, et il porte mots + couleurs des DEUX joueurs (souvent
+  // derrière un onglet « Moi » / « Adversaire »). On décrit sa STRUCTURE :
+  // squelette DOM filtré (classes intéressantes : tiles, mots, grilles, tabs,
+  // récap, boutons…) + liste des boutons + texte complet de la page.
+  const RX_INTERET = /cell|lett|case|tile|word|mot|row|ligne|board|grille|grid|plateau|tab|onglet|recap|r\u00e9cap|result|end|fin|victoir|defait|defeat|advers|opponent|duel|btn|button|score|lp|rank|modal|dialog|card|panel|overlay/i;
+
+  function squelette(el, depth, maxDepth, out) {
+    if (!el || out.length >= 260) return;
+    let cls = '';
+    try { cls = (typeof el.className === 'string' ? el.className : '').trim(); } catch (e) {}
+    const txt = (el.textContent || '').trim().replace(/\s+/g, ' ');
+    if (RX_INTERET.test(cls) || (el.id && RX_INTERET.test(el.id))) {
+      let rect = null;
+      try { rect = el.getBoundingClientRect(); } catch (e) {}
+      out.push({
+        d: depth,
+        tag: el.tagName ? el.tagName.toLowerCase() : '?',
+        id: el.id || undefined,
+        cls: cls ? cls.replace(/\s+/g, ' ').slice(0, 110) : undefined,
+        rect: rect ? [Math.round(rect.left), Math.round(rect.top), Math.round(rect.width), Math.round(rect.height)] : undefined,
+        txt: txt ? txt.slice(0, 80) : undefined,
+      });
+    }
+    if (depth >= maxDepth) return;
+    for (const c of el.children) squelette(c, depth + 1, maxDepth, out);
+  }
+
+  function ecranFin() {
+    let txt = '';
+    try { txt = (document.body.innerText || '').toLowerCase(); } catch (e) { return false; }
+    return /(victoire|d[\u00e9e]faite|le mot (?:[\u00e9e]tait|etait)|bravo|bien jou[\u00e9e])/.test(txt);
+  }
+
+  function sondeFin() {
+    if (!ecranFin()) return null;
+    const skel = [];
+    try { squelette(document.body, 0, 14, skel); } catch (e) { skel.push({ erreur: e && e.message }); }
+    const boutons = [];
+    try {
+      for (const el of document.querySelectorAll('button, [role="button"], [class*="btn"], a')) {
+        const t = (el.textContent || '').trim().replace(/\s+/g, ' ');
+        if (!t) continue;
+        let r = null;
+        try { r = el.getBoundingClientRect(); } catch (e) {}
+        boutons.push({
+          t: t.slice(0, 40),
+          cls: ((el.className || '') + '').replace(/\s+/g, ' ').slice(0, 80),
+          visible: !!r && r.width > 0,
+        });
+        if (boutons.length >= 30) break;
+      }
+    } catch (e) { /* ignore */ }
+    let texte = '';
+    try { texte = (document.body.innerText || '').slice(0, 1500); } catch (e) {}
+    return { squelette: skel, boutons, texte };
+  }
+
+  const fins = [];
+  let derniereSigFin = '';
+
   // ==================== CAPTURE DES TOUCHES (« capter les inputs ») ====================
   let saisie = '';
   const evenements = [];
@@ -235,6 +297,23 @@
       if (historique.length > HISTO_MAX) historique.shift();
       log(resume(s));
     }
+    // Écran de fin : chaque NOUVELLE structure est capturée (change d'onglet
+    // « Moi » / « Adversaire » pendant que la sonde tourne : chaque vue est
+    // gardée séparément dans le dump __SONDE()).
+    try {
+      const fin = sondeFin();
+      if (fin) {
+        const sigFin = JSON.stringify([fin.squelette.map(n => [n.tag, n.cls, n.txt]), fin.boutons.map(b => b.t), fin.texte.length]);
+        if (sigFin !== derniereSigFin) {
+          derniereSigFin = sigFin;
+          fins.push({ t: new Date().toISOString(), ...fin });
+          if (fins.length > 6) fins.shift();
+          log('\ud83c\udfc6 ÉCRAN DE FIN capturé (squelette ' + fin.squelette.length + ' nœuds, ' + fin.boutons.length + ' boutons) — clique chaque onglet (Moi / Adversaire) pour tout capturer, puis __SONDE()');
+        }
+      } else if (derniereSigFin) {
+        derniereSigFin = '';
+      }
+    } catch (e) { log('ERREUR sondeFin : ' + (e && e.message)); }
     if (!unFois) setTimeout(() => sonder(false), 1000);
   }
 
@@ -250,6 +329,7 @@
       saisieEnCours: saisie,
       evenements: evenements,
       historique: historique,
+      ecransFin: fins,
       courant: snapshot(),
     }, null, 1);
     log('DUMP ' + dump.length + ' caractères — copie presse-papiers…');
@@ -262,7 +342,7 @@
       log('⚠️ presse-papiers indisponible — copie le texte ci-dessous');
     }
     console.log(dump);
-    return 'dump ' + dump.length + ' caractères (historique ' + historique.length + ', événements ' + evenements.length + ')';
+    return 'dump ' + dump.length + ' caractères (historique ' + historique.length + ', écrans de fin ' + fins.length + ', événements ' + evenements.length + ')';
   };
 
   log('sonde active — joue normalement ; à la fin du duel, tape __SONDE() dans la console et colle le dump');
