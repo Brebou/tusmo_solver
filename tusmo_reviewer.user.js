@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.10-reviewer
+// @version      0.6.12-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -781,6 +781,39 @@
     return null;
   }
 
+  // Écran de fin : la page annonce-t-elle une VICTOIRE (sans mot de défaite) ?
+  // Les deux à la fois (texte ambigu) ou ni l'un ni l'autre → pas de signal —
+  // on ne reconstitue JAMAIS un dernier mot sur une supposition.
+  const RE_VICTOIRE = /(victoire|bravo|bien jou[ée]|f[ée]licitation|tu as gagn[ée]|vous avez gagn[ée]|manche gagn[ée]|parfait)/i;
+  const RE_DEFAITE = /(perdu|d[ée]faite|dommage|manche perdue|rat[ée]|plus rapide)/i;
+  function detecterVictoire() {
+    let txt = '';
+    try { txt = (document.body.innerText || '').toLowerCase(); } catch (e) { return false; }
+    return RE_VICTOIRE.test(txt) && !RE_DEFAITE.test(txt);
+  }
+
+  // Victoire détectée mais solution introuvable par les voies normales :
+  // l'écran de fin l'affiche hors des tournures « le mot était… ». On scanne
+  // les éléments mis en valeur (strong/b et classes de mots) — longueur +
+  // première lettre + dictionnaire valident le candidat.
+  function trouverSolutionLarge(k, lettre) {
+    const vus = [];
+    try {
+      for (const el of document.querySelectorAll('strong, b, [class*="word"], [class*="answer"], [class*="solution"], [class*="mot"]')) {
+        const t = sansDiacritiques((el.textContent || '').trim().toLowerCase());
+        if (t && t.length <= 3 * k + 8) vus.push(t);
+      }
+    } catch (e) { return null; }
+    for (const t of vus) {
+      for (const mm of t.matchAll(/[a-zà-ÿ]+(?:[-'][a-zà-ÿ]+)*/g)) {
+        const brut = /[-']/.test(mm[0]);
+        const w = normaliserMot(mm[0]);
+        if (w.length === k && w[0] === lettre && (motValide(w) || brut)) return w;
+      }
+    }
+    return null;
+  }
+
   // Ligne toute verte sur N'IMPORTE quel plateau visible (écran de fin de
   // duel : le récap « Moi » et « Adversaire » portent tous deux des lettres,
   // le gagnant y a sa ligne gagnante).
@@ -833,6 +866,54 @@
     return best;
   }
 
+  // ==================== EXTRACTION ADVERSAIRE (draft) ====================
+  // Les essais adverses sont captés en direct quand son plateau est visible
+  // (lireGrilleDuel → advAttempts). À la fin, l'écran de résultat les cache
+  // souvent derrière un bouton (« Adversaire », « Voir son plateau »…) : on
+  // le clique, on relit les grilles et on garde le plateau qui n'est PAS
+  // celui du joueur (mêmes essais). Pendant les clics, surveiller se met en
+  // pause : ces lectures ne doivent ni nourrir le tampon ni finaliser.
+  let extractionAdv = false;
+  let advAfficheJusqua = 0;
+  async function extraireAdversaire(p) {
+    if (p.adv && p.adv.length) return p.adv;
+    const boutons = [];
+    try {
+      for (const el of document.querySelectorAll('button, [role="button"], [class*="btn"], a')) {
+        const t = (el.textContent || '').trim();
+        if (t && t.length < 40 && /adversaire/i.test(t)) boutons.push(el);
+      }
+    } catch (e) { return p.adv; }
+    if (!boutons.length) return p.adv;
+    extractionAdv = true;
+    advAfficheJusqua = Date.now() + 4000;
+    try {
+      for (const el of boutons.slice(0, 3)) {
+        try { el.click(); } catch (e) { continue; }
+        await new Promise(r => setTimeout(r, 450));
+        let boards = [];
+        try {
+          const cells = collectCells();
+          boards = cells.length ? buildBoards(cells) : [];
+        } catch (e) { continue; }
+        for (const b of boards) {
+          const g = lireGrillePlateau(b);
+          if (g.k !== p.k || g.startLetter !== p.lettre || !g.attempts.length) continue;
+          const memeQueJoueur = g.attempts.length === p.attempts.length
+            && g.attempts.every((a, i) => a.word === p.attempts[i].word);
+          if (memeQueJoueur) continue;
+          p.adv = g.attempts.map(a => ({ word: a.word, result: a.result }));
+          log(`👤 Essais de l'adversaire récupérés : ${p.adv.map(a => a.word).join(' · ')}`);
+          try { el.click(); } catch (e) {} // bascule en arrière si c'est un toggle
+          return p.adv;
+        }
+      }
+      return p.adv;
+    } finally {
+      extractionAdv = false;
+    }
+  }
+
   function readGrid() {
     const cells = collectCells();
     if (!cells.length) return null;
@@ -848,6 +929,11 @@
     assurerCSS();
     creerLanceur();
     if (overlayOuvert) return;
+    // Extraction des essais adverses en cours (clics sur l'écran de fin) ou
+    // écran encore basculé sur le plateau adverse : ces lectures ne doivent
+    // ni nourrir le tampon ni relancer une finalisation. Une vraie nouvelle
+    // manche commence après (clé différente ou saisie visible).
+    if (extractionAdv || Date.now() < advAfficheJusqua) return;
     let lu;
     try {
       const cells = collectCells();
@@ -891,6 +977,15 @@
           mancheBuf.attempts = [];
           mancheBuf.adv = null;
           if (miniOuvert) fermerMini();
+        } else if (finEnAttente && mancheBuf
+          && finEnAttente.sig === cleLu + '|' + mancheBuf.attempts.map(a => a.word).join(',')) {
+          // La fin de CETTE manche a déjà été vue (porte des deux polls armée
+          // pour exactement ce tampon) et la vue a changé depuis : la lecture
+          // contradictoire appartient à une AUTRE partie — le tampon est mort,
+          // on le jette au lieu de le laisser contaminer la finalisation
+          // suivante (reconstitution de victoire comprise).
+          mancheBuf = null;
+          if (miniOuvert) fermerMini();
         }
       }
       if (coherent) {
@@ -917,12 +1012,19 @@
     // adverse (preuve que la manche est finie, il a trouvé le mot), ligne
     // verte sur n'importe quel plateau du récap, ou révélation dans la page.
     let solution = null;
+    let parAdversaire = false;
     if (derniere.result.every(r => r === 1)) solution = derniere.word;
-    if (!solution && lu && lu.adversaire) solution = motVertAdversaire(lu.adversaire, source.k, source.lettre);
+    if (!solution && lu && lu.adversaire) {
+      solution = motVertAdversaire(lu.adversaire, source.k, source.lettre);
+      parAdversaire = !!solution;
+    }
     const saisieEnCours = lu ? lu.activeLine : '';
     if (!solution && !saisieEnCours) {
       solution = motVertQuelconque(source.k, source.lettre);
       if (!solution) solution = trouverSolutionDOM(source.k, source.lettre);
+      // Victoire sans AUCUNE piste lisible : l'écran de fin affiche pourtant
+      // la solution, hors des tournures « le mot était… » — dernier filet.
+      if (!solution && detecterVictoire()) solution = trouverSolutionLarge(source.k, source.lettre);
     }
     if (!solution) return;
     // Fin de duel instantanée : le dernier essai validé n'a peut-être jamais
@@ -935,6 +1037,22 @@
         derniere = source.attempts[source.attempts.length - 1];
         log(`🧩 Dernier essai récupéré depuis l'écran de fin : « ${derniere.word} » (${source.attempts.length} essai(s))`);
       }
+    }
+    // VICTOIRE jamais vue par le polling : la vue bascule sur l'écran de fin
+    // DÈS le dernier mot posé (aucun poll ne voit la ligne verte) et le récap
+    // n'est pas toujours relisible par la lecture de grilles. Or une VICTOIRE
+    // implique que le dernier mot ACCEPTÉ du joueur ÉTAIT la solution — on le
+    // reconstitue comme essai final tout vert (résultat certain, pas une
+    // supposition) : la revue garde son vrai nombre de coups et le statut
+    // « trouvé » au lieu de finir amputée et notée « raté ». Jamais si la
+    // solution vient d'une ligne verte ADVERSE (le joueur a perdu) ni si le
+    // plateau est déjà plein (6 essais vus, aucun vert = défaite certaine).
+    if (!parAdversaire && source.attempts.length < MAX_ATTEMPTS
+      && !derniere.result.every(r => r === 1) && derniere.word !== solution
+      && detecterVictoire()) {
+      source.attempts.push({ word: solution, result: Array(source.k).fill(1) });
+      derniere = source.attempts[source.attempts.length - 1];
+      log(`🎯 Victoire détectée : dernier mot « ${derniere.word} » reconstitué (tout vert)`);
     }
     // Fin SANS ligne verte chez le joueur (manche perdue : ligne verte de
     // l'adversaire, révélation DOM, récap…) : la preuve n'est pas sur le
@@ -978,6 +1096,14 @@
       ? `🏁 Manche terminée : « ${partieFinie.solution} » en ${partieFinie.attempts.length} coup(s) — prête pour la revue`
       : `🏁 Manche perdue : le mot était « ${partieFinie.solution} » (${partieFinie.attempts.length} coup(s)) — revue disponible`);
     mettreAJourLanceur(true);
+    // DRAFT adverse : aucun essai adverse capté en direct ? On tente
+    // l'extraction sur l'écran de fin (bouton « Adversaire »), puis on
+    // rafraîchit le panneau express s'il est ouvert pour la comparaison.
+    if (!partieFinie.adv) {
+      extraireAdversaire(partieFinie).then(adv => {
+        if (adv && miniOuvert && miniEl) rendreMini(++miniToken);
+      });
+    }
   }
 
   // ==================== ANALYSE D'UN COUP ====================
@@ -1425,6 +1551,56 @@
     background:linear-gradient(135deg,#22d3ee,#8b5cf6);color:#08101f;font:700 12.5px/1 system-ui;letter-spacing:.4px;
     transition:filter .15s,transform .15s}
   .tr-mini-btn:hover{filter:brightness(1.12);transform:translateY(-1px)}
+
+  /* ---- v0.6.11 : courbe de chargement + comparaison adverse dans le panneau ---- */
+  .tr-mini-charg{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    padding:12px;transition:opacity .45s ease}
+  .tr-mini-charg.tr-fadeout{opacity:0}
+  .tr-mini-charg .tr-graphe{width:100%;margin:0;padding:8px 10px 4px;animation:tr-slide .3s ease}
+  .tr-mini-charg .tr-graphe-legende{gap:10px;font-size:8.5px;flex-wrap:wrap;padding-bottom:4px}
+  .tr-mini-charg .tr-charg-statut{margin-top:6px;font-size:11px}
+  .tr-cmp{margin:2px 0 10px;padding:8px 10px;border-radius:12px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06)}
+  .tr-cmp-titre{font:700 11px/1.4 system-ui;color:#c7d2fe;display:flex;gap:8px;align-items:baseline;margin-bottom:5px;flex-wrap:wrap}
+  .tr-cmp-titre span{font:600 9.5px/1.4 system-ui;color:#8b93b2;text-transform:none;letter-spacing:0}
+  .tr-cmp-l{display:flex;align-items:center;gap:8px;padding:2.5px 0;border-bottom:1px solid rgba(255,255,255,.04);font:600 11px/1.4 monospace;color:#eaf2ff}
+  .tr-cmp-l:last-of-type{border-bottom:none}
+  .tr-cmp-w{flex:1;display:flex;justify-content:space-between;gap:6px}
+  .tr-cmp-w b{color:#8b93b2;font-weight:600}
+  .tr-cmp-n{width:40px;text-align:center;color:#5b6584;flex:none}
+  .tr-cmp-n i{font-style:normal;font-weight:800}
+  .tr-cmp-n .av{color:#6ee7b7}
+  .tr-cmp-n .des{color:#fca5a5}
+  .tr-cmp-n .egal{color:#5b6584}
+  .tr-cmp-note{margin-top:4px;font:500 9px/1.4 system-ui;color:#5b6584}
+
+  /* ---- v0.6.12 : draft MOBILE — format portrait, aucun espace latéral.
+       Le panneau express devient PLEIN ÉCRAN (c'est déjà son rôle), les
+       boutons se compactent en haut à droite, la revue complète défile
+       verticalement avec la colonne des coups empilée au-dessus. ---- */
+  @media (max-width: 700px){
+    .tr-lanceur{padding:7px 11px;gap:6px;font:700 11px/1 system-ui}
+    .tr-lanceur .tr-pastille{min-width:15px;height:15px;font-size:10px}
+    .tr-mini{width:100vw;max-width:none;border-right:none;box-shadow:none}
+    .tr-mini-head{padding:10px 12px}
+    .tr-mini-corps{padding:8px 10px}
+    .tr-mini-meta{gap:8px;flex-wrap:wrap;padding:7px 9px}
+    .tr-mini-adv{margin-left:0;width:100%;text-align:left}
+    .tr-mini-strip .tr-case{width:38px;height:44px}
+    .tr-mini .tr-carte{padding:10px 11px}
+    .tr-mini .tr-alt .tr-w{width:76px;font-size:11px}
+    .tr-mini .tr-valeurs{width:80px;font-size:8.5px}
+    .tr-overlay{overflow-y:auto}
+    .tr-principal{flex-direction:column;padding:6px 12px 14px;gap:8px}
+    .tr-colonne{width:100%;flex-direction:row;flex-wrap:wrap;overflow:visible}
+    .tr-colonne .tr-recap{border-bottom:none;padding:4px 2px}
+    .tr-colonne .tr-strip{flex-direction:row;flex-wrap:wrap;gap:6px}
+    .tr-colonne .tr-case{width:42px;height:48px}
+    .tr-corps{padding:0}
+    .tr-carte{padding:12px 13px;border-radius:14px}
+    .tr-tuile{width:36px;height:36px;font-size:16px}
+    .tr-alt .tr-w{width:84px;font-size:12.5px}
+    .tr-graphe{margin:0 12px 4px}
+  }
   `;
 
   function badgeHTML(v, mini) {
@@ -1587,16 +1763,71 @@
   // Revue concise qui s'affiche À GAUCHE de l'écran, entre les manches d'un
   // duel : le joueur consulte sans quitter la page. Jamais persistant —
   // uniquement sur clic du bouton sous le lanceur, et il se FERME dès qu'une
-  // nouvelle manche commence (pas de distraction, pas de triche). Les analyses
-  // E/verdict remplissent la panneau en arrière-plan et REUSENT le cache de la
-  // revue complète : l'ouvrir ensuite est instantané.
+  // nouvelle manche commence (pas de distraction, pas de triche). À CHAQUE
+  // ouverture, la courbe d'espérance (toi vs bot) s'anime coup par coup comme
+  // pour la revue complète, tient 1,5 s une fois finie puis laisse place au
+  // contenu ; ré-ouverture d'une manche déjà analysée : valeurs précalculées,
+  // la courbe complète s'affiche aussitôt. Les analyses REUSENT le cache de
+  // la revue complète : l'ouvrir ensuite est instantané.
+  // ==================== COMPARAISON AVEC L'ADVERSAIRE (draft) ====================
+  // Candidats restants après CHAQUE coup des deux camps (même solution, même
+  // pool, feedbacks différents) : qui a resserré l'étau le plus vite.
+  function fmtNb(n) {
+    if (n >= 10000) return (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k';
+    return String(n);
+  }
+  function restantsApres(seq, p) {
+    const codesSol = Uint8Array.from(p.solution, c => c.charCodeAt(0) - 97);
+    let rem = poolPour(p.k, p.lettre).filter(m => solutionsSet.has(m.w));
+    const out = [];
+    for (const a of seq) {
+      if (!rem.length) { out.push(0); continue; }
+      const item = { w: a.word, codes: Uint8Array.from(a.word, c => c.charCodeAt(0) - 97) };
+      rem = filtreParCode(rem, item, feedbackCode(item.codes, codesSol, p.k), p.k);
+      out.push(rem.length);
+    }
+    return out;
+  }
+  function htmlCompar(p) {
+    if (!p.adv || !p.adv.length || !dico || !solutionsSet) return '';
+    try {
+      const rJ = restantsApres(p.attempts, p);
+      const rA = restantsApres(p.adv, p);
+      const n = Math.max(p.attempts.length, p.adv.length);
+      let toi = 0, lui = 0;
+      const lignes = [];
+      for (let i = 0; i < n; i++) {
+        const j = p.attempts[i], a = p.adv[i];
+        const ej = rJ[i], ea = rA[i];
+        let fl = '<i class="egal">=</i>';
+        if (ej != null && ea != null) {
+          if (ej < ea) { toi++; fl = '<i class="av">◀</i>'; }
+          else if (ea < ej) { lui++; fl = '<i class="des">▶</i>'; }
+        }
+        lignes.push(`<div class="tr-cmp-l">
+          <span class="tr-cmp-w">${j ? j.word : '—'}<b>${ej != null ? fmtNb(ej) : ''}</b></span>
+          <span class="tr-cmp-n">${i + 1} ${fl}</span>
+          <span class="tr-cmp-w">${a ? a.word : '—'}<b>${ea != null ? fmtNb(ea) : ''}</b></span>
+        </div>`);
+      }
+      const bilan = toi === lui ? 'égalité' : (toi > lui ? 'avantage à toi' : 'avantage à lui');
+      return `<div class="tr-cmp">
+        <div class="tr-cmp-titre">Toi vs adversaire <span>${toi} × ◀ · ${lui} × ▶ — ${bilan}</span></div>
+        ${lignes.join('')}
+        <div class="tr-cmp-note">chiffre = candidats restants après le coup · ◀ tu as resserré l'étau plus vite</div>
+      </div>`;
+    } catch (e) { return ''; }
+  }
+
   let miniEl = null;
   let miniOuvert = false;
   let miniToken = 0;
   let miniIdx = 0;
+  let chargementMini = false;
 
   function fermerMini() {
     miniOuvert = false;
+    chargementMini = false;
     miniToken++;
     if (miniEl) { miniEl.remove(); miniEl = null; }
     document.removeEventListener('keydown', touchesMini);
@@ -1604,8 +1835,8 @@
 
   function touchesMini(e) {
     if (e.key === 'Escape' && !overlayOuvert) fermerMini();
-    else if (e.key === 'ArrowLeft' && !chargementEnCours) naviguerMini(-1);
-    else if (e.key === 'ArrowRight' && !chargementEnCours) naviguerMini(1);
+    else if (e.key === 'ArrowLeft' && !chargementMini) naviguerMini(-1);
+    else if (e.key === 'ArrowRight' && !chargementMini) naviguerMini(1);
   }
 
   function basculerMini() {
@@ -1623,7 +1854,7 @@
   }
 
   function naviguerMini(dir) {
-    if (!miniEl || !partieFinie) return;
+    if (!miniEl || !partieFinie || chargementMini) return;
     const n = partieFinie.attempts.length;
     const cible = miniIdx + dir;
     if (cible < 0 || cible >= n) return;
@@ -1678,7 +1909,13 @@
         </div>
         <button class="tr-mini-fermer" id="tr-mini-close" title="Fermer (Échap)">✕</button>
       </div>
-      <div class="tr-mini-corps">
+      <div class="tr-mini-charg" id="tr-mini-charg">
+        <div class="tr-charg-titre">Analyse de la manche…</div>
+        <div class="tr-charg-sol">Solution « ${p.solution} »</div>
+        <div class="tr-graphe" id="tr-mini-graphe"></div>
+        <div class="tr-charg-statut" id="tr-mini-statut">Préparation…</div>
+      </div>
+      <div class="tr-mini-corps" id="tr-mini-corps" style="display:none">
         <div class="tr-mini-meta">
           <div class="tr-precision">
             <div class="tr-val" id="tr-mini-precision">…</div>
@@ -1687,15 +1924,14 @@
           ${adv ? `<span class="tr-mini-adv${gagneDuel ? ' gagne' : ''}" title="Essais de l'adversaire">Adversaire : ${adv.map(a => a.word).join(' · ')}</span>` : ''}
         </div>
         <div class="tr-mini-strip" id="tr-mini-strip"></div>
+        <div id="tr-mini-compar">${htmlCompar(p)}</div>
         <div class="tr-mini-carte" id="tr-mini-carte"></div>
       </div>
       <div class="tr-mini-pied"><button class="tr-mini-btn" id="tr-mini-full">🔎 Ouvrir la revue complète</button></div>
     `;
     miniEl.querySelector('#tr-mini-close').onclick = fermerMini;
     miniEl.querySelector('#tr-mini-full').onclick = () => { fermerMini(); ouvrirOverlay(); };
-    majMiniStrip();
-    remplirMini(tok);
-    rendreMiniCarte(tok);
+    demarrerMiniCharg(tok);
   }
 
   async function rendreMiniCarte(tok) {
@@ -1715,20 +1951,69 @@
     box.innerHTML = '<div class="tr-carte">' + htmlCarte(res, p, i, true) + '</div>';
     box.querySelector('#tr-prev').onclick = () => naviguerMini(-1);
     box.querySelector('#tr-next').onclick = () => naviguerMini(1);
-    requestAnimationFrame(() => {
+    const animerPistes = () => {
       box.querySelectorAll('.tr-piste i').forEach(el => { el.style.width = el.dataset.cible + '%'; });
-    });
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(animerPistes); else animerPistes();
   }
 
-  async function remplirMini(tok) {
+  // Écran de chargement du panneau : la courbe se construit coup par coup à
+  // CHAQUE ouverture (ré-ouverture d'une manche déjà analysée : valeurs
+  // précalculées → courbe complète affichée aussitôt), tient 1,5 s une fois
+  // terminée puis laisse place au contenu.
+  async function demarrerMiniCharg(tok) {
     const p = partieFinie;
-    for (let i = 0; i < p.attempts.length; i++) {
+    const n = p.attempts.length;
+    chargementMini = true;
+    const majTxt = (t) => { const el = miniEl && miniEl.querySelector('#tr-mini-statut'); if (el) el.textContent = t; };
+    try {
+      const dejaPrete = p.analyses.size >= n && p.botSim && p.botSim.fini;
+      if (!dejaPrete) {
+        await chargerDonnees(majTxt);
+        for (let i = 0; i < n; i++) {
+          if (!miniEl || tok !== miniToken) return;
+          majTxt(`Analyse du coup ${i + 1}/${n}…`);
+          await Promise.all([analyserCoup(i, p, majTxt), avancerBot(p, 1)]);
+          if (!miniEl || tok !== miniToken) return;
+          majGrapheMini();
+        }
+        majTxt('Simulation du bot parfait…');
+        await avancerBot(p, Infinity);
+        if (!miniEl || tok !== miniToken) return;
+        majGrapheMini();
+      } else {
+        majGrapheMini();
+      }
+      // Tenue 1,5 s APRÈS l'affichage effectif du graphe complet : on attend
+      // le paint (double rAF) avant de démarrer le compte.
+      await new Promise(r => typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame(() => requestAnimationFrame(r)) : setTimeout(r, 30));
       if (!miniEl || tok !== miniToken) return;
-      try { await analyserCoup(i, p, () => {}); } catch (e) {}
-      if (!miniEl || tok !== miniToken) return;
-      majMiniStrip();
-      if (miniIdx === i) rendreMiniCarte(tok);
+      await new Promise(r => setTimeout(r, 1500));
+    } catch (e) {
+      // Une erreur ne doit JAMAIS laisser l'écran de chargement collé.
+      log('❌ analyse mini:', e);
     }
+    revelerMini(tok);
+  }
+
+  function revelerMini(tok) {
+    chargementMini = false;
+    if (!miniEl || tok !== miniToken) return;
+    const ch = miniEl.querySelector('#tr-mini-charg');
+    const corps = miniEl.querySelector('#tr-mini-corps');
+    if (corps) corps.style.display = '';
+    if (ch) {
+      ch.classList.add('tr-fadeout');
+      setTimeout(() => { if (ch.isConnected) ch.remove(); }, 480);
+    }
+    majMiniStrip();
+    const ancre = miniEl.querySelector('#tr-mini-compar');
+    if (ancre) {
+      const h = htmlCompar(partieFinie);
+      if (h) ancre.outerHTML = h; else ancre.remove();
+    }
+    rendreMiniCarte(miniToken);
   }
 
   function touchesGlobales(e) {
@@ -1931,6 +2216,7 @@
       sim.t++;
       etapes++;
       if (revues[revueIdx] === p) majGraphe();
+      if (miniOuvert && miniEl) majGrapheMini();
       await new Promise(r => setTimeout(r, 0));
     }
     if (sim.t >= MAX_ATTEMPTS || !sim.rem.length) sim.fini = true;
@@ -1946,12 +2232,13 @@
   // coups du joueur. Un coup qui n'a rien apporté se voit immédiatement
   // : la courbe du joueur stagne alors que celle du bot plonge.
   const COULEUR_VERDICT = { brillant: '#67e8f9', meilleur: '#6ee7b7', bon: '#6ee7b7', correct: '#a5f3fc', imprecision: '#fcd34d', manque: '#fdba74', gaffe: '#f87171' };
-  function majGraphe() {
-    const box = overlayEl && overlayEl.querySelector('#tr-graphe');
+  // Dessin du graphe dans n'importe quel conteneur : l'overlay (720×150) et
+  // le panneau express (470×150) partagent EXACTEMENT la même courbe.
+  function dessinerGraphe(box, W, H) {
     if (!box || !partieFinie) return;
     const p = partieFinie;
     const n = p.attempts.length;
-    const W = 720, H = 150, ML = 36, MR = 16, MT = 20, MB = 24;
+    const ML = 36, MR = 16, MT = 20, MB = 24;
     const PW = W - ML - MR, PH = H - MT - MB;
     // On trace E − 1 : les coups attendus APRÈS ce coup. Le coup qui trouve la
     // solution (E = 1) tombe alors exactement à 0 — la courbe « se termine »
@@ -2031,6 +2318,14 @@
         </linearGradient></defs>
         ${inner}
       </svg>`;
+  }
+
+  function majGraphe() {
+    dessinerGraphe(overlayEl && overlayEl.querySelector('#tr-graphe'), 720, 150);
+  }
+
+  function majGrapheMini() {
+    dessinerGraphe(miniEl && miniEl.querySelector('#tr-mini-graphe'), 470, 150);
   }
 
   // Auto-analyse : écran de CHARGEMENT, pas un panneau persistant. Pendant la
@@ -2124,6 +2419,8 @@
     etatERE, gainERE, ereGainMot, surveiller, revuesList: () => revues,
     aFreq: (w) => (freq ? freq.has(w) : false),
     precisionCoup,
+    basculerMini, miniEtat: () => ({ ouvert: miniOuvert, chargement: chargementMini, idx: miniIdx }),
+    extraireAdversaire, detecterVictoire,
     lireGrilleDuel, motVertAdversaire, trouverSolutionDOM, choisirPlateauJoueur, lireGrillePlateau, completerTampon,
     injecter(mots, sols, frq) {
       dico = mots.map(w => ({ w, codes: Uint8Array.from(w, c => c.charCodeAt(0) - 97) }));
@@ -2147,9 +2444,21 @@
   let dernierDragFini = 0;
   let dragInstalle = false;
 
+  // Draft mobile : en portrait on ne décale pas les boutons sous le panneau
+  // solveur (il n'a pas de place à côté), tout vit en haut à droite.
+  function estMobile() {
+    return typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 700px)').matches;
+  }
+
   // Haut droite par défaut ; juste sous le panneau du solveur s'il est présent.
   function positionnerLanceur(btn) {
     if (btn.dataset.place === 'manuel') return;
+    if (estMobile()) {
+      btn.style.top = '10px';
+      btn.style.left = 'auto';
+      btn.style.right = '10px';
+      return;
+    }
     const ts = document.getElementById('ts-state');
     const panneau = ts && ts.parentElement;
     let top = 14;
@@ -2165,21 +2474,31 @@
   // Le bouton du panneau express vit SOUS le bouton Revue et le suit (drag
   // compris) tant qu'il n'a pas été déplacé lui-même.
   function creerBoutonMini() {
+    const lbl = estMobile() ? 'Express' : 'Panneau express';
     let b = document.getElementById('tr-lanceur-mini');
     if (!b) {
       b = document.createElement('div');
       b.className = 'tr-lanceur tr-lanceur-mini';
       b.id = 'tr-lanceur-mini';
-      b.innerHTML = `<span class="tr-ico"></span><span class="tr-txt">Panneau express</span><span class="tr-pastille">·</span>`;
+      b.innerHTML = `<span class="tr-ico"></span><span class="tr-txt">${lbl}</span><span class="tr-pastille">·</span>`;
       b.onclick = () => {
         if (!partieFinie) {
           b.querySelector('.tr-txt').textContent = 'Termine une manche d\'abord 🙂';
-          setTimeout(() => { const s = b.querySelector('.tr-txt'); if (s) s.textContent = 'Panneau express'; }, 1800);
+          setTimeout(() => { const s = b.querySelector('.tr-txt'); if (s) s.textContent = lbl; }, 1800);
           return;
         }
         basculerMini();
       };
       document.body.appendChild(b);
+    } else {
+      const t = b.querySelector('.tr-txt');
+      if (t && (t.textContent === 'Panneau express' || t.textContent === 'Express') && t.textContent !== lbl) t.textContent = lbl;
+    }
+    if (estMobile()) {
+      b.style.top = '52px';
+      b.style.left = 'auto';
+      b.style.right = '10px';
+      return;
     }
     const main = document.getElementById('tr-lanceur');
     if (!main) return;
