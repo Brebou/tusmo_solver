@@ -30,7 +30,7 @@
   // Biais de fréquence DYNAMIQUE (même sélection que eattWord du solveur) :
   // quasi nul à l'ouverture, renforcé à partir du coup 2.
   const EATT_FREQ_BIAS_OUVERTURE = 0.01;  // coup 1
-  const EATT_FREQ_BIAS = 0.1;             // coups 2+
+  const EATT_FREQ_BIAS = 0.05;            // coups 2+ (optimum du sweep log 0.01-5)
   // Seuils de notation : delta = E[coups|ton mot] − E[coups|meilleur mot]
   const SEUIL_BON = 0.25;
   const SEUIL_DISCUTABLE = 0.7;

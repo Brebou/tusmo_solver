@@ -241,3 +241,29 @@ Pour chaque coup non gagnant : coût réel total (continuation du bot depuis TON
 exact et non plus en espérance ; bits d'information extraits vs optimal ;
 chemin exact du bot depuis ton état quand le coup a coûté du retard ;
 « coup le plus coûteux » ; % d'information globale ; bouton 📋 Copier revue.
+
+### Sweep logarithmique du biais de fréquence (0.01 → 5, 16 points)
+
+Protocole demandé : ouvreurs du tour 1 uniquement, puis eatt pondéré fréquence
+dès le tour 2 (`openers1only-eatt`), 870 mots réels. Valeurs log-spacées de
+0.01 à 5. Graphe : `docs/sweep_biais_freq.svg` (généré par
+`tools/graphe_sweep_biais.py`).
+
+| biais | 0.01 | 0.015 | 0.023 | 0.035 | **0.052** | 0.079 | 0.12 | 0.18 | 0.28–5 | 
+|---|---|---|---|---|---|---|---|---|---|
+| coups moy. | 2.732 | 2.725 | 2.721 | 2.711 | **2.709** | 2.720 | 2.722 | 2.721 | ~2.721 |
+
+Lectures :
+- Optimum plat à **~0.035–0.05** ; gain ~0.013 coup vs le biais 0.1 utilisé.
+- Au-delà de ~0.08, **plateau total** jusqu'à 5 : le critère eatt domine, la
+  fréquence ne départage que des quasi-égalités — pas de sur-pénalité mesurable
+  des mots rares sur ces 870 mots, et aucune défaite à aucun biais.
+- Zéro défaite sur toute la plage ; vitesse de décision constante
+  (médiane ~20 µs, p95 ~37 ms).
+- Validation sur la production complète (avec table du 2ᵉ coup) :
+  biais 0.05 → **2.704**, biais 0.035 → 2.705, vs 2.714 à 0.1.
+- **Adopté : biais du coup 2+ = 0.05** (solveur + coach). Le biais d'ouverture
+  reste à 0.01 (déjà optimal, cf. Phase 2).
+
+Correction au passage : la table console du banc affichait les temps de
+décision ×1000 (le JSON était correct) ; le graphe lit le JSON.

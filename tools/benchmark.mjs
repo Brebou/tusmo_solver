@@ -710,11 +710,11 @@ async function main() {
       h2: String(hist[1] + hist[2]),
       h3: String(hist[1] + hist[2] + hist[3]),
       perdus: String(hist.perdu),
-      moy: (st.moy * 1000).toFixed(1),
-      med: (st.med * 1000).toFixed(1),
-      ecart: (st.std * 1000).toFixed(1),
-      p95: (st.p95 * 1000).toFixed(0),
-      max: (st.max * 1000).toFixed(0),
+      moy: st.moy.toFixed(2),
+      med: st.med.toFixed(3),
+      ecart: st.std.toFixed(2),
+      p95: st.p95.toFixed(1),
+      max: st.max.toFixed(0),
     });
   }
   // Largeurs dynamiques : aucune colonne ne déborde, quelles que soient les valeurs.
