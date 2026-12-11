@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.3-reviewer
+// @version      0.6.4-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -74,6 +74,10 @@
   // Dernière manche vue, pour détecter la fin de partie
   let derniereCle = null;
   let dernierNbEssais = 0;
+  // Mode duel : clé (k+lettre) → x0 du plateau du JOUEUR, mémorisé tant que
+  // sa ligne active est visible (elle disparaît à la fin de la manche, exact
+  // moment où il faut relire le bon plateau parmi les deux).
+  let memoPlateaux = new Map();
 
   // ==================== NOTATION (style échecs) ====================
   // Le badge est un glyphe stylé, comme sur les sites d'échecs.
@@ -563,13 +567,7 @@
     return best;
   }
 
-  function readGrid() {
-    const cells = collectCells();
-    if (!cells.length) return null;
-    const boards = buildBoards(cells);
-    if (!boards.length) return null;
-    const board = pickPlayerBoard(boards);
-    if (!board) return null;
+  function lireGrillePlateau(board) {
     const k = board.k;
     const attempts = [];
     let startLetter = null;
@@ -595,7 +593,120 @@
       if (!confirmee) { activeLine = word; continue; }
       attempts.push({ word, result: states.map(s => (s === -1 ? 0 : s)) });
     }
-    return { k, startLetter, attempts, activeLine };
+    return { k, startLetter, attempts, activeLine, lignes, board };
+  }
+
+  function boardActifs(board) {
+    let active = 0, played = 0, letters = 0;
+    for (const row of board.rows) {
+      for (const c of row) {
+        if ((c.el.textContent || '').trim()) letters++;
+        const st = cellState(c.el);
+        if (st === -2) active++;
+        else if (st >= 0) played++;
+      }
+    }
+    return { active, played, letters };
+  }
+
+  // Duel : deux plateaux côte à côte pour le MÊME mot. La ligne active
+  // n'existe que sur le plateau du joueur et seulement pendant sa saisie —
+  // on mémorise sa position horizontale pour savoir lequel relire à la fin
+  // de la manche, quand il n'y a plus aucune ligne active nulle part.
+  function choisirPlateauJoueur(boards, cle) {
+    const actifs = boards.filter(b => boardActifs(b).active > 0);
+    if (actifs.length === 1) {
+      if (cle) memoPlateaux.set(cle, Math.round(actifs[0].x0));
+      return actifs[0];
+    }
+    if (cle) {
+      const x0 = memoPlateaux.get(cle);
+      if (x0 !== undefined) {
+        const memo = actifs.find(b => Math.abs(b.x0 - x0) < 60) ||
+                     boards.find(b => Math.abs(b.x0 - x0) < 60);
+        if (memo) return memo;
+      }
+    }
+    return pickPlayerBoard(boards);
+  }
+
+  // Lit la grille en gérant le mode duel : si plusieurs plateaux portent le
+  // même mot (même longueur + même première lettre), on distingue le plateau
+  // du joueur du plateau adverse.
+  function lireGrilleDuel(boards) {
+    if (!boards.length) return null;
+    if (boards.length === 1) {
+      const g = lireGrillePlateau(boards[0]);
+      if (!g.startLetter) return null;
+      return Object.assign(g, { adversaire: null });
+    }
+    const parCle = new Map();
+    for (const b of boards) {
+      const g = lireGrillePlateau(b);
+      if (!g.startLetter) continue;
+      const cle = g.k + g.startLetter;
+      if (!parCle.has(cle)) parCle.set(cle, []);
+      parCle.get(cle).push(g);
+    }
+    if (!parCle.size) return null;
+    let groupe = null;
+    for (const [cle, arr] of parCle) {
+      const poids = arr.length * 1000 + arr.reduce((s, g) => s + g.attempts.length, 0);
+      const poidsG = groupe ? groupe.arr.length * 1000 + groupe.arr.reduce((s, g) => s + g.attempts.length, 0) : -1;
+      if (poids > poidsG) groupe = { cle, arr };
+    }
+    const boardJ = choisirPlateauJoueur(groupe.arr.map(g => g.board), groupe.cle);
+    const gJ = groupe.arr.find(g => g.board === boardJ) || groupe.arr[0];
+    const adv = groupe.arr.find(g => g.board !== boardJ);
+    return Object.assign({}, gJ, { adversaire: adv ? adv.board : null });
+  }
+
+  let dicoSetCache = null;
+  function dicoSet() {
+    if (!dicoSetCache && dico) dicoSetCache = new Set(dico.map(m => m.w));
+    return dicoSetCache;
+  }
+  function motValide(w) {
+    if (solutionsSet && solutionsSet.has(w)) return true;
+    const ds = dicoSet();
+    return ds ? ds.has(w) : false;
+  }
+
+  // Fin de manche perdue : l'adversaire a trouvé — sa ligne gagnante est
+  // tout verte sur son plateau.
+  function motVertAdversaire(board, k, lettre) {
+    for (const row of board.rows) {
+      const word = row.map(c => sansDiacritiques((c.el.textContent || '').trim())).join('');
+      if (word.length !== k || !/^[a-z]+$/.test(word) || word[0] !== lettre) continue;
+      const states = row.map(c => cellState(c.el));
+      if (states.length === k && states.every(s => s === 1) && motValide(word)) return word;
+    }
+    return null;
+  }
+
+  // Sinon la solution est révélée dans la page (popup de fin de manche,
+  // écran de résultat du duel, manche solo épuisée…).
+  function trouverSolutionDOM(k, lettre) {
+    let txt = '';
+    try { txt = (document.body.innerText || '').toLowerCase(); } catch (e) { return null; }
+    if (!txt) return null;
+    const rx = /(?:le\s+mot\s+(?:était|etait|myst[eè]re|a\s+trouver|à\s+trouver)|(?:mot|myst[eè]re)\s*:)\s*([a-z\u00e0-\u00ff]+)/g;
+    let m;
+    while ((m = rx.exec(txt)) !== null) {
+      const w = sansDiacritiques(m[1]);
+      if (w.length === k && w[0] === lettre && motValide(w)) return w;
+    }
+    return null;
+  }
+
+  function readGrid() {
+    const cells = collectCells();
+    if (!cells.length) return null;
+    const boards = buildBoards(cells);
+    if (!boards.length) return null;
+    const lu = lireGrilleDuel(boards);
+    if (!lu) return null;
+    return { k: lu.k, startLetter: lu.startLetter, attempts: lu.attempts, activeLine: lu.activeLine };
   }
 
   // ==================== DÉTECTION DE FIN DE MANCHE ====================
@@ -603,24 +714,36 @@
     assurerCSS();
     creerLanceur();
     if (overlayOuvert) return;
-    let grid;
-    try { grid = readGrid(); } catch (e) { return; }
-    if (!grid || grid.startLetter === null || !grid.attempts.length) return;
-    const cle = grid.k + grid.startLetter;
-    if (cle !== derniereCle || grid.attempts.length < dernierNbEssais) {
+    let lu;
+    try {
+      const cells = collectCells();
+      lu = cells.length ? lireGrilleDuel(buildBoards(cells)) : null;
+    } catch (e) { return; }
+    if (!lu || !lu.startLetter || !lu.attempts.length) return;
+    const cle = lu.k + lu.startLetter;
+    if (cle !== derniereCle || lu.attempts.length < dernierNbEssais) {
       derniereCle = cle;
-      dernierNbEssais = grid.attempts.length;
+      dernierNbEssais = lu.attempts.length;
       return;
     }
-    dernierNbEssais = grid.attempts.length;
-    const derniere = grid.attempts[grid.attempts.length - 1];
-    if (!derniere.result.every(r => r === 1)) return;
-    const signature = grid.k + grid.startLetter + '|' + grid.attempts.map(a => a.word).join(',');
+    dernierNbEssais = lu.attempts.length;
+    const derniere = lu.attempts[lu.attempts.length - 1];
+    // Fin de manche : en duel le joueur peut PERDRE (adversaire plus rapide ou
+    // 6 essais épuisés) — la dernière ligne n'est alors pas toute verte et la
+    // solution se trouve ailleurs : ligne verte du plateau adverse (preuve que
+    // la manche est finie, il a trouvé le mot), ou révélation dans la page.
+    let solution = null;
+    if (derniere.result.every(r => r === 1)) solution = derniere.word;
+    if (!solution && lu.adversaire) solution = motVertAdversaire(lu.adversaire, lu.k, lu.startLetter);
+    if (!solution && !lu.activeLine) solution = trouverSolutionDOM(lu.k, lu.startLetter);
+    if (!solution) return;
+    const signature = cle + '|' + lu.attempts.map(a => a.word).join(',');
     if (revues.length && revues[0].signature === signature) return;
+    const trouve = derniere.word === solution;
     const nouvelle = {
-      k: grid.k, lettre: grid.startLetter,
-      attempts: grid.attempts.map(a => ({ word: a.word, result: a.result })),
-      solution: derniere.word, signature, analyses: new Map()
+      k: lu.k, lettre: lu.startLetter,
+      attempts: lu.attempts.map(a => ({ word: a.word, result: a.result })),
+      solution, signature, trouve, analyses: new Map()
     };
     if (!revues.some(r => r.signature === signature)) {
       revues.unshift(nouvelle);
@@ -630,7 +753,9 @@
     partieFinie = revues[0];
     analyses = partieFinie.analyses;
     idxAffiche = 0;
-    log(`🏁 Manche terminée : « ${partieFinie.solution} » en ${partieFinie.attempts.length} coup(s) — prête pour la revue`);
+    log(trouve
+      ? `🏁 Manche terminée : « ${partieFinie.solution} » en ${partieFinie.attempts.length} coup(s) — prête pour la revue`
+      : `🏁 Manche perdue : le mot était « ${partieFinie.solution} » (${partieFinie.attempts.length} coup(s)) — revue disponible`);
     mettreAJourLanceur(true);
   }
 
@@ -1119,8 +1244,11 @@
   function majSous() {
     if (!overlayEl || !partieFinie) return;
     const p = partieFinie;
+    const trouveTxt = (p.trouve === false)
+      ? `non trouvée — ${p.attempts.length} coup(s)`
+      : `trouvée en ${p.attempts.length} coup(s)`;
     overlayEl.querySelector('#tr-sous').innerHTML =
-      `Solution <span class="tr-sol">« ${p.solution} »</span> · ${p.k} lettres, départ « ${p.lettre} » · trouvée en ${p.attempts.length} coup(s)`;
+      `Solution <span class="tr-sol">« ${p.solution} »</span> · ${p.k} lettres, départ « ${p.lettre} » · ${trouveTxt}`;
     majOnglets();
   }
 
@@ -1498,6 +1626,7 @@
   window.__TR_DEBUG = {
     eattTop, eDuMot, feedbackCode, poolPour, remainingAvant, analyserCoup, bitsEREAvant, avancerBot,
     etatERE, gainERE, ereGainMot,
+    lireGrilleDuel, motVertAdversaire, trouverSolutionDOM, choisirPlateauJoueur, lireGrillePlateau,
     injecter(mots, sols, frq) {
       dico = mots.map(w => ({ w, codes: Uint8Array.from(w, c => c.charCodeAt(0) - 97) }));
       solutionsSet = new Set(sols);
