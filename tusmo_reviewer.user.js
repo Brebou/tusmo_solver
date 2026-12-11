@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.1-reviewer
+// @version      0.2-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, 👍 bon, ✓ correct, ?! imprécision, ?? gaffe), score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -43,7 +43,6 @@
   let dico = null;          // [{w, codes}] mots proposables
   let solutionsSet = null;  // Set des solutions possibles
   let freq = null;          // Map mot -> rang (1 = le plus fréquent)
-  let chargementEnCours = false;
   let overlayOuvert = false;
 
   let partieFinie = null;   // {k, lettre, attempts:[{word,result}], solution}
@@ -78,36 +77,42 @@
     });
   }
 
-  async function chargerDonnees(maj) {
-    if (dico || chargementEnCours) return;
-    chargementEnCours = true;
-    try {
-      maj('Chargement du dictionnaire…');
-      const brut = await gmFetch(DICO_URL);
-      dico = [...new Set(brut.split(/\r?\n/).map(w => w.trim().toLowerCase()).filter(Boolean))]
-        .filter(w => /^[a-z]+$/.test(w) && w.length >= 5 && w.length <= 9)
-        .map(w => ({ w, codes: Uint8Array.from(w, c => c.charCodeAt(0) - 97) }));
-      maj('Chargement des solutions possibles…');
-      const sols = await gmFetch(SOLUTIONS_URL);
-      solutionsSet = new Set(sols.split(/\r?\n/).map(w => w.trim().toLowerCase()).filter(Boolean));
-      maj('Chargement des fréquences…');
-      try {
-        const ftxt = await gmFetch(FREQ_URL);
-        freq = new Map();
-        ftxt.split(/\r?\n/).forEach((ligne, i) => {
-          const mot = ligne.split(' ')[0].trim().toLowerCase();
-          if (mot && !freq.has(mot)) freq.set(mot, i + 1);
-        });
-      } catch (e) {
-        freq = null;
-        log('⚠️ fréquences indisponibles', e);
-      }
-      log(`📚 ${dico.length} mots, ${solutionsSet.size} solutions, ${freq ? freq.size : 0} fréquences`);
-    } catch (e) {
-      log('❌ chargement:', e);
-      maj('Erreur de chargement — réessaie.');
+  // Chargement dédupliqué par promesse : l'auto-analyse et le rendu de la
+  // carte peuvent démarrer en même temps, ils partagent le même téléchargement.
+  let chargementPromesse = null;
+  function chargerDonnees(maj) {
+    if (!chargementPromesse) {
+      chargementPromesse = (async () => {
+        try {
+          maj('Chargement du dictionnaire…');
+          const brut = await gmFetch(DICO_URL);
+          dico = [...new Set(brut.split(/\r?\n/).map(w => w.trim().toLowerCase()).filter(Boolean))]
+            .filter(w => /^[a-z]+$/.test(w) && w.length >= 5 && w.length <= 9)
+            .map(w => ({ w, codes: Uint8Array.from(w, c => c.charCodeAt(0) - 97) }));
+          maj('Chargement des solutions possibles…');
+          const sols = await gmFetch(SOLUTIONS_URL);
+          solutionsSet = new Set(sols.split(/\r?\n/).map(w => w.trim().toLowerCase()).filter(Boolean));
+          maj('Chargement des fréquences…');
+          try {
+            const ftxt = await gmFetch(FREQ_URL);
+            freq = new Map();
+            ftxt.split(/\r?\n/).forEach((ligne, i) => {
+              const mot = ligne.split(' ')[0].trim().toLowerCase();
+              if (mot && !freq.has(mot)) freq.set(mot, i + 1);
+            });
+          } catch (e) {
+            freq = null;
+            log('⚠️ fréquences indisponibles', e);
+          }
+          log(`📚 ${dico.length} mots, ${solutionsSet.size} solutions, ${freq ? freq.size : 0} fréquences`);
+        } catch (e) {
+          log('❌ chargement:', e);
+          maj('Erreur de chargement — réessaie.');
+          chargementPromesse = null;
+        }
+      })();
     }
-    chargementEnCours = false;
+    return chargementPromesse;
   }
 
   const rangDe = (m) => (freq ? (freq.get(m) ?? 1000000) : 0);
@@ -169,7 +174,7 @@
 
   // Scan eatt complet : renvoie le top N des coups triés par E croissant
   // (départage fréquence dans la zone EPS), + Ebest + nb de quasi-ex æquo.
-  function eattTop(pool, remaining, k, attemptsLeft, topN) {
+  function eattTop(pool, remaining, k, attemptsLeft, topN, refEbrut) {
     const W = prefiltrer(pool, remaining, k, MAX_PAIRS);
     const nClasses = 3 ** k;
     const classes = new Int32Array(nClasses);
@@ -211,7 +216,12 @@
     const Ebest = scores.length ? scores[0].E : null;
     let nbQuasi = 0;
     if (Ebest !== null) for (const s of scores) { if (s.E <= Ebest + QUASI) nbQuasi++; else break; }
-    return { top: scores.slice(0, topN), Ebest, nbQuasi, total: scores.length };
+    let rangRef = null;
+    if (refEbrut !== undefined && refEbrut !== null) {
+      rangRef = 1;
+      for (const s of scores) if (s.Ebrut < refEbrut - EPS) rangRef++;
+    }
+    return { top: scores.slice(0, topN), Ebest, nbQuasi, total: scores.length, rangRef };
   }
 
   // E du mot joué, calculé indépendamment (même critère, sans biais relatif).
@@ -447,9 +457,9 @@
     const remaining = remainingAvant(i, partie);
     if (!remaining.length) return null;
     const motJoue = partie.attempts[i].word;
-    const scan = eattTop(pool, remaining, partie.k, MAX_ATTEMPTS - i, 5);
-    if (scan.Ebest === null) return null;
     const joue = eDuMot(motJoue, remaining, partie.k);
+    const scan = eattTop(pool, remaining, partie.k, MAX_ATTEMPTS - i, 5, joue.E);
+    if (scan.Ebest === null) return null;
     const gagne = i === partie.attempts.length - 1;
     const estMeilleur = joue.E <= scan.Ebest + EPS;
     const unique = scan.nbQuasi <= 1;
@@ -469,6 +479,7 @@
     const res = {
       motJoue, E: joue.E, Ebest: scan.Ebest, delta, verdict, gagne,
       alternatives, nbCandidats: remaining.length,
+      rangE: scan.rangRef ?? 1, nbAnalyses: scan.total,
       rang: rangDe(motJoue),
       meilleur: scan.top.length ? scan.top[0].mot.w : null,
     };
@@ -541,7 +552,6 @@
   .tr-badge.correct{background:rgba(34,211,238,.1);color:#a5f3fc;border:1.5px solid rgba(34,211,238,.5)}
   .tr-badge.imprecision{background:rgba(251,191,36,.12);color:#fcd34d;border:1.5px solid rgba(251,191,36,.55)}
   .tr-badge.gaffe{background:rgba(248,113,113,.12);color:#fca5a5;border:1.5px solid rgba(248,113,113,.6)}
-  .tr-motgros{font:800 34px/1 monospace;letter-spacing:2px;text-transform:uppercase}
   .tr-verdictlabel{font:600 13px/1 system-ui;opacity:.8;margin-top:5px}
 
   .tr-bloc{margin-top:20px}
@@ -573,6 +583,62 @@
     border-top-color:#22d3ee;border-right-color:#8b5cf6;animation:tr-spin .8s linear infinite}
   .tr-note{opacity:.55;font-size:12px;margin-top:18px;text-align:center}
   .tr-erreur{padding:40px;text-align:center;opacity:.8}
+
+  /* ---- v0.2 : résumé de partie, tuiles, lisibilité du strip ---- */
+  .tr-titre{background:linear-gradient(90deg,#eaf2ff,#a5f3fc 45%,#e879f9);
+    -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+  .tr-case.brillant{border-color:rgba(34,211,238,.55);box-shadow:0 0 12px rgba(34,211,238,.25)}
+  .tr-case.meilleur{border-color:rgba(52,211,153,.5)}
+  .tr-case.bon{border-color:rgba(52,211,153,.3)}
+  .tr-case.correct{border-color:rgba(34,211,238,.3)}
+  .tr-case.imprecision{border-color:rgba(251,191,36,.4)}
+  .tr-case.gaffe{border-color:rgba(248,113,113,.5);background:rgba(248,113,113,.06)}
+
+  .tr-recap{display:flex;align-items:center;gap:22px;flex-wrap:wrap;padding:2px 28px 10px}
+  .tr-precision{display:flex;align-items:center;gap:12px}
+  .tr-precision .tr-val{font:800 30px/1 system-ui;letter-spacing:-1px;
+    background:linear-gradient(90deg,#22d3ee,#8b5cf6);-webkit-background-clip:text;background-clip:text;
+    -webkit-text-fill-color:transparent}
+  .tr-precision .tr-lib{font:600 10.5px/1.45 system-ui;color:#9aa6c8;text-transform:uppercase;letter-spacing:1px}
+  .tr-chips{display:flex;gap:8px;flex-wrap:wrap}
+  .tr-chip{display:flex;align-items:center;gap:7px;padding:6px 11px;border-radius:999px;
+    border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.03);
+    font:600 12px/1 system-ui;color:#c6cfee}
+  .tr-chip .dot{width:9px;height:9px;border-radius:50%}
+  .tr-chip.zero{opacity:.32}
+  .tr-chip.brillant .dot{background:#22d3ee;box-shadow:0 0 8px rgba(34,211,238,.8)}
+  .tr-chip.meilleur .dot{background:#34d399}
+  .tr-chip.bon .dot{background:#6ee7b7}
+  .tr-chip.correct .dot{background:#67e8f9}
+  .tr-chip.imprecision .dot{background:#fbbf24}
+  .tr-chip.gaffe .dot{background:#f87171}
+  .tr-pire{margin-left:auto;font:600 12px/1.5 system-ui;color:#9aa6c8;text-align:right}
+  .tr-pire b{color:#fca5a5}
+
+  .tr-tuiles{display:flex;gap:6px;margin-bottom:4px}
+  .tr-tuile{width:52px;height:52px;border-radius:10px;display:flex;align-items:center;justify-content:center;
+    font:800 24px/1 monospace;text-transform:uppercase;animation:tr-pop .3s ease both}
+  .tr-tuile.ok{background:linear-gradient(160deg,#ef4444,#b91c1c);box-shadow:0 0 14px rgba(239,68,68,.45);color:#fff}
+  .tr-tuile.pres{background:linear-gradient(160deg,#f59e0b,#b45309);box-shadow:0 0 12px rgba(245,158,11,.4);color:#fff}
+  .tr-tuile.absent{background:rgba(255,255,255,.08);color:#aab3d6;border:1px solid rgba(255,255,255,.12)}
+
+  .tr-delta{margin-left:auto;font:700 13px/1 monospace;padding:7px 12px;border-radius:999px;flex:none;
+    border:1px solid rgba(255,255,255,.14);color:#c6cfee;background:rgba(255,255,255,.04)}
+  .tr-delta.brillant,.tr-delta.meilleur{color:#6ee7b7;border-color:rgba(52,211,153,.5)}
+  .tr-delta.imprecision{color:#fcd34d;border-color:rgba(251,191,36,.45)}
+  .tr-delta.gaffe{color:#fca5a5;border-color:rgba(248,113,113,.5)}
+
+  .tr-rangligne{font:600 12.5px/1.5 system-ui;color:#9aa6c8;margin-top:14px}
+  .tr-rangligne b{color:#a5f3fc}
+  .tr-alt-titre span{font:600 11px/1 system-ui;color:#5b6584;text-transform:none;letter-spacing:0;margin-left:8px}
+  .tr-rangnum{font:700 10px/1 monospace;color:#5b6584;width:26px;text-align:right;flex:none}
+  .tr-gap{display:flex;align-items:center;gap:8px;color:#5b6584;font:600 11.5px/1 system-ui;margin:6px 0 4px;padding-left:12px}
+
+  .tr-badge.brillant{animation:tr-pop .35s ease, tr-lueur 2.2s ease-in-out .4s infinite}
+  @keyframes tr-lueur{0%,100%{box-shadow:0 0 20px rgba(34,211,238,.5)}50%{box-shadow:0 0 30px rgba(34,211,238,.85)}}
+  .tr-lanceur.tr-pret{animation:tr-pulse 2.4s ease-in-out infinite}
+  @keyframes tr-pulse{0%,100%{box-shadow:0 0 22px rgba(34,211,238,.45),0 4px 14px rgba(0,0,0,.5)}
+    50%{box-shadow:0 0 30px rgba(34,211,238,.75),0 4px 14px rgba(0,0,0,.5)}}
   `;
 
   function badgeHTML(v, mini) {
@@ -627,16 +693,20 @@
         <button class="tr-fermer" id="tr-fermer" title="Fermer (Échap)">✕</button>
       </div>
       <div class="tr-strip" id="tr-strip"></div>
+      <div class="tr-recap" id="tr-recap"></div>
       <div class="tr-corps"><div class="tr-carte" id="tr-carte"></div></div>
     `;
     document.body.appendChild(overlayEl);
     overlayEl.querySelector('#tr-fermer').onclick = fermerOverlay;
     document.addEventListener('keydown', touchesGlobales);
+    const tok = ++analyseToken;
+    analyseAuto(tok);
     rendreTout();
   }
 
   function fermerOverlay() {
     overlayOuvert = false;
+    analyseToken++;
     if (overlayEl) { overlayEl.remove(); overlayEl = null; }
     document.removeEventListener('keydown', touchesGlobales);
     mettreAJourLanceur(!!partieFinie);
@@ -663,17 +733,8 @@
     const p = partieFinie;
     overlayEl.querySelector('#tr-sous').innerHTML =
       `Solution <span class="tr-sol">« ${p.solution} »</span> · ${p.k} lettres, départ « ${p.lettre} » · trouvée en ${p.attempts.length} coup(s)`;
-    const strip = overlayEl.querySelector('#tr-strip');
-    strip.innerHTML = '';
-    p.attempts.forEach((a, i) => {
-      const div = document.createElement('div');
-      div.className = 'tr-case' + (i === idxAffiche ? ' active' : '');
-      const cached = analyses.get(i);
-      div.innerHTML = `<div class="tr-glyph">${cached ? cached.verdict.glyph : '…'}</div>
-        <div class="tr-mot">${a.word}</div><div class="tr-num">#${i + 1}</div>`;
-      div.onclick = () => { idxAffiche = i; rendreTout(); };
-      strip.appendChild(div);
-    });
+    majStrip();
+    majRecap();
     rendreCarte();
   }
 
@@ -708,8 +769,9 @@
       return;
     }
 
-    const altLignes = res.alternatives.map(a => `
+    const altLigne = (a, rang) => `
       <div class="tr-alt${a.mot === res.meilleur ? ' meilleur' : ''}${a.joue ? ' joue' : ''}">
+        <div class="tr-rangnum">#${rang}</div>
         ${badgeHTML(a.verdict, true)}
         <div class="tr-w">${a.mot}${a.joue ? '<i>← ton coup</i>' : (a.mot === res.meilleur ? '<i>le meilleur ici</i>' : '')}</div>
         <div class="tr-mini-piste">
@@ -717,7 +779,14 @@
           ${barrePiste(largeurFreq(rangDe(a.mot)), 'freq')}
         </div>
         <div class="tr-valeurs">E ${a.E.toFixed(2)} · ${texteRang(rangDe(a.mot))}</div>
-      </div>`).join('');
+      </div>`;
+    const dansTop = res.alternatives.some(a => a.joue);
+    const altLignes = res.alternatives.map((a, j) => altLigne(a, j + 1)).join('') +
+      (dansTop ? '' : `<div class="tr-gap">⋯ ton coup n'est pas dans le top 5</div>` +
+        altLigne({ mot: res.motJoue, E: res.E, verdict: res.verdict, joue: true }, res.rangE));
+    const clsTuile = { 0: 'absent', 1: 'ok', 2: 'pres' };
+    const tuiles = p.attempts[i].result.map((s, j) =>
+      `<div class="tr-tuile ${clsTuile[s]}" style="animation-delay:${60 + j * 50}ms">${res.motJoue[j]}</div>`).join('');
 
     carte.innerHTML = `
       <div class="tr-nav">
@@ -729,9 +798,10 @@
       <div class="tr-coup">
         ${badgeHTML(res.verdict)}
         <div>
-          <div class="tr-motgros">${res.motJoue}</div>
+          <div class="tr-tuiles">${tuiles}</div>
           <div class="tr-verdictlabel">${res.verdict.label}${res.gagne ? ' · coup gagnant 🎯' : ''} · ${res.nbCandidats} candidat(s) possible(s) à ce moment</div>
         </div>
+        <div class="tr-delta ${res.verdict.cls}">Δ ${res.delta.toFixed(2)}</div>
       </div>
       <div class="tr-bloc">
         <div class="tr-barre-titre"><b>Score eatt</b><span>${res.E.toFixed(2)} coups attendus (meilleur : ${res.Ebest.toFixed(2)})</span></div>
@@ -741,9 +811,10 @@
         <div class="tr-barre-titre"><b>Fréquence du mot</b><span>${texteRang(res.rang)}</span></div>
         ${barrePiste(largeurFreq(res.rang), 'freq')}
       </div>
-      <div class="tr-alt-titre">Les 5 meilleurs coups ici</div>
+      <div class="tr-rangligne">${res.rangE <= 1 ? "C'était la <b>meilleure option</b> du dictionnaire" : `<b>${res.rangE}<sup>e</sup> meilleure option</b> sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués`}</div>
+      <div class="tr-alt-titre">Top 5 des meilleures options <span>sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués</span></div>
       ${altLignes || '<div class="tr-erreur">Analyse indisponible pour ce coup.</div>'}
-      <div class="tr-note">Barre haute = score eatt (100 % = le meilleur coup) · barre basse = fréquence (log, 1 = mot le plus courant du français) · ← → pour naviguer</div>
+      <div class="tr-note">!! brillant · ★ meilleur · 👍 bon · ✓ correct · ?! imprécision · ?? gaffe &nbsp;—&nbsp; barre haute : score eatt (100 % = meilleur) · barre basse : fréquence (log) · ← → pour naviguer</div>
     `;
     carte.querySelector('#tr-prev').onclick = () => naviguer(-1);
     carte.querySelector('#tr-next').onclick = () => naviguer(1);
@@ -751,17 +822,75 @@
     requestAnimationFrame(() => {
       carte.querySelectorAll('.tr-piste i').forEach(el => { el.style.width = el.dataset.cible + '%'; });
     });
-    rendreStripApresAnalyse();
+    majStrip();
+    majRecap();
   }
 
-  function rendreStripApresAnalyse() {
+  function majStrip() {
     if (!overlayEl || !partieFinie) return;
-    const cases = overlayEl.querySelectorAll('.tr-case');
+    const strip = overlayEl.querySelector('#tr-strip');
+    if (!strip) return;
+    strip.innerHTML = '';
     partieFinie.attempts.forEach((a, i) => {
       const cached = analyses.get(i);
-      const glyph = cases[i] && cases[i].querySelector('.tr-glyph');
-      if (glyph && cached) glyph.textContent = cached.verdict.glyph;
+      const div = document.createElement('div');
+      div.className = 'tr-case' + (i === idxAffiche ? ' active' : '') + (cached ? ' ' + cached.verdict.cls : '');
+      div.innerHTML = `<div class="tr-glyph">${cached ? cached.verdict.glyph : '…'}</div>
+        <div class="tr-mot">${a.word}</div><div class="tr-num">#${i + 1}</div>`;
+      div.onclick = () => { idxAffiche = i; rendreTout(); };
+      strip.appendChild(div);
     });
+  }
+
+  const POINTS_VERDICT = { brillant: 100, meilleur: 97, bon: 88, correct: 74, imprecision: 48, gaffe: 15 };
+  const LIBELLES_CHIPS = [
+    ['brillant', '!! brillant'], ['meilleur', '★ meilleur'], ['bon', '👍 bon'],
+    ['correct', '✓ correct'], ['imprecision', '?! imprécision'], ['gaffe', '?? gaffe'],
+  ];
+
+  function majRecap() {
+    if (!overlayEl || !partieFinie) return;
+    const box = overlayEl.querySelector('#tr-recap');
+    if (!box) return;
+    const n = partieFinie.attempts.length;
+    const counts = {};
+    let done = 0, sum = 0, pire = null;
+    for (let i = 0; i < n; i++) {
+      const a = analyses.get(i);
+      if (!a) continue;
+      done++;
+      sum += POINTS_VERDICT[a.verdict.cls] || 0;
+      counts[a.verdict.cls] = (counts[a.verdict.cls] || 0) + 1;
+      if (!pire || a.delta > pire.delta) pire = { i, delta: a.delta, mot: a.motJoue };
+    }
+    const precision = done ? Math.round(sum / done) : null;
+    const chips = LIBELLES_CHIPS.map(([cls, lib]) =>
+      `<div class="tr-chip ${cls}${counts[cls] ? '' : ' zero'}"><span class="dot"></span>${lib} · ${counts[cls] || 0}</div>`
+    ).join('');
+    box.innerHTML = `
+      <div class="tr-precision">
+        <div class="tr-val">${precision === null ? '…' : precision + '%'}</div>
+        <div class="tr-lib">précision<br>${done}/${n} coups analysés</div>
+      </div>
+      <div class="tr-chips">${chips}</div>
+      <div class="tr-pire">${pire ? `pire coup : <b>#${pire.i + 1} ${pire.mot}</b> (Δ +${pire.delta.toFixed(2)})` : 'analyse en cours…'}</div>
+    `;
+  }
+
+  // Auto-analyse de tous les coups en arrière-plan : le strip et le récap se
+  // remplissent progressivement pendant que le joueur lit le premier coup.
+  let analyseToken = 0;
+  async function analyseAuto(tok) {
+    const p = partieFinie;
+    if (!p) return;
+    for (let i = 0; i < p.attempts.length; i++) {
+      if (tok !== analyseToken || !overlayEl) return;
+      if (analyses.has(i)) continue;
+      await analyserCoup(i, p, () => {});
+      if (tok !== analyseToken || !overlayEl) return;
+      majStrip();
+      majRecap();
+    }
   }
 
   // ==================== INIT ====================
