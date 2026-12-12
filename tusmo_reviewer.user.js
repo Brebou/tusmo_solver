@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.14-reviewer
+// @version      0.6.15-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -791,11 +791,19 @@
     let txt = '';
     try { txt = (document.body.innerText || '').toLowerCase(); } catch (e) { return false; }
     if (RE_DEFAITE.test(txt)) return false;
-    // « victoire » isolé peut venir de statistiques (« série de victoires »)
-    // ou d'un bandeau ADVERSE (« victoire de l'adversaire ») sur un écran de
-    // DÉFAITE : la ligne qui porte le mot-victoire doit être exempte de tout
-    // contexte adverse, sinon c'est la défaite qui parle.
-    return txt.split(/\n+/).some(l => RE_VICTOIRE.test(l) && !RE_ADVERSE.test(l));
+    // Faux « victoire » à bannir : la victoire DE L'ADVERSAIRE (« victoire de
+    // l'adversaire ») ou sa rapidité — PAS une simple co-mention sur une
+    // bannière combinée (« Toi : 4 essais — Adversaire : 6 », qui reste une
+    // victoire du joueur).
+    if (/(victoire|manche)\s+(?:de|du|des|pour)\s+[^.!?\n]{0,30}(adversaire|adverse|opposant)|(adversaire|adverse|opposant)[^.!?\n]{0,30}\b(?:a|est)\b[^.!?\n]{0,20}(gagn|victoire|rapide)/i.test(txt)) return false;
+    // 1) voie stricte : une ligne porte le mot-victoire SANS aucun contexte
+    //    adverse (élimine les statistiques « série de victoires »).
+    if (txt.split(/\n+/).some(l => RE_VICTOIRE.test(l) && !RE_ADVERSE.test(l))) return true;
+    // 2) voie tolérante : le mot-victoire existe mais chaque ligne qui le
+    //    porte mentionne aussi l'adversaire (bannière combinée « toi vs
+    //    adversaire », saut de ligne exotique…). Les écrans de DÉFAITE et les
+    //    victoires ADVERSES sont déjà exclus plus haut.
+    return RE_VICTOIRE.test(txt);
   }
 
   // Victoire détectée mais solution introuvable par les voies normales :
@@ -839,8 +847,14 @@
       let adverse = false;
       if (motsJoueur && motsJoueur.length) {
         const g = lireGrillePlateau(b);
-        adverse = !(g && g.attempts.length >= motsJoueur.length
-          && motsJoueur.every((m, i) => g.attempts[i] && g.attempts[i].word === m));
+        // Comparaison sur le RECOUVREMENT : un récap TRONQUÉ (moins de lignes
+        // que le tampon) reste celui du joueur si ses mots coïncident ;
+        // le plateau adverse diverge dès le premier mot. Un plateau
+        // illisible n'est pas puni (on ne tranche pas).
+        if (g && g.attempts.length) {
+          const n = Math.min(g.attempts.length, motsJoueur.length);
+          adverse = !g.attempts.slice(0, n).every((a, i) => a && a.word === motsJoueur[i]);
+        }
       }
       return { mot: w, adverse };
     }
