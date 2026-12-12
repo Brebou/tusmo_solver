@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Sonde Duel (diagnostic)
 // @namespace    https://tusmo.fr/
-// @version      0.2.0-sonde
+// @version      0.3.0-sonde
 // @description  Sonde de diagnostic pour la capture du mode DUEL : reproduit la lecture du Reviewer (cellules, plateaux géométriques, couleurs, popups) ET sonde l'ÉCRAN DE FIN (onglet final : squelette DOM filtré, boutons, texte complet) à chaque changement. Sans effet sur le jeu. En fin de partie, taper __SONDE() dans la console : le dump est copié dans le presse-papiers (et affiché), à coller tel quel. Clique les onglets « Moi » / « Adversaire » avant __SONDE() pour capturer chaque vue.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -223,8 +223,27 @@
       }
     } catch (e) { /* ignore */ }
     let texte = '';
+    let texteCache = '';
     try { texte = (document.body.innerText || '').slice(0, 1500); } catch (e) {}
-    return { squelette: skel, boutons, texte };
+    try { texteCache = (document.body.textContent || '').slice(0, 4000); } catch (e) {}
+    // Diagnostic des signaux victoire/défaite (innerText = texte VISIBLE,
+    // textContent = y compris texte masqué) — pour comprendre pourquoi
+    // detecterVictoire() du Reviewer s'est trompée.
+    const signaux = {
+      innerText: {
+        victoireFaible: /(victoire|bravo|bien jou[\u00e9e]|f[\u00e9e]licitation|parfait)/i.test(texte),
+        victoireForte: /(tu as gagn|vous avez gagn|manche gagn[\u00e9e]e|tu remportes|vous remportez)/i.test(texte),
+        defaite: /(perdu|d[\u00e9e]faite|dommage|manche perdue|rat[\u00e9e]|plus rapide|plus lent|[\u00e9\u00e8]chec|[\u00e9\u00e8]puis|avant toi)/i.test(texte),
+        leMotEtait: /le mot (?:[\u00e9e]tait|etait)/i.test(texte),
+      },
+      textContent: {
+        victoireFaible: /(victoire|bravo|bien jou[\u00e9e]|f[\u00e9e]licitation|parfait)/i.test(texteCache),
+        victoireForte: /(tu as gagn|vous avez gagn|manche gagn[\u00e9e]e|tu remportes|vous remportez)/i.test(texteCache),
+        defaite: /(perdu|d[\u00e9e]faite|dommage|manche perdue|rat[\u00e9e]|plus rapide|plus lent|[\u00e9\u00e8]chec|[\u00e9\u00e8]puis|avant toi)/i.test(texteCache),
+        leMotEtait: /le mot (?:[\u00e9e]tait|etait)/i.test(texteCache),
+      },
+    };
+    return { squelette: skel, boutons, texte, signaux };
   }
 
   const fins = [];
@@ -309,6 +328,7 @@
           fins.push({ t: new Date().toISOString(), ...fin });
           if (fins.length > 6) fins.shift();
           log('\ud83c\udfc6 ÉCRAN DE FIN capturé (squelette ' + fin.squelette.length + ' nœuds, ' + fin.boutons.length + ' boutons) — clique chaque onglet (Moi / Adversaire) pour tout capturer, puis __SONDE()');
+          log('signaux de fin : ' + JSON.stringify(fin.signaux));
         }
       } else if (derniereSigFin) {
         derniereSigFin = '';
@@ -318,7 +338,8 @@
   }
 
   function log(msg) {
-    try { console.log(PREFIX + ' ' + msg); } catch (e) { /* ignore */ }
+    try { console.log('%c' + PREFIX, 'background:#c62828;color:#fff;padding:1px 6px;border-radius:3px;font-weight:bold', msg); } catch (e) { /* ignore */ }
+    try { console.warn(PREFIX + ' ' + msg); } catch (e) { /* ignore */ }
   }
 
   // Dump complet : __SONDE() dans la console → copié + affiché.
@@ -345,7 +366,11 @@
     return 'dump ' + dump.length + ' caractères (historique ' + historique.length + ', écrans de fin ' + fins.length + ', événements ' + evenements.length + ')';
   };
 
-  log('sonde active — joue normalement ; à la fin du duel, tape __SONDE() dans la console et colle le dump');
+  log('sonde v0.3.0 ACTIVE — joue normalement ; à la fin du duel, tape __SONDE() dans la console et colle le dump');
   installerClavier();
   sonder(false);
+  // Heartbeat : preuve de vie toutes les 20 s (compteurs + rappel).
+  setInterval(() => {
+    log('vive — ' + historique.length + ' snapshot(s), ' + fins.length + 'écran(s) de fin, ' + evenements.length + ' saisie(s) — tape __SONDE() pour le dump');
+  }, 20000);
 })();
