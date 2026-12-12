@@ -16,6 +16,15 @@
 (function () {
   'use strict';
 
+  // BALISE DE CHARGEMENT : preuve en console que LE script tourne (et sa
+  // version exacte) — première piste quand « plus rien ne sort » : sans cette
+  // ligne, le userscript n'est pas chargé (mauvaise version, install
+  // périmée) ; avec cette ligne mais rien après, le DOM est illisible.
+  try {
+    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.17-reviewer';
+    console.warn('[TR-SONDE] Reviewer ' + v + ' chargé — ' + (typeof location !== 'undefined' ? location.href : ''));
+  } catch (e) {}
+
   // ==================== CONFIG ====================
   const DEBUG = true;
   const MAX_ATTEMPTS = 6;
@@ -970,6 +979,10 @@
   // le tampon ni finaliser.
   let extractionAdv = false;
   let advAfficheJusqua = 0;
+  // Diagnostics « plus rien ne capte » : compteur de polls sans aucune
+  // cellule lisible — journalisé en console pour distinguer un DOM changé
+  // (script vivant, grilles introuvables) d'un script mort.
+  let pollsMorts = 0;
   // Le plateau lu est-il celui du JOUEUR ? Égalité stricte, PRÉFIXE (grille
   // complète relue) ou SEGMENT TERMINAL (grille défilée, seul le bas reste
   // lisible en 9 lettres) des essais du joueur. L'ancien test (longueur
@@ -1058,6 +1071,19 @@
     let lu;
     try {
       const cells = collectCells();
+      if (!cells.length) {
+        pollsMorts++;
+        if (pollsMorts === 4 || (pollsMorts > 4 && pollsMorts % 20 === 0)) {
+          try {
+            const nCC = document.querySelectorAll('.cell-content').length;
+            const nBtn = document.querySelectorAll('button, [role="button"], a').length;
+            console.warn('[TR-SONDE] aucune cellule lue (' + pollsMorts + ' polls) — .cell-content=' + nCC + ' · boutons=' + nBtn + ' · url=' + location.pathname);
+          } catch (e) {}
+        }
+      } else if (pollsMorts) {
+        console.warn('[TR-SONDE] cellules de nouveau lues après ' + pollsMorts + ' poll(s) mort(s)');
+        pollsMorts = 0;
+      }
       lu = cells.length ? lireGrilleDuel(buildBoards(cells)) : null;
     } catch (e) { return; }
     // Tampon de manche : les essais sont capturés PENDANT le jeu, quand le
@@ -2699,6 +2725,7 @@
     } catch (e) {}
     return {
       horodatage: new Date().toISOString(),
+      cellules: (() => { try { return document.querySelectorAll('.cell-content').length; } catch (e) { return -1; } })(),
       innerText: analyse(txt), textContent: analyse(txc),
       extraitInnerText: txt.slice(-400),
       grilles, boutons: boutons.slice(0, 12),
