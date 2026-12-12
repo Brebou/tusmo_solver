@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.16-reviewer
+// @version      0.6.17-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -660,6 +660,20 @@
         if (memo) return memo;
       }
     }
+    // Le tampon connaît les mots du JOUEUR : le plateau qui les prolonge
+    // (préfixe exact, mots dans le même ordre) est le sien — l'adversaire
+    // n'a pas joué les mêmes mots. À l'écran de fin, aucune ligne active
+    // n'existe nulle part et l'ancien heuristique « plateau le plus rempli »
+    // prenait le plateau ADVERSE (souvent plus complet) → essais du joueur
+    // remplacés par ceux de l'adversaire (« premier mot inventé »).
+    if (mancheBuf && mancheBuf.attempts.length) {
+      const candidats = boards.filter(b => {
+        const g = lireGrillePlateau(b);
+        return g.attempts.length && mancheBuf.attempts.every((a, i) =>
+          g.attempts[i] && g.attempts[i].word === a.word);
+      });
+      if (candidats.length === 1) return candidats[0];
+    }
     return pickPlayerBoard(boards);
   }
 
@@ -792,6 +806,19 @@
   // seuls sont empoisonnables (bannière de défaite en image, discussion,
   // statistiques) et ont déjà produit un faux essai sur une DÉFAITE.
   const RE_VICTOIRE_FORTE = /(tu as gagn|vous avez gagn|manche gagn[\u00e9e]e|tu remportes|vous remportez)/i;
+  // Faux positif réel : « Tu as gagné 3 manches » (score CUMULATIF du duel,
+  // affiché à l'écran de fin même quand LA manche vient d'être perdue) matche
+  // « tu as gagn » → fabrication d'un essai tout vert sur une défaite. On
+  // refuse toute victoire suivie d'un compteur (chiffre, « 2/5 », « une
+  // manche », « une partie ») ; « tu as gagné la manche » reste valable.
+  function victoireExpliciteDuel() {
+    let txt = '';
+    try { txt = (document.body.innerText || '').toLowerCase(); } catch (e) { return false; }
+    if (RE_DEFAITE.test(txt)) return false;
+    if (!RE_VICTOIRE_FORTE.test(txt)) return false;
+    if (/(tu as gagn[\u00e9e]|vous avez gagn[\u00e9e])[^.!?\n]{0,15}(\d|une? (?:manche|partie)|[0-9]\s*\/)/i.test(txt)) return false;
+    return true;
+  }
   function detecterVictoire() {
     let txt = '';
     try { txt = (document.body.innerText || '').toLowerCase(); } catch (e) { return false; }
@@ -895,6 +922,15 @@
     return -1;
   }
 
+  // La source est-elle une relecture (égalité complète ou segment TERMINAL,
+  // mots seulement — les couleurs relues d'une même grille sont identiques)
+  // des essais de référence ? Sert à reconnaître l'écran de fin PRÉCÉDENT
+  // (plateau du joueur ou de l'ADVERSAIRE) relu après finalisation.
+  function relit(src, ref) {
+    if (!ref || !ref.length || !src || !src.length) return false;
+    if (src.length === ref.length && src.every((a, i) => a.word === ref[i].word)) return true;
+    return aligneFin(src.map(a => ({ word: a.word })), ref, false) >= 0;
+  }
   function completerTampon(k, lettre, bufAttempts, solution) {
     let boards = [];
     try {
@@ -924,46 +960,73 @@
     return best;
   }
 
-  // ==================== EXTRACTION ADVERSAIRE (draft) ====================
-  // Les essais adverses sont captés en direct quand son plateau est visible
-  // (lireGrilleDuel → advAttempts). À la fin, l'écran de résultat les cache
-  // souvent derrière un bouton (« Adversaire », « Voir son plateau »…) : on
-  // le clique, on relit les grilles et on garde le plateau qui n'est PAS
-  // celui du joueur (mêmes essais). Pendant les clics, surveiller se met en
-  // pause : ces lectures ne doivent ni nourrir le tampon ni finaliser.
+  // ==================== EXTRACTION ADVERSAIRE ====================
+  // Les essais adverses (mots + COULEURS) sont captés en direct quand son
+  // plateau est visible (lireGrilleDuel → advAttempts). À la fin, l'écran de
+  // résultat les cache souvent : soit les deux plateaux restent lisibles
+  // côte à côte (lecture directe), soit il faut cliquer un bouton/onglet
+  // (« Adversaire », « Voir son plateau », « Son parcours »…). Pendant les
+  // clics, surveiller se met en pause : ces lectures ne doivent ni nourrir
+  // le tampon ni finaliser.
   let extractionAdv = false;
   let advAfficheJusqua = 0;
+  // Le plateau lu est-il celui du JOUEUR ? Égalité stricte, PRÉFIXE (grille
+  // complète relue) ou SEGMENT TERMINAL (grille défilée, seul le bas reste
+  // lisible en 9 lettres) des essais du joueur. L'ancien test (longueur
+  // égale + mots égaux) laissait passer une relecture défilée du plateau du
+  // joueur, prise à tort pour le plateau adverse → « résultats » faux.
+  function estPlateauJoueur(attempts, p) {
+    const motsP = p.attempts.map(a => a.word);
+    if (attempts.length <= motsP.length
+      && attempts.every((a, i) => a.word === motsP[i])) return true;
+    return aligneFin(attempts.map(a => ({ word: a.word })), p.attempts, false) >= 0;
+  }
+  // Lecture directe des grilles affichées : le plateau qui n'est PAS celui
+  // du joueur (ni son reflet tronqué) porte les essais adverses.
+  function lireAdvDirect(p) {
+    try {
+      const cells = collectCells();
+      const boards = cells.length ? buildBoards(cells) : [];
+      for (const b of boards) {
+        const g = lireGrillePlateau(b);
+        if (g.k !== p.k || g.startLetter !== p.lettre || !g.attempts.length) continue;
+        if (estPlateauJoueur(g.attempts, p)) continue;
+        const adv = g.attempts.map(a => ({ word: a.word, result: a.result }));
+        if (!p.adv || adv.length > p.adv.length) {
+          p.adv = adv;
+          log(`\ud83d\udc64 Essais de l'adversaire récupérés : ${p.adv.map(a => a.word).join(' · ')}`);
+        }
+        return p.adv;
+      }
+    } catch (e) {}
+    return null;
+  }
   async function extraireAdversaire(p) {
     if (p.adv && p.adv.length) return p.adv;
+    if (lireAdvDirect(p)) return p.adv;
     const boutons = [];
     try {
-      for (const el of document.querySelectorAll('button, [role="button"], [class*="btn"], a')) {
+      for (const el of document.querySelectorAll('button, [role="button"], [role="tab"], [class*="btn"], [class*="tab"], a')) {
         const t = (el.textContent || '').trim();
-        if (t && t.length < 40 && /adversaire/i.test(t)) boutons.push(el);
+        if (t && t.length < 40
+          && /adversaire|advers|opponent|son plateau|sa grille|son parcours/i.test(t)) boutons.push(el);
       }
     } catch (e) { return p.adv; }
     if (!boutons.length) return p.adv;
     extractionAdv = true;
-    advAfficheJusqua = Date.now() + 4000;
+    advAfficheJusqua = Date.now() + 6000;
     try {
-      for (const el of boutons.slice(0, 3)) {
+      for (const el of boutons.slice(0, 4)) {
         try { el.click(); } catch (e) { continue; }
-        await new Promise(r => setTimeout(r, 450));
-        let boards = [];
-        try {
-          const cells = collectCells();
-          boards = cells.length ? buildBoards(cells) : [];
-        } catch (e) { continue; }
-        for (const b of boards) {
-          const g = lireGrillePlateau(b);
-          if (g.k !== p.k || g.startLetter !== p.lettre || !g.attempts.length) continue;
-          const memeQueJoueur = g.attempts.length === p.attempts.length
-            && g.attempts.every((a, i) => a.word === p.attempts[i].word);
-          if (memeQueJoueur) continue;
-          p.adv = g.attempts.map(a => ({ word: a.word, result: a.result }));
-          log(`👤 Essais de l'adversaire récupérés : ${p.adv.map(a => a.word).join(' · ')}`);
-          try { el.click(); } catch (e) {} // bascule en arrière si c'est un toggle
-          return p.adv;
+        // Le panneau adverse peut s'animer avant d'afficher ses grilles :
+        // on relit plusieurs fois après le clic.
+        for (let t = 0; t < 4; t++) {
+          await new Promise(r => setTimeout(r, 300));
+          const adv = lireAdvDirect(p);
+          if (adv) {
+            try { el.click(); } catch (e) {} // bascule en arrière si c'est un toggle
+            return adv;
+          }
         }
       }
       return p.adv;
@@ -1024,19 +1087,46 @@
           || mancheBuf.attempts[i].result.join(',') !== lu.attempts[i].result.join(',')) coherent = false;
       }
       if (!coherent) {
+        // Relecture partielle de la MÊME manche (grille DÉFILÉE : préfixe ou
+        // segment terminal du tampon, mots ET couleurs) : ni tampon périmé ni
+        // changement de vue — le tampon complet reste la référence (sans ce
+        // filet, la branche « vue changée » jetait le tampon et la manche se
+        // finalisait AMPUTÉE des essais défilés : le « 3e mot manqué »).
+        const memeManche = aligneFin(lu.attempts, mancheBuf.attempts, true) >= 0
+          || (lu.attempts.length <= mancheBuf.attempts.length
+            && lu.attempts.every((a, i) => a.word === mancheBuf.attempts[i].word
+              && a.result.length === mancheBuf.attempts[i].result.length
+              && a.result.every((s, j) => s === mancheBuf.attempts[i].result[j])));
         const rp = revues.length ? revues[0] : null;
-        // Périmé = préfixe EXACT de la revue déjà finalisée, OU segment
-        // TERMINAL de celle-ci (écran de fin avec grille défilée : le tampon
-        // reconstruit depuis la fin n'est plus un préfixe — sans ce test il
-        // resterait collé et bloquerait la manche suivante à clé identique).
-        const perime = !!rp && rp.k === lu.k && rp.lettre === lu.startLetter
+        // Périmé (JOUEUR) = préfixe EXACT de la revue déjà finalisée, OU
+        // segment TERMINAL de celle-ci (écran de fin avec grille défilée : le
+        // tampon reconstruit depuis la fin n'est plus un préfixe — sans ce
+        // test il resterait collé et bloquerait la manche suivante à clé
+        // identique).
+        const perimeJoueur = !!rp && rp.k === lu.k && rp.lettre === lu.startLetter
           && ((rp.attempts.length >= mancheBuf.attempts.length
             && mancheBuf.attempts.every((a, i) =>
               a.word === rp.attempts[i].word
               && a.result.length === rp.attempts[i].result.length
               && a.result.every((s, j) => s === rp.attempts[i].result[j])))
             || aligneFin(mancheBuf.attempts, rp.attempts, true) >= 0);
-        if (perime) {
+        // Périmé (ADVERSAIRE) = le tampon est le plateau adverse de la manche
+        // précédente relu après finalisation (même clé k+lettre : les deux
+        // joueurs cherchent le même mot) → revue fantôme « premier mot
+        // inventé » + ligne verte adverse prise pour la victoire du joueur.
+        const perimeAdv = !!rp && rp.k === lu.k && rp.lettre === lu.startLetter
+          && relit(mancheBuf.attempts, rp.adv);
+        // Sans données adverses extraites : une ligne TOUTE VERTE égale à la
+        // solution d'une manche PERDUE ne peut pas appartenir au joueur —
+        // c'est la ligne gagnante adverse restée à l'écran.
+        const derBuf = mancheBuf.attempts.length ? mancheBuf.attempts[mancheBuf.attempts.length - 1] : null;
+        const perimeVerte = !!rp && rp.k === lu.k && rp.lettre === lu.startLetter
+          && !rp.trouve && !mancheBuf.adv
+          && !!derBuf && derBuf.result.length && derBuf.result.every(s => s === 1)
+          && derBuf.word === rp.solution;
+        if (memeManche) {
+          // rien : le tampon complet reste la référence de la manche
+        } else if (perimeJoueur || perimeAdv || perimeVerte) {
           mancheBuf.attempts = [];
           mancheBuf.adv = null;
           if (miniOuvert) fermerMini();
@@ -1052,6 +1142,12 @@
         }
       }
       if (coherent) {
+        // Drapeau duel PERSISTANT : à l'écran de fin les plateaux disparaissent
+        // (lu.adversaire null, advAttempts vide) et l'ancien test enDuel
+        // retombait sur la détection générique, empoisonnable par la
+        // discussion. Une seule lecture duel pendant la manche suffit à
+        // verrouiller le mode pour toute la finalisation.
+        if (lu.adversaire || (lu.advAttempts && lu.advAttempts.length)) mancheBuf.duel = true;
         mancheBuf.attempts = lu.attempts.map(a => ({ word: a.word, result: a.result }));
         if (lu.advAttempts && lu.advAttempts.length) {
           mancheBuf.adv = lu.advAttempts.map(a => ({ word: a.word, result: a.result }));
@@ -1128,10 +1224,10 @@
     // essai tout vert sur une DÉFAITE est le bug observé (« il a inventé un
     // mot »). On exige donc, en duel, une victoire EXPLICITE ; en solo
     // (pas de discussion), la détection générique reste valable.
-    const enDuel = !!(lu && lu.adversaire) || !!(mancheBuf && mancheBuf.adv);
+    const enDuel = !!(lu && lu.adversaire) || !!(mancheBuf && (mancheBuf.adv || mancheBuf.duel));
     let preuveVictoire = detecterVictoire();
     if (enDuel) {
-      try { preuveVictoire = RE_VICTOIRE_FORTE.test((document.body.innerText || '').toLowerCase()); } catch (e) { preuveVictoire = false; }
+      try { preuveVictoire = victoireExpliciteDuel(); } catch (e) { preuveVictoire = false; }
     }
     if (!parAdversaire && source.attempts.length < MAX_ATTEMPTS
       && !derniere.result.every(r => r === 1) && derniere.word !== solution
@@ -1171,6 +1267,23 @@
         || aligneFin(source.attempts.map(a => ({ word: a.word, result: a.result })), rp0.attempts, true) >= 0)) {
       return;
     }
+    // REVUE FANTÔME (le « premier mot inventé » + « mot gagnant ajouté alors
+    // que j'ai perdu ») : la source est le PLATEAU ADVERSE de la manche
+    // précédente relu après finalisation — même clé (les deux joueurs
+    // cherchent le même mot), dernière ligne toute verte = solution. Sans ce
+    // garde, le tampon empoisonné devient une revue complète inventée.
+    if (rp0 && rp0.k === source.k && rp0.lettre === source.lettre) {
+      const fantome = relit(source.attempts, rp0.adv)
+        || (!rp0.trouve && !rp0.adv
+          && derniere.result.length && derniere.result.every(r => r === 1)
+          && derniere.word === rp0.solution
+          && !relit(source.attempts, rp0.attempts));
+      if (fantome) {
+        log('\ud83d\udc7b Relecture du plateau adverse écartée (revue fantôme évitée)');
+        mancheBuf = null;
+        return;
+      }
+    }
     const trouve = derniere.word === solution;
     const nouvelle = {
       k: source.k, lettre: source.lettre,
@@ -1190,14 +1303,22 @@
     log(trouve
       ? `🏁 Manche terminée : « ${partieFinie.solution} » en ${partieFinie.attempts.length} coup(s) — prête pour la revue`
       : `🏁 Manche perdue : le mot était « ${partieFinie.solution} » (${partieFinie.attempts.length} coup(s)) — revue disponible`);
+    try {
+      const sig = signauxFin();
+      console.warn(`[TR-SONDE] fin de manche — ${trouve ? 'victoire' : 'défaite'} · innerText: ${JSON.stringify(sig.innerText)} · textContent: ${JSON.stringify(sig.textContent)}`);
+    } catch (e) {}
     mettreAJourLanceur(true);
     // DRAFT adverse : aucun essai adverse capté en direct ? On tente
     // l'extraction sur l'écran de fin (bouton « Adversaire »), puis on
     // rafraîchit le panneau express s'il est ouvert pour la comparaison.
     if (!partieFinie.adv) {
-      extraireAdversaire(partieFinie).then(adv => {
+      const tenterAdv = () => extraireAdversaire(partieFinie).then(adv => {
         if (adv && miniOuvert && miniEl) rendreMini(++miniToken);
       });
+      tenterAdv();
+      // L'écran de fin peut se poser APRÈS la finalisation (animation) :
+      // une deuxième tentative rattrape la lecture directe ou le bouton.
+      setTimeout(() => { if (partieFinie && !partieFinie.adv) tenterAdv(); }, 2500);
     }
   }
 
@@ -1667,6 +1788,15 @@
   .tr-cmp-n .des{color:#fca5a5}
   .tr-cmp-n .egal{color:#5b6584}
   .tr-cmp-note{margin-top:4px;font:500 9px/1.4 system-ui;color:#5b6584}
+  .tr-mini-tuiles{display:inline-flex;gap:2px;vertical-align:middle}
+  .tr-cmp-w .tr-mini-tuiles{margin:0}
+  .tr-mini-tuiles i{font:700 9px/13px monospace;width:13px;height:13px;border-radius:3px;
+    text-align:center;font-style:normal;text-transform:uppercase;color:#fff}
+  .tr-mini-tuiles i.ok{background:#dc2626}
+  .tr-mini-tuiles i.pres{background:#d97706}
+  .tr-mini-tuiles i.absent{background:rgba(255,255,255,.10);color:#aab3d6}
+  #tr-compar{margin:2px 28px 0}
+  #tr-compar .tr-cmp{max-width:760px;margin:0 auto 10px}
 
   /* ---- v0.6.12 : draft MOBILE — format portrait, aucun espace latéral.
        Le panneau express devient PLEIN ÉCRAN (c'est déjà son rôle), les
@@ -1833,6 +1963,7 @@
       </div>
       <div id="tr-revue" style="display:none">
         <div class="tr-onglets" id="tr-onglets"></div>
+        <div id="tr-compar" style="display:none"></div>
         <div class="tr-principal">
           <div class="tr-colonne">
             <div class="tr-recap" id="tr-recap"></div>
@@ -1875,6 +2006,15 @@
     if (n >= 10000) return (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k';
     return String(n);
   }
+  // Mini-tuiles colorées d'un essai (résultat VRAI du plateau) : réutilise
+  // le code couleur Tusmo des .tr-tuile (rouge = bien placé, orange = mal
+  // placé, gris = absent) en format compact pour les lignes adverses.
+  function htmlTuilesAdv(a) {
+    const cls = { 0: 'absent', 1: 'ok', 2: 'pres' };
+    const res = a.result || [];
+    return `<span class="tr-mini-tuiles">${[...a.word].map((l, j) =>
+      `<i class="${cls[res[j]] !== undefined ? cls[res[j]] : 'absent'}">${l}</i>`).join('')}</span>`;
+  }
   function restantsApres(seq, p) {
     const codesSol = Uint8Array.from(p.solution, c => c.charCodeAt(0) - 97);
     let rem = poolPour(p.k, p.lettre).filter(m => solutionsSet.has(m.w));
@@ -1904,9 +2044,9 @@
           else if (ea < ej) { lui++; fl = '<i class="des">▶</i>'; }
         }
         lignes.push(`<div class="tr-cmp-l">
-          <span class="tr-cmp-w">${j ? j.word : '—'}<b>${ej != null ? fmtNb(ej) : ''}</b></span>
+          <span class="tr-cmp-w">${j ? htmlTuilesAdv(j) : '—'}<b>${ej != null ? fmtNb(ej) : ''}</b></span>
           <span class="tr-cmp-n">${i + 1} ${fl}</span>
-          <span class="tr-cmp-w">${a ? a.word : '—'}<b>${ea != null ? fmtNb(ea) : ''}</b></span>
+          <span class="tr-cmp-w">${a ? htmlTuilesAdv(a) : '—'}<b>${ea != null ? fmtNb(ea) : ''}</b></span>
         </div>`);
       }
       const bilan = toi === lui ? 'égalité' : (toi > lui ? 'avantage à toi' : 'avantage à lui');
@@ -1916,6 +2056,18 @@
         <div class="tr-cmp-note">chiffre = candidats restants après le coup · ◀ tu as resserré l'étau plus vite</div>
       </div>`;
     } catch (e) { return ''; }
+  }
+
+  // Comparaison Toi vs adversaire dans la REVUE COMPLÈTE (jusqu'ici réservée
+  // au panneau express) : section pleine largeur entre les onglets et le
+  // corps, masquée hors duel ou sans données adverses.
+  function majCompar() {
+    if (!overlayEl || !partieFinie) return;
+    const box = overlayEl.querySelector('#tr-compar');
+    if (!box) return;
+    const h = htmlCompar(partieFinie);
+    box.innerHTML = h;
+    box.style.display = h ? '' : 'none';
   }
 
   let miniEl = null;
@@ -2020,7 +2172,7 @@
             <div class="tr-val" id="tr-mini-precision">…</div>
             <div class="tr-lib" id="tr-mini-precision-lib">précision</div>
           </div>
-          ${adv ? `<span class="tr-mini-adv${gagneDuel ? ' gagne' : ''}" title="Essais de l'adversaire">Adversaire : ${adv.map(a => a.word).join(' · ')}</span>` : ''}
+          ${adv ? `<span class="tr-mini-adv${gagneDuel ? ' gagne' : ''}" title="Essais de l'adversaire">Adversaire : ${adv.map(a => htmlTuilesAdv(a)).join(' ')}</span>` : ''}
         </div>
         <div class="tr-mini-strip" id="tr-mini-strip"></div>
         <div id="tr-mini-compar">${htmlCompar(p)}</div>
@@ -2173,6 +2325,7 @@
     majSous();
     majStrip();
     majRecap();
+    majCompar();
     rendreCarte();
   }
 
@@ -2511,6 +2664,55 @@
     rendreTout();
   }
 
+  // ==================== SONDE INTÉGRÉE (diagnostic duel) ====================
+  // La sonde userscript séparée dépend d'une mise à jour Tampermonkey et
+  // restait muette chez l'utilisateur : les SIGNAUX de l'écran de fin sont
+  // désormais calculés et journalisés PAR le reviewer (console.warn, visible
+  // même avec les filtres console), et __SONDE() affiche un dump complet.
+  function signauxFin() {
+    const lit = (f) => {
+      try { return f() || ''; } catch (e) { return ''; }
+    };
+    const txt = lit(() => (document.body.innerText || '').toLowerCase());
+    const txc = lit(() => (document.body.textContent || '').toLowerCase());
+    const analyse = (t) => ({
+      victoireFaible: RE_VICTOIRE.test(t),
+      victoireForte: RE_VICTOIRE_FORTE.test(t) && !/(tu as gagn[\u00e9e]|vous avez gagn[\u00e9e])[^.!?\n]{0,15}(\d|une? (?:manche|partie)|[0-9]\s*\/)/i.test(t),
+      defaite: RE_DEFAITE.test(t),
+      leMotEtait: /le mot [\u00e9e]tait/i.test(t),
+    });
+    let grilles = null;
+    try {
+      const cells = collectCells();
+      const boards = cells.length ? buildBoards(cells) : [];
+      grilles = boards.map(b => {
+        const g = lireGrillePlateau(b);
+        return { k: g.k, lettre: g.startLetter, essais: g.attempts.map(a => a.word) };
+      });
+    } catch (e) { grilles = ['erreur: ' + e]; }
+    let boutons = [];
+    try {
+      for (const el of document.querySelectorAll('button, [role="button"], [role="tab"], [class*="btn"], [class*="tab"], a')) {
+        const t = (el.textContent || '').trim();
+        if (t && t.length < 40) boutons.push(t);
+      }
+    } catch (e) {}
+    return {
+      horodatage: new Date().toISOString(),
+      innerText: analyse(txt), textContent: analyse(txc),
+      extraitInnerText: txt.slice(-400),
+      grilles, boutons: boutons.slice(0, 12),
+      revues: revues.map(r => ({ cle: r.k + r.lettre, solution: r.solution, essais: r.attempts.map(a => a.word), adv: r.adv ? r.adv.map(a => a.word) : null })),
+      tampon: mancheBuf ? { cle: mancheBuf.cle, duel: !!mancheBuf.duel, essais: mancheBuf.attempts.map(a => a.word), adv: mancheBuf.adv ? mancheBuf.adv.map(a => a.word) : null } : null,
+    };
+  }
+  window.__SONDE = () => {
+    const dump = JSON.stringify(signauxFin(), null, 2);
+    try { console.warn('[TR-SONDE] dump :\n' + dump); } catch (e) {}
+    try { console.log(dump); } catch (e) {}
+    return dump;
+  };
+
   // Hook de debug/test (comme __TS_DEBUG du solveur) : permet de piloter le
   // moteur depuis la console ou depuis un harnais Node.
   window.__TR_DEBUG = {
@@ -2519,7 +2721,8 @@
     aFreq: (w) => (freq ? freq.has(w) : false),
     precisionCoup,
     basculerMini, miniEtat: () => ({ ouvert: miniOuvert, chargement: chargementMini, idx: miniIdx }),
-    extraireAdversaire, detecterVictoire,
+    extraireAdversaire, detecterVictoire, htmlCompar, htmlTuilesAdv,
+    estPlateauJoueur, lireAdvDirect, victoireExpliciteDuel, signauxFin, relit,
     lireGrilleDuel, motVertAdversaire, trouverSolutionDOM, choisirPlateauJoueur, lireGrillePlateau, completerTampon,
     injecter(mots, sols, frq) {
       dico = mots.map(w => ({ w, codes: Uint8Array.from(w, c => c.charCodeAt(0) - 97) }));
