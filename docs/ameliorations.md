@@ -293,3 +293,51 @@ Validation croisée du fond (production complète openers1-eatt, avec table du
 
 0.032 gagne sur les 4 tirages — **adopté : biais du coup 2+ = 0.032**
 (solveur + coach). Zéro défaite partout.
+
+## Phase I — Eatt probabiliste (prior de fréquence dans l'espérance) : gain NUL sur tirages réels
+
+**Idée.** Remplacer la probabilité uniforme 1/N par un prior π (mélange
+uniforme + Zipf de fréquence française) dans le critère eatt : dans chaque
+classe de feedback c on accumule la masse P_c = Σ π_s et la somme
+Q_c = Σ π_s·log2(π_s), d'où l'entropie du prior DANS la classe
+H_c = log2(P_c) − Q_c/P_c et un coût de résolution 1 + H_c/bits. Le bonus de
+victoire immédiate devient −π_m. Cas uniforme : H_c = log2(N_c) → la formule
+redonne EXACTEMENT l'eatt classique (sur-ensemble strict, vérifié : mix 0
+reproduit l'histogramme de victoires à l'identique). Compteurs BRUTS conservés
+pour maxLose/garantie. Coût O(|remaining|) par guess, zéro surcoût
+asymptotique.
+
+**Calibration du prior** (`tools/calibrer_prior.py`, 2017 tirages collectés +
+122 réels) : Tusmo n'est PAS uniforme — 18,5 % des tirages dans le top 5 %
+fréquent des candidats (5 % attendus), 59,4 % dans le top 20 % (20 % attendus) ;
+position 0,22 sur l'axe uniforme → proportionnel-fréquence. Un signal existe,
+mais bien plus faible que le Zipf pur.
+
+**Implémentation** : `tools/benchmark.mjs` — stratégies `eatt-proba` et
+`openers1-proba`, options `--prior-mix` (λ) et `--prior-alpha`. Le solveur de
+production n'est PAS modifié (voir conclusion).
+
+**Benchmarks** (1 841 tirages réels rejouables, production complète
+openers1-*, zéro défaite partout) :
+
+| Config | coups moy. | décision moy. |
+|---|---|---|
+| openers1-eatt (production actuelle, biais 0.032) | **2.638** | 5,4 ms |
+| openers1-proba mix 0.25 α1 (+ biais) | 2.638 | 6,5 ms |
+| openers1-proba mix 0.5 (+ biais) | 2.639 | 6,8 ms |
+| openers1-proba mix 1.0 (+ biais) | 2.646 | 6,8 ms |
+| openers1-proba α 0.5 / α 2 (mix 0.25) | 2.640 | ~6,9 ms |
+| openers1-proba bits 8 / bits 16 | 2.638 | ~6,9 ms |
+| openers1-eatt SANS biais multiplicatif | 2.669 | 4,8 ms |
+| openers1-proba mix 0.5 SANS biais | 2.651 | 6,3 ms |
+| openers1-proba mix 1.0 SANS biais (prior pur) | 2.657 | 7,0 ms |
+
+**Conclusion.** Sur tirages réels, l'eatt probabiliste **n'apporte rien**
+(2.638 = 2.638) et coûte ~20 % de temps de décision. Le biais multiplicatif de
+fréquence existant (0.032, cf. sweep Phase H) capture déjà tout le signal
+disponible : le prior « honnête » n'en récupère que 58 % en solo (2.669 →
+2.651 sur l'écart de 0.031). Sur solutions uniformes il est même légèrement
+nocif (2.880 vs 2.860, n=200). Recalibrer EATT_BITS est sans effet (8/12/16
+identiques). **Décision : ne pas activer en production** ; l'implémentation
+reste disponible dans le banc (`--algos eatt-proba,openers1-proba`) pour
+re-tester si la distribution des tirages évolue.
