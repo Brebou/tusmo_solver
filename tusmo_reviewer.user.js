@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.13-reviewer
+// @version      0.6.14-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -1606,8 +1606,12 @@
        Le panneau express devient PLEIN ÉCRAN (c'est déjà son rôle), les
        boutons se compactent en haut à droite, la revue complète défile
        verticalement avec la colonne des coups empilée au-dessus. ---- */
-  @media (max-width: 700px){
-    .tr-lanceur{padding:7px 11px;gap:6px;font:700 11px/1 system-ui}
+  @media (max-width: 700px), (hover: none) and (pointer: coarse){
+    .tr-lanceur{position:fixed !important;top:10px !important;right:10px !important;left:auto !important;
+      display:flex !important;visibility:visible !important;opacity:1 !important;z-index:2147483000 !important;
+      padding:9px 13px;gap:7px;font:700 12px/1 system-ui;max-width:calc(100vw - 20px);box-sizing:border-box;
+      user-select:none;-webkit-user-select:none;touch-action:manipulation}
+    .tr-lanceur .tr-txt{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .tr-lanceur .tr-pastille{min-width:15px;height:15px;font-size:10px}
     .tr-mini{width:100vw;max-width:none;border-right:none;box-shadow:none}
     .tr-mini-head{padding:10px 12px}
@@ -2475,8 +2479,18 @@
 
   // Draft mobile : en portrait on ne décale pas les boutons sous le panneau
   // solveur (il n'a pas de place à côté), tout vit en haut à droite.
+  // DÉTECTION ROBUSTE : la largeur seule MENT sur les mobiles dont la page
+  // n'a pas de meta viewport (layout ~980px) — on combine le user-agent, le
+  // pointeur tactile (coarse sans survol) puis la largeur.
   function estMobile() {
-    return typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 700px)').matches;
+    try {
+      if (typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile|Tablet/i.test(navigator.userAgent || '')) return true;
+      if (typeof window.matchMedia === 'function') {
+        if (window.matchMedia('(hover: none) and (pointer: coarse)').matches) return true;
+        if (window.matchMedia('(max-width: 700px)').matches) return true;
+      }
+    } catch (e) { /* navigateur exotique */ }
+    return false;
   }
 
   // Haut droite par défaut ; juste sous le panneau du solveur s'il est présent.
@@ -2495,6 +2509,10 @@
       const r = panneau.getBoundingClientRect();
       if (r.width > 50 && r.height > 20 && r.bottom > 0) top = Math.round(r.bottom + 10);
     }
+    // Cadrage automatique : le bouton reste TOUJOURS dans l'écran, même si le
+    // panneau solveur est immense (portrait, petits écrans) — sinon il est
+    // posé à plusieurs milliers de pixels et devient introuvable.
+    top = Math.min(top, Math.max(10, Math.round((window.innerHeight || 800)) - 70));
     btn.style.top = top + 'px';
     btn.style.left = 'auto';
     btn.style.right = '14px';
@@ -2539,31 +2557,35 @@
   }
 
   function creerLanceur() {
-    const existant = document.getElementById('tr-lanceur');
-    if (existant) { positionnerLanceur(existant); creerBoutonMini(); return; }
-    const lanceur = document.createElement('div');
-    lanceur.className = 'tr-lanceur';
-    lanceur.id = 'tr-lanceur';
-    lanceur.innerHTML = `<span class="tr-ico"></span><span class="tr-txt">Revue</span><span class="tr-pastille">·</span>`;
-    lanceur.onclick = () => {
-      if (Date.now() - dernierDragFini < 250) return;
-      if (!partieFinie) {
-        lanceur.querySelector('.tr-txt').textContent = 'Termine une manche d\'abord 🙂';
-        setTimeout(() => { const s = lanceur.querySelector('.tr-txt'); if (s) s.textContent = 'Revue'; }, 1800);
-        return;
-      }
-      ouvrirOverlay();
-    };
-    lanceur.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
-      const r = lanceur.getBoundingClientRect();
-      dragLanceur = { sx: e.clientX, sy: e.clientY, ox: r.left, oy: r.top, w: r.width, h: r.height, bouge: false };
-      e.preventDefault();
-    });
-    document.body.appendChild(lanceur);
-    positionnerLanceur(lanceur);
-    creerBoutonMini();
-    mettreAJourLanceur(!!partieFinie);
+    try {
+      const existant = document.getElementById('tr-lanceur');
+      if (existant) { positionnerLanceur(existant); creerBoutonMini(); return; }
+      if (!document.body) return;
+      const lanceur = document.createElement('div');
+      lanceur.className = 'tr-lanceur';
+      lanceur.id = 'tr-lanceur';
+      lanceur.innerHTML = `<span class="tr-ico"></span><span class="tr-txt">Revue</span><span class="tr-pastille">·</span>`;
+      lanceur.onclick = () => {
+        if (Date.now() - dernierDragFini < 250) return;
+        if (!partieFinie) {
+          lanceur.querySelector('.tr-txt').textContent = 'Termine une manche d\'abord 🙂';
+          setTimeout(() => { const s = lanceur.querySelector('.tr-txt'); if (s) s.textContent = 'Revue'; }, 1800);
+          return;
+        }
+        ouvrirOverlay();
+      };
+      lanceur.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        const r = lanceur.getBoundingClientRect();
+        dragLanceur = { sx: e.clientX, sy: e.clientY, ox: r.left, oy: r.top, w: r.width, h: r.height, bouge: false };
+        e.preventDefault();
+      });
+      document.body.appendChild(lanceur);
+      positionnerLanceur(lanceur);
+      creerBoutonMini();
+      mettreAJourLanceur(!!partieFinie);
+      log(`boutons créés (mobile=${estMobile()})`);
+    } catch (e) { log('⚠️ création des boutons:', e); }
   }
 
   function installerGlisser() {
@@ -2594,16 +2616,23 @@
   }
 
   async function init() {
-    assurerCSS();
-    creerLanceur();
-    installerGlisser();
-    let timer = null;
-    new MutationObserver(() => {
-      clearTimeout(timer);
-      timer = setTimeout(surveiller, 400);
-    }).observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
-    setInterval(surveiller, 1500);
-    log('Prêt — joue une manche, la revue arrivera à la fin 🎬');
+    try {
+      assurerCSS();
+      creerLanceur();
+      installerGlisser();
+      let timer = null;
+      try {
+        new MutationObserver(() => {
+          clearTimeout(timer);
+          timer = setTimeout(surveiller, 400);
+        }).observe(document.body || document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+      } catch (e) { log('⚠️ observer indisponible — polling seul:', e); }
+      setInterval(() => { try { surveiller(); } catch (e) { log('⚠️ surveiller:', e); } }, 1500);
+      log('Prêt — joue une manche, la revue arrivera à la fin 🎬');
+    } catch (e) {
+      log('❌ init:', e, '— nouvelle tentative dans 2 s');
+      setTimeout(() => { try { init(); } catch (e2) { /* abandon silencieux */ } }, 2000);
+    }
   }
 
   if (document.readyState !== 'loading') init();
