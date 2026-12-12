@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.15-reviewer
+// @version      0.6.16-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -787,6 +787,11 @@
   const RE_VICTOIRE = /(victoire|bravo|bien jou[ée]|f[ée]licitation|tu as gagn[ée]|vous avez gagn[ée]|manche gagn[ée]|parfait)/i;
   const RE_DEFAITE = /(perdu|d[ée]faite|dommage|manche perdue|rat[ée]|plus rapide|plus lent|[\u00e9\u00e8]chec|[\u00e9\u00e8]puis|adversaire (?:a )?(?:gagn|trouv)|avant toi)/i;
   const RE_ADVERSE = /(adversaire|adverse|opposant)/i;
+  // Victoire EXPLICITE (tutoyée/vouvoyée) : seul signal auquel on accepte
+  // de FABRIQUER un essai en duel — « bravo », « bien joué » ou « victoire »
+  // seuls sont empoisonnables (bannière de défaite en image, discussion,
+  // statistiques) et ont déjà produit un faux essai sur une DÉFAITE.
+  const RE_VICTOIRE_FORTE = /(tu as gagn|vous avez gagn|manche gagn[\u00e9e]e|tu remportes|vous remportez)/i;
   function detecterVictoire() {
     let txt = '';
     try { txt = (document.body.innerText || '').toLowerCase(); } catch (e) { return false; }
@@ -847,13 +852,12 @@
       let adverse = false;
       if (motsJoueur && motsJoueur.length) {
         const g = lireGrillePlateau(b);
-        // Comparaison sur le RECOUVREMENT : un récap TRONQUÉ (moins de lignes
-        // que le tampon) reste celui du joueur si ses mots coïncident ;
-        // le plateau adverse diverge dès le premier mot. Un plateau
-        // illisible n'est pas puni (on ne tranche pas).
+        // Comparaison par ALIGNEMENT sur la FIN : un récap tronqué OU
+        // défilé (seules les dernières lignes sont visibles) reste celui
+        // du joueur si ses mots coïncident avec la fin du tampon ; le
+        // plateau adverse diverge. Un plateau illisible n'est pas puni.
         if (g && g.attempts.length) {
-          const n = Math.min(g.attempts.length, motsJoueur.length);
-          adverse = !g.attempts.slice(0, n).every((a, i) => a && a.word === motsJoueur[i]);
+          adverse = aligneFin(g.attempts, motsJoueur.map(m => ({ word: m })), false) < 0;
         }
       }
       return { mot: w, adverse };
@@ -870,6 +874,27 @@
   // d'essais). Préférence : la ligne finale qui EST la solution, sinon le
   // plateau le plus long (l'adversaire gagnant en 3 a forcément moins de
   // lignes qu'un joueur allé au bout).
+  // Aligne une lecture (segment TERMINAL d'une grille défilante : les
+  // premières lignes ont défilé hors de l'écran) sur la fin d'une séquence
+  // d'essais : renvoie l'offset o tel que suffix[j] corresponde à
+  // seq[o + j] sur tout le recouvrement (≥ 1 ligne) et que la lecture
+  // atteigne la fin de la séquence (o + suffix.length ≥ seq.length).
+  // -1 si aucun alignement (plateau adverse, lecture parasite…).
+  function aligneFin(suffix, seq, avecResultats) {
+    if (!suffix || !suffix.length || !seq || !seq.length) return -1;
+    for (let o = Math.max(0, seq.length - suffix.length); o < seq.length; o++) {
+      const recouv = Math.min(suffix.length, seq.length - o);
+      if (recouv < 1) continue;
+      let ok = true;
+      for (let j = 0; j < recouv; j++) {
+        if (suffix[j].word !== seq[o + j].word
+          || (avecResultats && suffix[j].result.join(',') !== seq[o + j].result.join(','))) { ok = false; break; }
+      }
+      if (ok && o + suffix.length >= seq.length) return o;
+    }
+    return -1;
+  }
+
   function completerTampon(k, lettre, bufAttempts, solution) {
     let boards = [];
     try {
@@ -879,19 +904,21 @@
     let best = null;
     for (const b of boards) {
       const g = lireGrillePlateau(b);
-      if (g.k !== k || g.startLetter !== lettre) continue;
-      if (g.attempts.length <= bufAttempts.length) continue;
-      let coherent = true;
-      for (let i = 0; i < bufAttempts.length; i++) {
-        if (bufAttempts[i].word !== g.attempts[i].word) { coherent = false; break; }
-      }
-      if (!coherent) continue;
-      if (!best) { best = g; continue; }
-      const gFini = g.attempts[g.attempts.length - 1].word === solution;
-      const bFini = best.attempts[best.attempts.length - 1].word === solution;
-      if (g.attempts.length > best.attempts.length
-        || (g.attempts.length === best.attempts.length && gFini && !bFini)) {
-        best = g;
+      if (g.k !== k || g.startLetter !== lettre || !g.attempts.length) continue;
+      // La lecture de fin peut être un SEGMENT TERMINAL du tampon (grille
+      // 9 lettres défilée : le 1er essai n'est plus à l'écran) — on
+      // aligne par la fin au lieu d'exiger un prolongement strict du
+      // préfixe, sinon le dernier essai reste à jamais introuvable.
+      const o = aligneFin(g.attempts, bufAttempts, true);
+      if (o < 0) continue;
+      const total = o + g.attempts.length;
+      if (total <= bufAttempts.length) continue; // n'apporte rien
+      const attempts = bufAttempts.slice(0, o).concat(g.attempts);
+      if (!best || attempts.length > best.attempts.length
+        || (attempts.length === best.attempts.length && solution
+          && attempts[attempts.length - 1].word === solution
+          && best.attempts[best.attempts.length - 1].word !== solution)) {
+        best = { attempts };
       }
     }
     return best;
@@ -998,12 +1025,17 @@
       }
       if (!coherent) {
         const rp = revues.length ? revues[0] : null;
+        // Périmé = préfixe EXACT de la revue déjà finalisée, OU segment
+        // TERMINAL de celle-ci (écran de fin avec grille défilée : le tampon
+        // reconstruit depuis la fin n'est plus un préfixe — sans ce test il
+        // resterait collé et bloquerait la manche suivante à clé identique).
         const perime = !!rp && rp.k === lu.k && rp.lettre === lu.startLetter
-          && rp.attempts.length >= mancheBuf.attempts.length
-          && mancheBuf.attempts.every((a, i) =>
-            a.word === rp.attempts[i].word
-            && a.result.length === rp.attempts[i].result.length
-            && a.result.every((s, j) => s === rp.attempts[i].result[j]));
+          && ((rp.attempts.length >= mancheBuf.attempts.length
+            && mancheBuf.attempts.every((a, i) =>
+              a.word === rp.attempts[i].word
+              && a.result.length === rp.attempts[i].result.length
+              && a.result.every((s, j) => s === rp.attempts[i].result[j])))
+            || aligneFin(mancheBuf.attempts, rp.attempts, true) >= 0);
         if (perime) {
           mancheBuf.attempts = [];
           mancheBuf.adv = null;
@@ -1090,9 +1122,20 @@
     // « trouvé » au lieu de finir amputée et notée « raté ». Jamais si la
     // solution vient d'une ligne verte ADVERSE (le joueur a perdu) ni si le
     // plateau est déjà plein (6 essais vus, aucun vert = défaite certaine).
+    // En DUEL, l'écran de fin n'écrit presque jamais « victoire » en clair
+    // (bannière en image) et la discussion peut contenir « bravo »/
+    // « bien joué » qui empoisonnent la détection générique : fabriquer un
+    // essai tout vert sur une DÉFAITE est le bug observé (« il a inventé un
+    // mot »). On exige donc, en duel, une victoire EXPLICITE ; en solo
+    // (pas de discussion), la détection générique reste valable.
+    const enDuel = !!(lu && lu.adversaire) || !!(mancheBuf && mancheBuf.adv);
+    let preuveVictoire = detecterVictoire();
+    if (enDuel) {
+      try { preuveVictoire = RE_VICTOIRE_FORTE.test((document.body.innerText || '').toLowerCase()); } catch (e) { preuveVictoire = false; }
+    }
     if (!parAdversaire && source.attempts.length < MAX_ATTEMPTS
       && !derniere.result.every(r => r === 1) && derniere.word !== solution
-      && detecterVictoire()) {
+      && preuveVictoire) {
       source.attempts.push({ word: solution, result: Array(source.k).fill(1) });
       derniere = source.attempts[source.attempts.length - 1];
       log(`🎯 Victoire détectée : dernier mot « ${derniere.word} » reconstitué (tout vert)`);
@@ -1118,7 +1161,16 @@
     for (const a of source.attempts) a.word = normaliserMot(a.word);
     derniere = source.attempts[source.attempts.length - 1];
     const signature = cle + '|' + source.attempts.map(a => a.word).join(',');
-    if (revues.length && revues[0].signature === signature) return;
+    // Relecture de l'écran de fin : la grille défilée peut produire un
+    // SEGMENT TERMINAL des essais déjà enregistrés (même clé, même solution)
+    // — ce n'est pas une nouvelle manche, on n'écrase pas la revue complète
+    // par la version amputée.
+    const rp0 = revues.length ? revues[0] : null;
+    if (rp0 && rp0.k === source.k && rp0.lettre === source.lettre && rp0.solution === solution
+      && (rp0.signature === signature
+        || aligneFin(source.attempts.map(a => ({ word: a.word, result: a.result })), rp0.attempts, true) >= 0)) {
+      return;
+    }
     const trouve = derniere.word === solution;
     const nouvelle = {
       k: source.k, lettre: source.lettre,
