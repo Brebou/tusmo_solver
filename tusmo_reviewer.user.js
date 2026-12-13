@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.25-reviewer
+// @version      0.6.26-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -21,7 +21,7 @@
   // ligne, le userscript n'est pas chargé (mauvaise version, install
   // périmée) ; avec cette ligne mais rien après, le DOM est illisible.
   try {
-    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.25-reviewer';
+    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.26-reviewer';
     console.warn('[TR-SONDE] Reviewer ' + v + ' chargé — ' + (typeof location !== 'undefined' ? location.href : ''));
   } catch (e) {}
 
@@ -566,10 +566,19 @@
   // Récap classé tusmo.xyz (criblage v0.6.24) : div.board-row > .cell >
   // SPAN.cell__letter, regroupés dans .recap__board / .board. Ce balisage
   // n'existe PAS pendant la partie — il n'apparaît qu'à l'écran de fin.
+  // v0.6.26 — BUG « Et plus rien » : le balisage board-row/cell N'EST PAS
+  // propre au récap de fin — la GRILLE LIVE de tusmo.xyz l'utilise aussi
+  // (composants partagés ; preuve : tusmo.xyz n'a AUCUN .cell-content pendant
+  // le jeu, la capture live passe donc par le scanner de repli, qui fonctionnait
+  // en v0.6.24 et a été tué par l'exclusion .board-row ajoutée en v0.6.25).
+  // L'exclusion ne doit viser que le RÉCAP de fin (conteneurs .recap__board) —
+  // sinon plus aucune cellule n'est collectée : seules les 5 tuiles du logo
+  // TUSMO (25×25) restaient lisibles, cells.length = 5 > 0 empêchait même le
+  // diagnostic « aucune cellule lue » et le tampon ne se créait jamais.
   function dansRecap(el) {
     try {
       if (typeof el.closest !== 'function') return false;
-      return !!(el.closest('.board-row') || el.closest('.recap__board'));
+      return !!el.closest('.recap__board');
     } catch (e) { return false; }
   }
 
@@ -1290,6 +1299,7 @@
   // cellule lisible — journalisé en console pour distinguer un DOM changé
   // (script vivant, grilles introuvables) d'un script mort.
   let pollsMorts = 0;
+  let pollsVivants = 0;
   // Le plateau lu est-il celui du JOUEUR ? Égalité stricte, PRÉFIXE (grille
   // complète relue) ou SEGMENT TERMINAL (grille défilée, seul le bas reste
   // lisible en 9 lettres) des essais du joueur. L'ancien test (longueur
@@ -1320,6 +1330,11 @@
     try {
       for (const r of document.querySelectorAll('.board-row')) {
         if (estNoeudTR(r)) continue;
+        // v0.6.26 : n'accepter que les rangées DANS le récap de fin
+        // (.recap__board) — la grille LIVE de tusmo.xyz partage le balisage
+        // board-row/cell, la lire ici en ferait une fausse planche de récap
+        // (polution de completerTampon / motVertQuelcomque pendant le jeu).
+        if (!(typeof r.closest === 'function' && r.closest('.recap__board'))) continue;
         const cells = [...r.querySelectorAll('.cell')].filter(c => !estNoeudTR(c));
         if (cells.length < 4 || cells.length > 9) continue;
         const mot = cells.map(c => {
@@ -1773,13 +1788,31 @@
         if (pollsMorts === 4 || (pollsMorts > 4 && pollsMorts % 20 === 0)) {
           try {
             const nCC = document.querySelectorAll('.cell-content').length;
+            const nBR = document.querySelectorAll('.board-row').length;
+            const nRB = document.querySelectorAll('.recap__board').length;
+            const nCell = document.querySelectorAll('.cell').length;
             const nBtn = document.querySelectorAll('button, [role="button"], a').length;
-            console.warn('[TR-SONDE] aucune cellule lue (' + pollsMorts + ' polls) — .cell-content=' + nCC + ' · boutons=' + nBtn + ' · url=' + location.pathname);
+            console.warn('[TR-SONDE] aucune cellule lue (' + pollsMorts + ' polls) — .cell-content=' + nCC
+              + ' · .board-row=' + nBR + ' · .recap__board=' + nRB + ' · .cell=' + nCell
+              + ' · boutons=' + nBtn + ' · url=' + location.pathname);
           } catch (e) {}
         }
-      } else if (pollsMorts) {
-        console.warn('[TR-SONDE] cellules de nouveau lues après ' + pollsMorts + ' poll(s) mort(s)');
-        pollsMorts = 0;
+      } else {
+        if (pollsMorts) {
+          console.warn('[TR-SONDE] cellules de nouveau lues après ' + pollsMorts + ' poll(s) mort(s)');
+          pollsMorts = 0;
+        }
+        // HEARTBEAT (bug « Et plus rien » v0.6.25 : capture morte silencieuse
+        // car les 5 tuiles du logo masquaient le diagnostic dead-polls) — un
+        // battement périodique prouve que la boucle tourne et dit CE qu'elle
+        // lit : toute interruption future sera visible en console.
+        if ((++pollsVivants) % 40 === 0) {
+          try {
+            console.warn('[TR-SONDE] capture vivante (poll ' + pollsVivants + ') — cellules=' + cells.length
+              + ' · tampon=' + (mancheBuf && mancheBuf.attempts.length ? mancheBuf.attempts.length : 0)
+              + ' · revues=' + revues.length + ' · url=' + location.pathname);
+          } catch (e) {}
+        }
       }
       lu = cells.length ? lireGrilleDuel(buildBoards(cells)) : null;
     } catch (e) { return; }
