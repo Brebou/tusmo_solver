@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.22-reviewer
+// @version      0.6.23-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -21,7 +21,7 @@
   // ligne, le userscript n'est pas chargé (mauvaise version, install
   // périmée) ; avec cette ligne mais rien après, le DOM est illisible.
   try {
-    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.22-reviewer';
+    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.23-reviewer';
     console.warn('[TR-SONDE] Reviewer ' + v + ' chargé — ' + (typeof location !== 'undefined' ? location.href : ''));
   } catch (e) {}
 
@@ -1175,7 +1175,16 @@
           //    gagnante verte s'il a provoqué la fin — jamais un unique mot
           //    gris de plus que le tampon du joueur.
           const ok = (verte && (!solution || dl.word === solution))
-            || (!verte && attempts.length === bufAttempts.length + 1);
+            || (!verte && (solution
+              // DÉPASSEMENT DU « +1 » (mots perdus « des fois ») : un joueur
+              // peut soumettre 2+ mots entre deux polls (1,5 s) — sur une
+              // DÉFAITE son plateau ne finit JAMAIS sur la ligne verte,
+              // l'ancien cap amputait la revue de tous les essais non vus.
+              // Le plateau lu reste un vrai plateau affiché (aucun mot
+              // inventé) ; sur un GAIN, la branche verte ci-dessus (déjà
+              // sans cap de longueur) capture le dernier mot.
+              ? attempts.length <= MAX_ATTEMPTS
+              : attempts.length === bufAttempts.length + 1));
           if (ok && (!best || attempts.length > best.attempts.length
             || (attempts.length === best.attempts.length && solution
               && attempts[attempts.length - 1].word === solution
@@ -1255,6 +1264,15 @@
         if (!p.adv || adv.length > p.adv.length) {
           p.adv = adv;
           log(`👤 Essais de l'adversaire récupérés : ${p.adv.map(a => a.word).join(' · ')}`);
+        } else {
+          // Segment terminal du récap qui RECOUPE la capture en direct
+          // (fenêtre défilée) : ni égale ni plus longue, mais porte souvent le
+          // MOT FINAL (ligne verte) que le direct n'a jamais vu — fusion.
+          const f = fusionnerAdv(p.adv, adv);
+          if (f && f.length > p.adv.length) {
+            p.adv = f;
+            log(`🧩 Lectures adverses partielles fusionnées : ${p.adv.map(a => a.word).join(' · ')}`);
+          }
         }
         return p.adv;
       }
@@ -1324,6 +1342,69 @@
     }
     return null;
   }
+  // CAPTURE PAR DÉFILEMENT (constat « quand je clique sur Comparer
+  // l'adversaire, il compare toujours rien ») : sur l'écran de fin, les
+  // grilles du récap (les nôtres en haut, celles de l'adversaire en bas) ne
+  // deviennent lisibles qu'en entrant dans le viewport — la lecture plein
+  // document ne voit rien tant que PERSONNE n'a défilé (rendu paresseux du
+  // récap classé). On défile donc nous-mêmes par paliers (fenêtre
+  // principale + conteneurs internes défilables), on lit à chaque palier
+  // (fusion des lectures partielles via fusionnerAdv), puis on restaure la
+  // position d'origine. Marche aussi quand l'utilisateur a déjà scrollé :
+  // on repart de sa position et on la remet telle quelle.
+  async function capterAdvParDefilement(p) {
+    const cibles = [];
+    try {
+      const fen = document.scrollingElement || document.documentElement;
+      if (fen && fen.scrollHeight > fen.clientHeight + 120) {
+        cibles.push({ el: fen, fenetre: true });
+      }
+      const internes = [...document.querySelectorAll('div, main, section')]
+        .filter(el => {
+          if (estNoeudTR(el)) return false;
+          try {
+            if (!el.scrollHeight || !el.clientHeight || el.scrollHeight - el.clientHeight <= 120) return false;
+            let ov = '';
+            try { ov = getComputedStyle(el).overflowY || ''; } catch (e2) { ov = (el.style && el.style.overflowY) || ''; }
+            return /^(auto|scroll|overlay)$/i.test(ov);
+          } catch (e2) { return false; }
+        });
+      for (const el of internes.slice(0, 4)) cibles.push({ el, fenetre: false });
+    } catch (e) { return; }
+    if (!cibles.length) return;
+    const sauves = [];
+    for (const c of cibles) {
+      try { sauves.push({ c, pos: c.fenetre ? (window.scrollY || 0) : c.el.scrollTop }); } catch (e) {}
+    }
+    for (const c of cibles) {
+      let haut = 0, pas = 300, max = 0;
+      try {
+        haut = c.fenetre ? (window.scrollY || 0) : c.el.scrollTop;
+        pas = Math.max(220, Math.round((c.fenetre ? (window.innerHeight || 800) : c.el.clientHeight) * 0.7));
+        max = Math.max(0, c.el.scrollHeight - (c.fenetre ? (window.innerHeight || 800) : c.el.clientHeight));
+      } catch (e) { continue; }
+      for (let y = haut, n = 0; n < 14; n++, y += pas) {
+        try { if (c.fenetre) window.scrollTo(0, y); else c.el.scrollTop = Math.min(y, max); } catch (e) { break; }
+        await new Promise(r => setTimeout(r, 220));
+        const avant = p.adv ? p.adv.map(a => ({ word: a.word, result: a.result })) : null;
+        lireAdvDirect(p);
+        if (p.adv && avant) {
+          const f = fusionnerAdv(avant, p.adv);
+          if (f && f.length > p.adv.length) p.adv = f;
+        }
+        if (advComplet(p)) break;
+        let pos = 0;
+        try { pos = c.fenetre ? (window.scrollY || 0) : c.el.scrollTop; } catch (e) { break; }
+        if (pos >= max - 4) break;
+      }
+      try { if (c.fenetre) window.scrollTo(0, haut); else c.el.scrollTop = haut; } catch (e) {}
+      if (advComplet(p)) break;
+    }
+    for (const { c, pos } of sauves) {
+      try { if (c.fenetre) window.scrollTo(0, pos); else c.el.scrollTop = pos; } catch (e) {}
+    }
+  }
+
   // force=true (bouton « Comparer l'adversaire ») : on relance l'extraction
   // MÊME si p.adv existe et paraît complet — l'utilisateur sait parfois mieux
   // (lecture partielle passée inaperçue, changement de vue…). La fusion ne
@@ -1334,6 +1415,19 @@
     // (grille défilée) ne doit pas geler l'extraction — on tente de la
     // compléter tant qu'elle ne paraît pas entière (advComplet).
     lireAdvDirect(p);
+    if (!force && advComplet(p)) return p.adv;
+    // PAUSE ANTI-LECTURE armée DÈS L'ENTRÉE : le défilement par paliers
+    // AWAIT entre chaque palier — sans le drapeau, les polls intercalés
+    // reliraient le récap de fin dans le tampon de manche (fantômes).
+    extractionAdv = true;
+    advAfficheJusqua = Date.now() + 6000;
+    try {
+      if (!advComplet(p)) {
+        try { await capterAdvParDefilement(p); } catch (e) {}
+      }
+    } finally {
+      extractionAdv = false;
+    }
     if (!force && advComplet(p)) return p.adv;
     const boutons = [];
     try {
@@ -1346,7 +1440,6 @@
     } catch (e) { return p.adv; }
     if (!boutons.length) return p.adv;
     extractionAdv = true;
-    advAfficheJusqua = Date.now() + 6000;
     try {
       for (const el of boutons.slice(0, 4)) {
         let bascule = false;
@@ -1409,16 +1502,23 @@
       mettreAJourLanceur(true);
     }
     if (!adv || !adv.length) {
+      advAfficheJusqua = Date.now() + 20000;
+      let diag = '';
+      try {
+        const nCC = document.querySelectorAll('.cell-content').length;
+        diag = ` · .cell-content=${nCC}`;
+      } catch (e) {}
+      log(`⚔ Aucun parcours adverse extrait${diag} — fenêtre sonde armée 20 s : fais défiler le récap, la capture se fera en direct`);
       // tusmo.xyz/ranked : l'écran de fin classé n'expose AUCUN onglet
       // adversaire (sonde : TUSMO, ?, 🙂+, 0 LP, 25, Rejouer, Revanche,
       // scores… seulement) — l'extraction ne peut rien donner. On le dit
       // au lieu de laisser croire que le bouton « ne fait rien ».
       log('⚔ Aucun parcours adverse accessible sur cet écran de fin (aucun onglet/bouton adversaire trouvé) — la comparaison restera vide');
       if (txt && lbl) {
-        txt.textContent = 'Rien à extraire';
+        txt.textContent = 'Scrolle le récap…';
         setTimeout(() => {
           try { txt.textContent = lbl; mettreAJourLanceur(true); } catch (e) {}
-        }, 2500);
+        }, 4000);
       }
     }
     // On montre le résultat TOUT DE SUITE : le panneau express s'ouvre (ou se
@@ -1449,7 +1549,27 @@
     // écran encore basculé sur le plateau adverse : ces lectures ne doivent
     // ni nourrir le tampon ni relancer une finalisation. Une vraie nouvelle
     // manche commence après (clé différente ou saisie visible).
-    if (extractionAdv || Date.now() < advAfficheJusqua) return;
+    if (extractionAdv) return;
+    if (Date.now() < advAfficheJusqua) {
+      // SONDE POST-CLIC (constat « Comparer l'adversaire ne compare rien ») :
+      // pendant la fenêtre d'extraction, toute grille visible qui n'est PAS
+      // celle du joueur nourrit p.adv — l'utilisateur fait défiler le récap
+      // (les grilles adverses n'apparaissent qu'une fois visibles), la
+      // capture se complète en direct, sans toucher au tampon de manche.
+      try {
+        const pf = partieFinie;
+        if (pf && pf.duel && !advComplet(pf)) {
+          const avant = pf.adv ? pf.adv.length : 0;
+          lireAdvDirect(pf);
+          if (pf.adv && pf.adv.length > avant) {
+            log(`⚔ Parcours adverse complété en direct : ${pf.adv.map(a => a.word).join(' · ')}`);
+            if (miniOuvert && miniEl) { try { rendreMini(++miniToken); } catch (e) {} }
+            mettreAJourLanceur(true);
+          }
+        }
+      } catch (e) {}
+      return;
+    }
     let lu;
     try {
       const cells = collectCells();
