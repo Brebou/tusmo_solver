@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.23-reviewer
+// @version      0.6.24-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -21,7 +21,7 @@
   // ligne, le userscript n'est pas chargé (mauvaise version, install
   // périmée) ; avec cette ligne mais rien après, le DOM est illisible.
   try {
-    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.23-reviewer';
+    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.24-reviewer';
     console.warn('[TR-SONDE] Reviewer ' + v + ' chargé — ' + (typeof location !== 'undefined' ? location.href : ''));
   } catch (e) {}
 
@@ -1514,6 +1514,10 @@
       // scores… seulement) — l'extraction ne peut rien donner. On le dit
       // au lieu de laisser croire que le bouton « ne fait rien ».
       log('⚔ Aucun parcours adverse accessible sur cet écran de fin (aucun onglet/bouton adversaire trouvé) — la comparaison restera vide');
+      // BETA diagnostic : cribler l'écran ICI — c'est exactement le moment
+      // où le récap est affiché et où la lecture échoue (.cell-content=0
+      // constaté sur tusmo.xyz/ranked alors que les tuiles SONT visibles).
+      criblageConsole("après clic « Comparer l'adversaire » (extraction vide)");
       if (txt && lbl) {
         txt.textContent = 'Scrolle le récap…';
         setTimeout(() => {
@@ -2028,6 +2032,12 @@
         + ` · scores: ${JSON.stringify(sig.scores)}`
         + ` · boutons: ${JSON.stringify(sig.boutons)}`
         + ` · innerText: ${JSON.stringify(sig.innerText)} · textContent: ${JSON.stringify(sig.textContent)}`);
+    } catch (e) {}
+    // BETA diagnostic : criblage complet de l'écran à CHAQUE fin de manche —
+    // le balisage réel du récap (classes, tuiles, conteneurs, iframes) doit
+    // sortir dans la console même si l'utilisateur ne clique pas sur
+    // « Comparer l'adversaire ».
+    try { criblageConsole('fin de manche');
     } catch (e) {}
     mettreAJourLanceur(true);
     // Panneau express OUVERT : on le RAFRAÎCHIT avec la revue à jour (verdict
@@ -3456,12 +3466,141 @@
       tampon: mancheBuf ? { cle: mancheBuf.cle, duel: !!mancheBuf.duel, essais: mancheBuf.attempts.map(a => a.word), adv: mancheBuf.adv ? mancheBuf.adv.map(a => a.word) : null } : null,
     };
   }
+  // ==================== CRIBLAGE (BETA diagnostic) ====================
+  // Constat terrain (tusmo.xyz/ranked, manche « longer ») : le récap de fin
+  // AFFICHE bien les tuiles (capture d'écran : LAMPES en haut, LONGER en
+  // bas) mais .cell-content = 0 — le balisage du récap échappe totalement au
+  // collecteur. Version BETA : au lieu de deviner le balisage, on CRIBLE
+  // l'écran (compteurs par sélecteur, classes fréquentes, tuiles à une
+  // lettre avec coordonnées/fonds, conteneurs de tuiles, iframes, shadow
+  // roots, texte) — la prochaine version lira le récap sur DONNÉES RÉELLES.
+  function clsDe(el) {
+    try {
+      const a = el.getAttribute ? el.getAttribute('class') : null;
+      return (a != null && a !== '' ? a : (el.className || '')) + '';
+    } catch (e) { return ''; }
+  }
+  function criblerEcran() {
+    const out = { horodatage: new Date().toISOString() };
+    try { out.url = String(location.href || ''); } catch (e) {}
+    try {
+      const sels = ['.cell-content', '[class*="cell"]', '[class*="tile"]',
+        '[class*="letter"]', '[class*="lettre"]', '[class*="grid"]',
+        '[class*="grille"]', '[class*="board"]', '[class*="plateau"]',
+        '[class*="row"]', '[class*="ligne"]', '[class*="essai"]',
+        '[class*="guess"]', '[class*="word"]', 'iframe', 'canvas', 'svg', 'img'];
+      out.compteurs = {};
+      for (const sel of sels) {
+        try { out.compteurs[sel] = document.querySelectorAll(sel).length; } catch (e) { out.compteurs[sel] = 'err'; }
+      }
+    } catch (e) {}
+    try {
+      out.iframes = [...document.querySelectorAll('iframe')].slice(0, 6).map(f => {
+        let w = -1;
+        try { w = Math.round(f.getBoundingClientRect().width); } catch (e) {}
+        return { src: (f.getAttribute && f.getAttribute('src')) || '', w };
+      });
+    } catch (e) {}
+    try {
+      let ombres = 0;
+      for (const el of document.querySelectorAll('*')) if (el.shadowRoot) ombres++;
+      out.shadowRootsOuverts = ombres;
+    } catch (e) {}
+    // Recensement des classes, les plus fréquentes d'abord : le balisage
+    // réel du récap doit apparaître là s'il n'utilise pas .cell-content.
+    try {
+      const freqC = new Map();
+      for (const el of document.querySelectorAll('*')) {
+        const cn = clsDe(el);
+        if (!cn) continue;
+        for (const c of cn.split(/\s+/)) if (c) freqC.set(c, (freqC.get(c) || 0) + 1);
+      }
+      out.classes = [...freqC.entries()].sort((a, b) => b[1] - a[1]).slice(0, 70);
+    } catch (e) {}
+    // Tuiles candidates : éléments SANS enfant portant UNE lettre, taille
+    // plausible (le récap rend visuellement des tuiles — capture d'écran).
+    let tuples = [];
+    try {
+      for (const el of document.querySelectorAll('div, span, button, p, b, strong')) {
+        let t = '';
+        try { t = (el.textContent || '').trim(); } catch (e2) { continue; }
+        if (t.length !== 1 || !/[a-z\u00e0-\u00ff]/i.test(t)) continue;
+        if (el.children && el.children.length) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 12 || r.width > 140 || r.height < 12 || r.height > 140) continue;
+        let bg = '';
+        try { bg = getComputedStyle(el).backgroundColor || ''; } catch (e2) {}
+        tuples.push({
+          el, tag: el.tagName, cls: clsDe(el), l: t.toLowerCase(),
+          x: Math.round(r.x + (typeof scrollX !== 'undefined' && scrollX || 0)),
+          y: Math.round(r.y + (typeof scrollY !== 'undefined' && scrollY || 0)),
+          w: Math.round(r.width), h: Math.round(r.height), bg,
+        });
+        if (tuples.length >= 140) break;
+      }
+    } catch (e) { tuples = []; out.erreurTuiles = String(e); }
+    out.tuilesUneLettre = tuples.map(({ el, ...info }) => info);
+    // Conteneurs de tuiles : parents regroupant ≥ 4 tuiles = grilles
+    // candidates du récap, avec lettres, rect et fonds (états des coups).
+    try {
+      const parParent = new Map();
+      for (const t of tuples) {
+        const p = t.el.parentElement;
+        if (!p) continue;
+        if (!parParent.has(p)) parParent.set(p, []);
+        parParent.get(p).push(t);
+      }
+      out.conteneursTuiles = [...parParent.entries()]
+        .filter(([, v]) => v.length >= 4)
+        .sort((a, b) => b[1].length - a[1].length)
+        .slice(0, 24)
+        .map(([p, v]) => {
+          const r = { x: -1, y: -1, w: -1, h: -1 };
+          try {
+            const b = p.getBoundingClientRect();
+            r = {
+              x: Math.round(b.x + (typeof scrollX !== 'undefined' && scrollX || 0)),
+              y: Math.round(b.y + (typeof scrollY !== 'undefined' && scrollY || 0)),
+              w: Math.round(b.width), h: Math.round(b.height),
+            };
+          } catch (e) {}
+          return {
+            tag: p.tagName, cls: clsDe(p), id: p.id || '', n: v.length,
+            lettres: v.slice(0, 30).map(t => t.l).join(''), rect: r,
+            fonds: v.slice(0, 10).map(t => t.bg),
+          };
+        });
+    } catch (e) { out.conteneursTuiles = 'erreur: ' + e; }
+    try { out.innerText = (document.body.innerText || '').slice(0, 2200); } catch (e) {}
+    return out;
+  }
+  function criblageConsole(quand) {
+    try {
+      const c = criblerEcran();
+      console.warn('[TR-SONDE] CRIBLAGE (' + quand + ') · url: ' + c.url
+        + ' · compteurs: ' + JSON.stringify(c.compteurs || {})
+        + ' · iframes: ' + JSON.stringify(c.iframes || [])
+        + ' · shadowRoots: ' + c.shadowRootsOuverts);
+      console.warn('[TR-SONDE] CRIBLAGE classes: ' + JSON.stringify(c.classes || []));
+      console.warn('[TR-SONDE] CRIBLAGE tuiles(' + (Array.isArray(c.tuilesUneLettre) ? c.tuilesUneLettre.length : '?') + '): '
+        + JSON.stringify(c.tuilesUneLettre || []));
+      console.warn('[TR-SONDE] CRIBLAGE conteneurs: ' + JSON.stringify(c.conteneursTuiles || []));
+      console.warn('[TR-SONDE] CRIBLAGE texte: ' + JSON.stringify(c.innerText || ''));
+      return c;
+    } catch (e) {
+      try { console.warn('[TR-SONDE] CRIBLAGE erreur: ' + e); } catch (e2) {}
+      return null;
+    }
+  }
   window.__SONDE = () => {
     const dump = JSON.stringify(signauxFin(), null, 2);
     try { console.warn('[TR-SONDE] dump :\n' + dump); } catch (e) {}
     try { console.log(dump); } catch (e) {}
     return dump;
   };
+  // CRIBLAGE manuel : colle le diagnostic complet dans la console (à lancer
+  // sur l'écran de fin, récap adverse visible puis copié-collé au dev).
+  window.__TR_CRIBLAGE = () => criblageConsole('appel manuel');
 
   // Hook de debug/test (comme __TS_DEBUG du solveur) : permet de piloter le
   // moteur depuis la console ou depuis un harnais Node.
@@ -3473,6 +3612,7 @@
     basculerMini, miniEtat: () => ({ ouvert: miniOuvert, chargement: chargementMini, idx: miniIdx }),
     extraireAdversaire, detecterVictoire, htmlCompar, htmlTuilesAdv, advComplet, fusionnerAdv, analyserComparative,
     estPlateauJoueur, lireAdvDirect, victoireExpliciteDuel, signauxFin, relit,
+    criblerEcran,
     lireGrilleDuel, motVertAdversaire, trouverSolutionDOM, choisirPlateauJoueur, lireGrillePlateau, completerTampon,
     injecter(mots, sols, frq) {
       dico = mots.map(w => ({ w, codes: Uint8Array.from(w, c => c.charCodeAt(0) - 97) }));
