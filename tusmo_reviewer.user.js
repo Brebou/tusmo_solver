@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.26-reviewer
+// @version      0.6.27-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -21,7 +21,7 @@
   // ligne, le userscript n'est pas chargé (mauvaise version, install
   // périmée) ; avec cette ligne mais rien après, le DOM est illisible.
   try {
-    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.26-reviewer';
+    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.27-reviewer';
     console.warn('[TR-SONDE] Reviewer ' + v + ' chargé — ' + (typeof location !== 'undefined' ? location.href : ''));
   } catch (e) {}
 
@@ -2432,173 +2432,180 @@
 
   // ==================== UI : THÈME ====================
   const CSS = `
+  /* ============================================================
+     SKIN « MOTUS » — palette et formes officielles de tusmo.xyz :
+     fond pétrole #0f5261→#0a3d49, encre #04272f, tuiles rouge
+     #d14848 / jaune #e5b953 / vert #3f9d3a, or #f2c867, cartes
+     sombres à ombres DURES décalées (0 6px 0), radius 18px,
+     typographie Nunito 800/900. Aucun dégradé néon, aucun glow.
+     ============================================================ */
   .tr-lanceur{position:fixed;top:14px;right:14px;z-index:999990;display:flex;align-items:center;gap:9px;
-    padding:9px 15px;border-radius:12px;border:1px solid rgba(139,92,246,.4);cursor:pointer;
-    background:rgba(13,16,32,.88);backdrop-filter:blur(8px);color:#dfe8ff;
-    font:600 12.5px/1 system-ui,sans-serif;letter-spacing:.4px;user-select:none;touch-action:none;
-    box-shadow:0 2px 12px rgba(0,0,0,.35);transition:box-shadow .15s ease,transform .15s ease,border-color .15s ease}
-  .tr-lanceur:hover{transform:translateY(-1px);border-color:rgba(34,211,238,.55);
-    box-shadow:0 4px 16px rgba(34,211,238,.25),0 2px 12px rgba(0,0,0,.35)}
-  .tr-lanceur .tr-ico{width:10px;height:10px;border-radius:50%;flex:none;
-    background:linear-gradient(135deg,#22d3ee,#8b5cf6);box-shadow:0 0 8px rgba(34,211,238,.7)}
+    padding:9px 15px;border-radius:12px;border:none;cursor:pointer;
+    background:#fff;color:#16505f;
+    font:800 12.5px/1 'Nunito',system-ui,sans-serif;letter-spacing:.4px;user-select:none;touch-action:none;
+    box-shadow:0 4px 0 #04272f73;transition:box-shadow .14s ease,transform .14s ease}
+  .tr-lanceur:hover{transform:translateY(-3px);box-shadow:0 7px 0 #04272f73}
+  .tr-lanceur:active{transform:translateY(1px);box-shadow:0 2px 0 #04272f73}
+  .tr-lanceur .tr-ico{width:10px;height:10px;border-radius:50%;flex:none;background:#9fb7bd}
   .tr-lanceur .tr-pastille{min-width:18px;height:18px;padding:0 5px;border-radius:999px;
-    background:linear-gradient(135deg,#22d3ee,#8b5cf6);color:#08101f;font:800 10.5px/18px system-ui;text-align:center}
-  .tr-lanceur.tr-pret{border-color:rgba(34,211,238,.6)}
+    background:#d14848;color:#fff;font:900 10.5px/18px 'Nunito',system-ui;text-align:center}
+  .tr-lanceur.tr-pret .tr-ico{background:#d14848}
+  .tr-lanceur.tr-pret{animation:tr-pulse 2.4s ease-in-out infinite}
+  @keyframes tr-pulse{0%,100%{box-shadow:0 4px 0 #04272f73}50%{box-shadow:0 4px 0 #04272f73,0 0 0 3px #e5b95366}}
 
-  .tr-overlay{position:fixed;inset:0;z-index:999999;background:radial-gradient(1200px 800px at 70% -10%,rgba(139,92,246,.16),transparent 60%),
-    radial-gradient(900px 700px at 10% 110%,rgba(34,211,238,.12),transparent 60%),#0b0e1a;
-    color:#eaf2ff;font:14px/1.5 system-ui,sans-serif;display:flex;flex-direction:column;overflow-y:auto;
+  .tr-overlay{position:fixed;inset:0;z-index:999999;background:linear-gradient(180deg,#0f5261 0%,#0a3d49 62%,#04272f 100%);
+    color:#e8fff5;font:14px/1.5 'Nunito',system-ui,sans-serif;display:flex;flex-direction:column;overflow-y:auto;
     animation:tr-fade .25s ease}
   @keyframes tr-fade{from{opacity:0}to{opacity:1}}
   @keyframes tr-slide{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
   @keyframes tr-pop{0%{transform:scale(.6);opacity:0}70%{transform:scale(1.12)}100%{transform:scale(1);opacity:1}}
   @keyframes tr-spin{to{transform:rotate(360deg)}}
 
-  .tr-head{display:flex;align-items:center;gap:14px;padding:18px 28px;border-bottom:1px solid rgba(255,255,255,.07);
-    position:sticky;top:0;background:rgba(11,14,26,.82);backdrop-filter:blur(10px);z-index:5}
-  .tr-titre{font-size:17px;font-weight:800;letter-spacing:.4px}
-  .tr-titre .tr-sol{color:#22d3ee;text-shadow:0 0 14px rgba(34,211,238,.45)}
-  .tr-sous{opacity:.65;font-size:12.5px}
-  .tr-fermer{margin-left:auto;width:38px;height:38px;border-radius:12px;border:1px solid rgba(255,255,255,.12);
-    background:rgba(255,255,255,.04);color:#eaf2ff;font-size:17px;cursor:pointer;transition:background .15s,transform .15s}
-  .tr-fermer:hover{background:rgba(232,121,249,.15);transform:rotate(90deg)}
+  .tr-head{display:flex;align-items:center;gap:14px;padding:18px 28px;border-bottom:1px solid #ffffff26;
+    position:sticky;top:0;background:rgba(4,39,47,.72);backdrop-filter:blur(8px);z-index:5}
+  .tr-titre{font-size:17px;font-weight:900;letter-spacing:.3px;display:flex;align-items:center;gap:9px}
+  .tr-titre .tr-logo{width:22px;height:22px;flex:none;filter:drop-shadow(0 2px 0 #04272f73)}
+  .tr-titre .tr-sol{color:#e5b953}
+  .tr-sous{opacity:.75;font-size:12.5px;color:#9fcfc0}
+  .tr-fermer{margin-left:auto;width:38px;height:38px;border-radius:12px;border:none;
+    background:#ffffff29;color:#e8fff5;font-size:17px;cursor:pointer;box-shadow:0 3px 0 #04272f73;
+    transition:background .15s,transform .15s}
+  .tr-fermer:hover{background:#d14848;transform:translateY(-2px);box-shadow:0 5px 0 #04272f73}
 
   .tr-strip{display:flex;gap:10px;padding:16px 28px;flex-wrap:wrap}
-  .tr-case{width:52px;height:60px;border-radius:14px;border:1px solid rgba(255,255,255,.1);cursor:pointer;
-    background:rgba(255,255,255,.035);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
-    transition:transform .15s,box-shadow .15s,border-color .15s}
+  .tr-case{width:52px;height:60px;border-radius:10px;border:1px solid #17505f;cursor:pointer;
+    background:#04272f;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+    box-shadow:0 3px 0 #04272f73;transition:transform .14s,box-shadow .14s,border-color .14s}
   .tr-case:hover{transform:translateY(-3px)}
-  .tr-case.active{border-color:rgba(34,211,238,.7);box-shadow:0 0 16px rgba(34,211,238,.35);transform:translateY(-3px)}
-  .tr-case .tr-mot{font:700 11px/1 monospace;color:#9aa6c8}
-  .tr-case .tr-glyph{font-size:19px;line-height:1.1}
-  .tr-case .tr-num{font:600 9px/1 system-ui;color:#5b6584}
+  .tr-case.active{border-color:#e5b953;box-shadow:0 3px 0 #04272f73,0 0 0 3px #e5b95359;transform:translateY(-3px)}
+  .tr-case .tr-mot{font:700 11px/1 monospace;color:#9fcfc0}
+  .tr-case .tr-glyph{font-size:19px;line-height:1.1;font-weight:900}
+  .tr-case .tr-num{font:700 9px/1 'Nunito',system-ui;color:#6d8b93}
 
   .tr-corps{flex:1;display:flex;align-items:flex-start;justify-content:center;padding:6px 28px 40px}
-  .tr-carte{width:min(760px,100%);background:linear-gradient(160deg,rgba(255,255,255,.045),rgba(255,255,255,.015));
-    border:1px solid rgba(255,255,255,.09);border-radius:22px;padding:26px 30px;animation:tr-slide .3s ease;
-    box-shadow:0 10px 40px rgba(0,0,0,.45)}
+  .tr-carte{width:min(760px,100%);background:#04272f;
+    border-radius:18px;padding:26px 30px;animation:tr-slide .3s ease;
+    box-shadow:0 6px 0 #021b21,inset 0 0 0 1.5px #17505f}
   .tr-nav{display:flex;align-items:center;gap:14px;justify-content:space-between;margin-bottom:18px}
-  .tr-fleche{width:44px;height:44px;border-radius:14px;border:1px solid rgba(255,255,255,.12);cursor:pointer;
-    background:rgba(255,255,255,.04);color:#eaf2ff;font-size:19px;transition:background .15s,transform .15s;flex:none}
-  .tr-fleche:hover:not(:disabled){background:rgba(139,92,246,.2);transform:scale(1.06)}
-  .tr-fleche:disabled{opacity:.25;cursor:default}
-  .tr-progress{flex:1;height:6px;border-radius:999px;background:rgba(255,255,255,.07);overflow:hidden}
-  .tr-progress i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#22d3ee,#8b5cf6,#e879f9);
-    transition:width .45s cubic-bezier(.22,1,.36,1);box-shadow:0 0 10px rgba(139,92,246,.55)}
-  .tr-compte{font:600 12px/1 system-ui;color:#9aa6c8;white-space:nowrap}
+  .tr-fleche{width:44px;height:44px;border-radius:12px;border:none;cursor:pointer;
+    background:#fff;color:#16505f;font-size:19px;font-weight:900;box-shadow:0 3px 0 #04272f73;
+    transition:background .15s,transform .15s;flex:none}
+  .tr-fleche:hover:not(:disabled){background:#e5b953;transform:translateY(-2px);box-shadow:0 5px 0 #04272f73}
+  .tr-fleche:disabled{opacity:.35;cursor:default}
+  .tr-progress{flex:1;height:8px;border-radius:999px;background:rgba(4,39,47,.65);overflow:hidden;
+    box-shadow:inset 0 2px #04272f59}
+  .tr-progress i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#e5b953,#d14848);
+    transition:width .45s cubic-bezier(.34,1.56,.64,1)}
+  .tr-compte{font:800 12px/1 'Nunito',system-ui;color:#9fcfc0;white-space:nowrap}
 
   .tr-coup{display:flex;align-items:center;gap:16px;margin-bottom:6px}
-  .tr-badge{width:58px;height:58px;border-radius:16px;display:flex;align-items:center;justify-content:center;
-    font:800 22px/1 system-ui;flex:none;animation:tr-pop .35s ease}
-  .tr-badge.brillant{background:radial-gradient(circle at 30% 25%,rgba(34,211,238,.35),rgba(34,211,238,.08));color:#67e8f9;
-    border:1.5px solid #22d3ee;box-shadow:0 0 20px rgba(34,211,238,.5);text-shadow:0 0 12px rgba(34,211,238,.8)}
-  .tr-badge.meilleur{background:radial-gradient(circle at 30% 25%,rgba(52,211,153,.3),rgba(52,211,153,.06));color:#6ee7b7;
-    border:1.5px solid #34d399;box-shadow:0 0 16px rgba(52,211,153,.4)}
-  .tr-badge.bon{background:rgba(52,211,153,.12);color:#a7f3d0;border:1.5px solid rgba(52,211,153,.6)}
-  .tr-badge.correct{background:rgba(34,211,238,.1);color:#a5f3fc;border:1.5px solid rgba(34,211,238,.5)}
-  .tr-badge.imprecision{background:rgba(251,191,36,.12);color:#fcd34d;border:1.5px solid rgba(251,191,36,.55)}
-  .tr-badge.manque{background:rgba(251,146,60,.12);color:#fdba74;border:1.5px solid rgba(251,146,60,.6)}
-  .tr-badge.gaffe{background:rgba(248,113,113,.12);color:#fca5a5;border:1.5px solid rgba(248,113,113,.6)}
-  .tr-verdictlabel{font:600 13px/1 system-ui;opacity:.8;margin-top:5px}
+  .tr-badge{width:58px;height:58px;border-radius:12px;display:flex;align-items:center;justify-content:center;
+    font:900 22px/1 'Nunito',system-ui;flex:none;animation:tr-pop .35s cubic-bezier(.34,1.56,.64,1) ease;
+    border:2.5px solid #fff;box-shadow:0 3px 0 #04272f73}
+  .tr-badge svg{width:55%;height:55%}
+  .tr-badge.brillant{background:#f2c867;color:#573408}
+  .tr-badge.meilleur{background:#d14848;color:#fff}
+  .tr-badge.bon{background:#3f9d3a;color:#fff}
+  .tr-badge.correct{background:#17505f;color:#e8fff5}
+  .tr-badge.imprecision{background:#e5b953;color:#573408}
+  .tr-badge.manque{background:#9fb7bd;color:#16505f}
+  .tr-badge.gaffe{background:#263238;color:#fff}
+  .tr-verdictlabel{font:700 13px/1 'Nunito',system-ui;color:#9fcfc0;margin-top:5px}
 
   .tr-bloc{margin-top:20px}
   .tr-barre-titre{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px}
-  .tr-barre-titre b{font:700 12px/1 system-ui;letter-spacing:1px;color:#9aa6c8;text-transform:uppercase}
-  .tr-barre-titre span{font:600 12px/1 monospace;color:#eaf2ff}
-  .tr-piste{height:14px;border-radius:999px;background:rgba(255,255,255,.06);overflow:hidden;position:relative}
+  .tr-barre-titre b{font:900 10px/1 'Nunito',system-ui;letter-spacing:.18em;color:#9fcfc0;text-transform:uppercase}
+  .tr-barre-titre span{font:700 12px/1 monospace;color:#e8fff5}
+  .tr-piste{height:14px;border-radius:999px;background:rgba(255,255,255,.10);overflow:hidden;position:relative;
+    box-shadow:inset 0 2px #04272f59}
   .tr-piste i{display:block;height:100%;border-radius:999px;width:0;
-    transition:width .7s cubic-bezier(.22,1,.36,1)}
-  .tr-piste .score{background:linear-gradient(90deg,#22d3ee,#8b5cf6);box-shadow:0 0 12px rgba(34,211,238,.55)}
-  .tr-piste .freq{background:linear-gradient(90deg,#e879f9,#fb7185);box-shadow:0 0 12px rgba(232,121,249,.5)}
+    transition:width .7s cubic-bezier(.34,1.56,.64,1)}
+  .tr-piste .score{background:linear-gradient(90deg,#e5b953,#d14848)}
+  .tr-piste .freq{background:#56bccb}
 
-  .tr-alt-titre{margin:26px 0 10px;font:700 13px/1 system-ui;letter-spacing:1px;color:#9aa6c8;text-transform:uppercase}
-  .tr-alt{display:flex;align-items:center;gap:12px;padding:9px 12px;border-radius:14px;margin-bottom:7px;
-    background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06);animation:tr-slide .3s ease both}
+  .tr-alt-titre{margin:26px 0 10px;font:900 10px/1 'Nunito',system-ui;letter-spacing:.18em;color:#9fcfc0;text-transform:uppercase}
+  .tr-alt{display:flex;align-items:center;gap:12px;padding:9px 12px;border-radius:12px;margin-bottom:7px;
+    background:#031e25;border:1px solid #17505f;animation:tr-slide .3s ease both}
   .tr-alt:nth-child(2){animation-delay:.04s}.tr-alt:nth-child(3){animation-delay:.08s}
   .tr-alt:nth-child(4){animation-delay:.12s}.tr-alt:nth-child(5){animation-delay:.16s}.tr-alt:nth-child(6){animation-delay:.2s}
-  .tr-alt.meilleur{border-color:rgba(52,211,153,.45);background:rgba(52,211,153,.06)}
-  .tr-alt.joue{border-color:rgba(232,121,249,.55);background:rgba(232,121,249,.07)}
-  .tr-badge.mini{width:34px;height:34px;border-radius:10px;font-size:14px;animation:none;flex:none}
-  .tr-alt .tr-w{font:700 16px/1 monospace;width:120px;letter-spacing:1px}
-  .tr-alt .tr-w i{display:block;font:500 10px/1.4 system-ui;font-style:normal;color:#5b6584;letter-spacing:0}
+  .tr-alt.meilleur{border-color:#3f9d3a;background:#3f9d3a1f}
+  .tr-alt.joue{border-color:#e5b953;background:#e5b9531a}
+  .tr-badge.mini{width:34px;height:34px;border-radius:9px;font-size:14px;animation:none;flex:none}
+  .tr-alt .tr-w{font:800 16px/1 monospace;width:120px;letter-spacing:1px;color:#e8fff5}
+  .tr-alt .tr-w i{display:block;font:600 10px/1.4 'Nunito',system-ui;font-style:normal;color:#6d8b93;letter-spacing:0}
   .tr-mini-piste{flex:1;display:flex;flex-direction:column;gap:4px}
   .tr-mini-piste .tr-piste{height:8px}
-  .tr-valeurs{font:600 11px/1.4 monospace;color:#9aa6c8;width:118px;text-align:right;white-space:nowrap}
-  .tr-cand{flex:none;font:800 9.5px/1 system-ui;letter-spacing:.6px;padding:4px 7px;border-radius:999px;
-    color:#6ee7b7;background:rgba(52,211,153,.12);border:1px solid rgba(52,211,153,.4)}
-  .tr-cand.nc{color:#8a93b2;background:rgba(138,147,178,.08);border-color:rgba(138,147,178,.3)}
+  .tr-valeurs{font:700 11px/1.4 monospace;color:#9fcfc0;width:118px;text-align:right;white-space:nowrap}
+  .tr-cand{flex:none;font:900 9.5px/1 'Nunito',system-ui;letter-spacing:.6px;padding:4px 7px;border-radius:999px;
+    color:#fff;background:#3f9d3a;border:none}
+  .tr-cand.nc{color:#9fb7bd;background:#263238}
 
   .tr-spinner{display:flex;flex-direction:column;align-items:center;gap:14px;padding:60px 0}
-  .tr-spinner .tr-roue{width:44px;height:44px;border-radius:50%;border:3px solid rgba(255,255,255,.1);
-    border-top-color:#22d3ee;border-right-color:#8b5cf6;animation:tr-spin .8s linear infinite}
-  .tr-note{opacity:.55;font-size:12px;margin-top:18px;text-align:center}
+  .tr-spinner .tr-roue{width:44px;height:44px;border-radius:50%;border:3px solid #ffffff1f;
+    border-top-color:#e5b953;border-right-color:#d14848;animation:tr-spin .8s linear infinite}
+  .tr-note{color:#9fcfc0;font-size:12px;margin-top:18px;text-align:center;opacity:.9}
+  .tr-note svg{width:12px;height:12px;vertical-align:-2px}
   .tr-erreur{padding:40px;text-align:center;opacity:.8}
 
   /* ---- v0.2 : résumé de partie, tuiles, lisibilité du strip ---- */
-  .tr-titre{background:linear-gradient(90deg,#eaf2ff,#a5f3fc 45%,#e879f9);
-    -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
-  .tr-case.brillant{border-color:rgba(34,211,238,.55);box-shadow:0 0 12px rgba(34,211,238,.25)}
-  .tr-case.meilleur{border-color:rgba(52,211,153,.5)}
-  .tr-case.bon{border-color:rgba(52,211,153,.3)}
-  .tr-case.correct{border-color:rgba(34,211,238,.3)}
-  .tr-case.imprecision{border-color:rgba(251,191,36,.4)}
-  .tr-case.manque{border-color:rgba(251,146,60,.45);background:rgba(251,146,60,.05)}
-  .tr-case.gaffe{border-color:rgba(248,113,113,.5);background:rgba(248,113,113,.06)}
+  .tr-case.brillant{border-color:#c9992f}
+  .tr-case.meilleur{border-color:#3f9d3a}
+  .tr-case.bon{border-color:#3f9d3a73}
+  .tr-case.correct{border-color:#56bccb80}
+  .tr-case.imprecision{border-color:#e5b953}
+  .tr-case.manque{border-color:#9fb7bd}
+  .tr-case.gaffe{border-color:#b73c3c}
 
   .tr-recap{display:flex;align-items:center;gap:22px;flex-wrap:wrap;padding:2px 28px 10px}
   .tr-precision{display:flex;align-items:center;gap:12px}
-  .tr-precision .tr-val{font:800 30px/1 system-ui;letter-spacing:-1px;
-    background:linear-gradient(90deg,#22d3ee,#8b5cf6);-webkit-background-clip:text;background-clip:text;
-    -webkit-text-fill-color:transparent}
-  .tr-precision .tr-lib{font:600 10.5px/1.45 system-ui;color:#9aa6c8;text-transform:uppercase;letter-spacing:1px}
+  .tr-precision .tr-val{font:900 30px/1 'Nunito',system-ui;letter-spacing:-1px;color:#e5b953}
+  .tr-precision .tr-lib{font:900 10.5px/1.45 'Nunito',system-ui;color:#9fcfc0;text-transform:uppercase;letter-spacing:.18em}
   .tr-onglets{display:none;gap:8px;padding:6px 20px 0;flex-wrap:wrap}
-  .tr-onglet{padding:5px 11px;border-radius:999px;border:1px solid rgba(255,255,255,.1);
-    background:rgba(255,255,255,.03);font:600 11.5px/1 system-ui;color:#9aa6c8;cursor:pointer;
-    transition:color .15s,border-color .15s,background .15s}
-  .tr-onglet:hover{color:#eaf2ff;border-color:rgba(255,255,255,.25)}
-  .tr-onglet.active{color:#08101f;background:linear-gradient(135deg,#22d3ee,#8b5cf6);border-color:transparent;font-weight:700}
-  .tr-pire{margin-left:auto;font:600 12px/1.5 system-ui;color:#9aa6c8;text-align:right}
-  .tr-pire b{color:#fca5a5}
+  .tr-onglet{padding:5px 11px;border-radius:999px;border:none;
+    background:#ffffff1f;font:800 11.5px/1 'Nunito',system-ui;color:#e8fff5;cursor:pointer;
+    box-shadow:0 2px 0 #04272f73;transition:color .15s,background .15s,transform .15s}
+  .tr-onglet:hover{background:#ffffff33;transform:translateY(-2px)}
+  .tr-onglet.active{color:#16505f;background:#fff;font-weight:900}
+  .tr-pire{margin-left:auto;font:700 12px/1.5 'Nunito',system-ui;color:#9fcfc0;text-align:right}
+  .tr-pire b{color:#e57373}
 
-  .tr-graphe{margin:0 28px 6px;padding:10px 14px 6px;border-radius:16px;border:1px solid rgba(255,255,255,.08);
-    background:linear-gradient(160deg,rgba(139,92,246,.07),rgba(34,211,238,.04));}
-  .tr-graphe-legende{display:flex;align-items:center;gap:16px;font:600 10.5px/1 system-ui;color:#9aa6c8;
-    text-transform:uppercase;letter-spacing:.8px;padding:0 2px 6px}
-  .tr-graphe-legende .tr-leg-joueur{color:#22d3ee}
-  .tr-graphe-legende .tr-leg-bot{color:#a78bfa}
-  .tr-graphe-legende .tr-leg-ere{margin-left:auto;color:#5b6584;text-transform:none;letter-spacing:0}
+  .tr-graphe{margin:0 28px 6px;padding:10px 14px 6px;border-radius:14px;
+    background:#04272f;box-shadow:0 4px 0 #021b21,inset 0 0 0 1.5px #17505f}
+  .tr-graphe-legende{display:flex;align-items:center;gap:16px;font:800 10.5px/1 'Nunito',system-ui;color:#9fcfc0;
+    text-transform:uppercase;letter-spacing:.12em;padding:0 2px 6px}
+  .tr-graphe-legende .tr-leg-joueur{color:#d14848}
+  .tr-graphe-legende .tr-leg-bot{color:#f2c867}
+  .tr-graphe-legende .tr-leg-ere{margin-left:auto;color:#6d8b93;text-transform:none;letter-spacing:0}
   .tr-graphe svg{display:block;width:100%;height:auto}
-  .tr-graphe .tr-gemoji{font-size:13px;animation:tr-pop .35s ease both;transform-box:fill-box;transform-origin:center}
+  .tr-graphe .tr-gemoji{font-size:13px;font-weight:900;animation:tr-pop .35s cubic-bezier(.34,1.56,.64,1) both;transform-box:fill-box;transform-origin:center}
   .tr-graphe .tr-gpulse{animation:tr-gpulse 1.2s ease-in-out infinite}
   @keyframes tr-gpulse{0%,100%{opacity:.35}50%{opacity:1}}
   .tr-graphe .tr-gligne{stroke-dasharray:600;stroke-dashoffset:600;animation:tr-draw .7s ease forwards}
   @keyframes tr-draw{to{stroke-dashoffset:0}}
 
   .tr-tuiles{display:flex;gap:6px;margin-bottom:4px}
-  .tr-tuile{width:52px;height:52px;border-radius:10px;display:flex;align-items:center;justify-content:center;
-    font:800 24px/1 monospace;text-transform:uppercase;animation:tr-pop .3s ease both}
-  .tr-tuile.ok{background:linear-gradient(160deg,#ef4444,#b91c1c);box-shadow:0 0 14px rgba(239,68,68,.45);color:#fff}
-  .tr-tuile.pres{background:linear-gradient(160deg,#f59e0b,#b45309);box-shadow:0 0 12px rgba(245,158,11,.4);color:#fff}
-  .tr-tuile.absent{background:rgba(255,255,255,.08);color:#aab3d6;border:1px solid rgba(255,255,255,.12)}
+  .tr-tuile{width:52px;height:52px;border-radius:4px;display:flex;align-items:center;justify-content:center;
+    font:900 24px/1 'Nunito',system-ui;text-transform:uppercase;color:#fff;
+    border:1px solid #ffffff40;animation:tr-pop .3s cubic-bezier(.34,1.56,.64,1) both;box-shadow:0 3px 0 #04272f73}
+  .tr-tuile.ok{background:#d14848}
+  .tr-tuile.pres{background:#e5b953;border-radius:999px;color:#573408}
+  .tr-tuile.absent{background:#17505f;color:#ffffffbf}
 
-  .tr-delta{margin-left:auto;font:700 13px/1 monospace;padding:7px 12px;border-radius:999px;flex:none;
-    border:1px solid rgba(255,255,255,.14);color:#c6cfee;background:rgba(255,255,255,.04)}
-  .tr-delta.brillant,.tr-delta.meilleur{color:#6ee7b7;border-color:rgba(52,211,153,.5)}
-  .tr-delta.imprecision{color:#fcd34d;border-color:rgba(251,191,36,.45)}
-  .tr-delta.manque{color:#fdba74;border-color:rgba(251,146,60,.5)}
-  .tr-delta.gaffe{color:#fca5a5;border-color:rgba(248,113,113,.5)}
+  .tr-delta{margin-left:auto;font:900 13px/1 monospace;padding:7px 12px;border-radius:999px;flex:none;
+    border:1px solid #ffffff26;color:#e8fff5;background:#ffffff14}
+  .tr-delta.brillant,.tr-delta.meilleur{color:#f2c867;border-color:#f2c86780}
+  .tr-delta.imprecision{color:#e5b953;border-color:#e5b95380}
+  .tr-delta.manque{color:#9fb7bd;border-color:#9fb7bd80}
+  .tr-delta.gaffe{color:#e57373;border-color:#b73c3c}
 
-  .tr-rangligne{font:600 12.5px/1.5 system-ui;color:#9aa6c8;margin-top:14px}
-  .tr-rangligne b{color:#a5f3fc}
-  .tr-alt-titre span{font:600 11px/1 system-ui;color:#5b6584;text-transform:none;letter-spacing:0;margin-left:8px}
-  .tr-rangnum{font:700 10px/1 monospace;color:#5b6584;width:26px;text-align:right;flex:none}
-  .tr-gap{display:flex;align-items:center;gap:8px;color:#5b6584;font:600 11.5px/1 system-ui;margin:6px 0 4px;padding-left:12px}
+  .tr-rangligne{font:700 12.5px/1.5 'Nunito',system-ui;color:#9fcfc0;margin-top:14px}
+  .tr-rangligne b{color:#e5b953}
+  .tr-alt-titre span{font:700 11px/1 'Nunito',system-ui;color:#6d8b93;text-transform:none;letter-spacing:0;margin-left:8px}
+  .tr-rangnum{font:900 10px/1 monospace;color:#6d8b93;width:26px;text-align:right;flex:none}
+  .tr-gap{display:flex;align-items:center;gap:8px;color:#6d8b93;font:800 11.5px/1 'Nunito',system-ui;margin:6px 0 4px;padding-left:12px}
 
-  .tr-badge.brillant{animation:tr-pop .35s ease, tr-lueur 2.2s ease-in-out .4s infinite}
-  @keyframes tr-lueur{0%,100%{box-shadow:0 0 20px rgba(34,211,238,.5)}50%{box-shadow:0 0 30px rgba(34,211,238,.85)}}
-  .tr-lanceur.tr-pret{animation:tr-pulse 2.4s ease-in-out infinite}
-  @keyframes tr-pulse{0%,100%{box-shadow:0 0 22px rgba(34,211,238,.45),0 4px 14px rgba(0,0,0,.5)}
-    50%{box-shadow:0 0 30px rgba(34,211,238,.75),0 4px 14px rgba(0,0,0,.5)}}
+  .tr-badge.brillant{animation:tr-pop .35s cubic-bezier(.34,1.56,.64,1) ease, tr-lueur 2.2s ease-in-out .4s infinite}
+  @keyframes tr-lueur{0%,100%{box-shadow:0 3px 0 #04272f73,0 0 0 2.5px #f2c86766}50%{box-shadow:0 3px 0 #04272f73,0 0 0 4px #f2c867b3}}
 
   /* ---- v0.3 : tout tient dans l'écran (Tusmo n'utilise que le haut de la page) ---- */
   .tr-overlay{overflow:hidden}
@@ -2607,7 +2614,7 @@
   .tr-titre{font-size:15px}
   .tr-sous{font-size:12px}
   .tr-strip{padding:8px 20px 2px;gap:8px}
-  .tr-case{width:46px;height:52px;border-radius:11px}
+  .tr-case{width:46px;height:52px;border-radius:9px}
   .tr-case .tr-glyph{font-size:16px}
   .tr-case .tr-mot{font-size:9.5px}
   .tr-case .tr-num{font-size:8px}
@@ -2617,12 +2624,12 @@
   .tr-pire{font-size:11px}
   .tr-carte{padding:14px 20px;border-radius:16px}
   .tr-nav{margin-bottom:10px;gap:10px}
-  .tr-fleche{width:36px;height:36px;border-radius:11px;font-size:16px}
+  .tr-fleche{width:36px;height:36px;border-radius:10px;font-size:16px}
   .tr-coup{gap:12px}
-  .tr-badge{width:46px;height:46px;border-radius:13px;font-size:17px}
+  .tr-badge{width:46px;height:46px;border-radius:10px;font-size:17px}
   .tr-verdictlabel{font-size:12px;margin-top:3px}
   .tr-tuiles{gap:5px}
-  .tr-tuile{width:42px;height:42px;border-radius:9px;font-size:19px}
+  .tr-tuile{width:42px;height:42px;font-size:19px}
   .tr-delta{font-size:12px;padding:6px 10px}
   .tr-bloc{margin-top:10px}
   .tr-piste{height:12px}
@@ -2638,17 +2645,17 @@
   .tr-rangligne{margin-top:8px;font-size:12px}
 
   /* ---- v0.6 : graphe compact ---- */
-  .tr-graphe{margin:0 20px 4px;padding:7px 10px 4px;border-radius:13px}
+  .tr-graphe{margin:0 20px 4px;padding:7px 10px 4px;border-radius:12px}
   .tr-graphe-legende{gap:12px;padding:0 2px 3px;font-size:9.5px}
 
   /* ---- v0.6.1 : écran de chargement (le graphe n'est plus persistant) ---- */
   .tr-chargement{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;
     justify-content:center;padding:18px;transition:opacity .45s ease}
   .tr-chargement.tr-fadeout{opacity:0}
-  .tr-charg-titre{font-size:14px;font-weight:800;letter-spacing:.6px;color:#c9d4f5;margin-bottom:4px}
-  .tr-charg-sol{font-size:12px;color:#8b93b2;margin-bottom:12px}
+  .tr-charg-titre{font-size:14px;font-weight:900;letter-spacing:.4px;color:#e8fff5;margin-bottom:4px}
+  .tr-charg-sol{font-size:12px;color:#9fcfc0;margin-bottom:12px}
   .tr-chargement .tr-graphe{width:min(760px,94%);margin:0;animation:tr-slide .3s ease}
-  .tr-charg-statut{margin-top:12px;font-size:12px;color:#8b93b2;
+  .tr-charg-statut{margin-top:12px;font-size:12px;color:#9fcfc0;
     animation:tr-gpulse 1.2s ease-in-out infinite}
 
   /* ---- v0.6.2 : blocs côte à côte — tout tient dans l'écran ---- */
@@ -2659,7 +2666,7 @@
   .tr-colonne .tr-case{width:100%;height:50px}
   .tr-colonne .tr-case:hover{transform:none}
   .tr-colonne .tr-case.active{transform:none}
-  .tr-recap{display:block;padding:2px 2px 8px;border-bottom:1px solid rgba(255,255,255,.08)}
+  .tr-recap{display:block;padding:2px 2px 8px;border-bottom:1px solid #17505f}
   .tr-precision{display:flex;flex-direction:column;gap:3px}
   .tr-precision .tr-val{font-size:20px}
   .tr-precision .tr-lib{font-size:9px}
@@ -2667,7 +2674,7 @@
   .tr-carte{width:100%;max-width:none;padding:10px 16px}
   .tr-nav{margin-bottom:8px}
   .tr-fleche{width:36px;height:36px;font-size:16px}
-  .tr-badge{width:40px;height:40px;border-radius:12px;font-size:15px}
+  .tr-badge{width:40px;height:40px;border-radius:9px;font-size:15px}
   .tr-tuile{width:40px;height:40px;font-size:17px}
   .tr-bloc{margin-top:8px}
   .tr-piste{height:10px}
@@ -2678,36 +2685,29 @@
 
   /* ---- v0.6.9 : panneau latéral pleine hauteur — la revue complète, compressée ---- */
   .tr-lanceur-mini{margin-top:8px}
-  .tr-lanceur-mini .tr-ico{background:radial-gradient(circle,#e879f9,#8b5cf6)}
-  /* v0.6.19 — bouton « Comparer l'adversaire » (duel, à la demande) : icône
-     ambre pour le distinguer de la Revue (violet) et de l'Express (magenta). */
-  .tr-lanceur-comp .tr-ico{background:radial-gradient(circle,#fbbf24,#f59e0b)}
-  /* z-index 999998 : au-dessus de tout l'habillage du JEU (écrans de fin,
-     overlays de résultat — l'ancien 999985 laissait l'overlay de fin du jeu
-     recouvrir le panneau : invisible, sauf quand F12 reflowait la page et
-     changait l'empilement), juste sous notre revue complète (.tr-overlay,
-     999999 — le bouton « plein écran » ferme le panneau avant de l'ouvrir). */
+  .tr-lanceur-mini .tr-ico{background:#f2c867}
+  .tr-lanceur-comp .tr-ico{background:#e5b953}
   .tr-mini{position:fixed;left:0;top:0;bottom:0;z-index:999998;width:min(470px,44vw);display:flex;flex-direction:column;
-    background:rgba(11,14,26,.96);backdrop-filter:blur(10px);color:#eaf2ff;
-    font:13px/1.45 system-ui,sans-serif;border-right:1px solid rgba(139,92,246,.35);border-radius:0;
-    box-shadow:12px 0 44px rgba(0,0,0,.45);animation:tr-slide .28s ease;overflow:hidden}
+    background:#04272f;color:#e8fff5;
+    font:13px/1.45 'Nunito',system-ui,sans-serif;border-radius:0;
+    box-shadow:8px 0 0 #021b21;animation:tr-slide .28s ease;overflow:hidden}
   .tr-mini-head{display:flex;align-items:center;gap:9px;padding:11px 14px;flex:none;
-    border-bottom:1px solid rgba(255,255,255,.08);background:rgba(139,92,246,.08)}
-  .tr-mini-titre{font-weight:800;font-size:13px;letter-spacing:.4px}
-  .tr-mini-sol{font:700 12px/1.3 monospace;color:#22d3ee}
-  .tr-mini-fermer{margin-left:auto;width:26px;height:26px;border-radius:9px;border:1px solid rgba(255,255,255,.12);
-    background:rgba(255,255,255,.04);color:#eaf2ff;font-size:13px;cursor:pointer;flex:none;transition:background .15s}
-  .tr-mini-fermer:hover{background:rgba(232,121,249,.2)}
+    border-bottom:1px solid #17505f;background:#031e25}
+  .tr-mini-titre{font-weight:900;font-size:13px;letter-spacing:.4px}
+  .tr-mini-sol{font:800 12px/1.3 monospace;color:#e5b953}
+  .tr-mini-fermer{margin-left:auto;width:26px;height:26px;border-radius:8px;border:none;
+    background:#ffffff29;color:#e8fff5;font-size:13px;cursor:pointer;flex:none;transition:background .15s;box-shadow:0 2px 0 #04272f73}
+  .tr-mini-fermer:hover{background:#d14848}
   .tr-mini-corps{overflow-y:auto;padding:10px 14px;flex:1;min-height:0}
   .tr-mini-meta{display:flex;align-items:center;gap:14px;padding:8px 10px;border-radius:12px;margin-bottom:10px;
-    background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06)}
+    background:#031e25;border:1px solid #17505f}
   .tr-mini-meta .tr-precision{gap:10px}
   .tr-mini-meta .tr-val{font-size:22px}
   .tr-mini-meta .tr-lib{font-size:9px}
-  .tr-mini-adv{font:600 11px/1.5 monospace;color:#c7d2fe;word-break:break-all;margin-left:auto;text-align:right}
-  .tr-mini-adv.gagne{color:#6ee7b7}
+  .tr-mini-adv{font:700 11px/1.5 monospace;color:#e8fff5;word-break:break-all;margin-left:auto;text-align:right}
+  .tr-mini-adv.gagne{color:#7fd96a}
   .tr-mini-strip{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
-  .tr-mini-strip .tr-case{width:42px;height:48px;border-radius:10px}
+  .tr-mini-strip .tr-case{width:42px;height:48px;border-radius:9px}
   .tr-mini-strip .tr-case .tr-glyph{font-size:14px}
   .tr-mini-strip .tr-case .tr-mot{font-size:8px}
   .tr-mini-strip .tr-case .tr-num{font-size:8px}
@@ -2730,12 +2730,13 @@
   .tr-mini .tr-valeurs{font-size:9px;width:92px}
   .tr-mini .tr-rangnum{width:22px}
   .tr-mini .tr-note{font-size:9px;margin-top:6px}
-  .tr-mini-vide{padding:26px 10px;text-align:center;opacity:.65;font-size:12.5px}
-  .tr-mini-pied{flex:none;padding:10px 12px;border-top:1px solid rgba(255,255,255,.08)}
+  .tr-mini-vide{padding:26px 10px;text-align:center;color:#9fcfc0;font-size:12.5px}
+  .tr-mini-pied{flex:none;padding:10px 12px;border-top:1px solid #17505f}
   .tr-mini-btn{width:100%;padding:9px 0;border-radius:12px;border:none;cursor:pointer;
-    background:linear-gradient(135deg,#22d3ee,#8b5cf6);color:#08101f;font:700 12.5px/1 system-ui;letter-spacing:.4px;
-    transition:filter .15s,transform .15s}
-  .tr-mini-btn:hover{filter:brightness(1.12);transform:translateY(-1px)}
+    background:#d14848;color:#fff;font:900 12.5px/1 'Nunito',system-ui;letter-spacing:.4px;
+    box-shadow:0 4px 0 #04272f73;transition:box-shadow .14s,transform .14s}
+  .tr-mini-btn:hover{transform:translateY(-2px);box-shadow:0 6px 0 #04272f73}
+  .tr-mini-btn:active{transform:translateY(1px);box-shadow:0 2px 0 #04272f73}
 
   /* ---- v0.6.11 : courbe de chargement + comparaison adverse dans le panneau ---- */
   .tr-mini-charg{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
@@ -2744,26 +2745,26 @@
   .tr-mini-charg .tr-graphe{width:100%;margin:0;padding:8px 10px 4px;animation:tr-slide .3s ease}
   .tr-mini-charg .tr-graphe-legende{gap:10px;font-size:8.5px;flex-wrap:wrap;padding-bottom:4px}
   .tr-mini-charg .tr-charg-statut{margin-top:6px;font-size:11px}
-  .tr-cmp{margin:2px 0 10px;padding:8px 10px;border-radius:12px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06)}
-  .tr-cmp-titre{font:700 11px/1.4 system-ui;color:#c7d2fe;display:flex;gap:8px;align-items:baseline;margin-bottom:5px;flex-wrap:wrap}
-  .tr-cmp-titre span{font:600 9.5px/1.4 system-ui;color:#8b93b2;text-transform:none;letter-spacing:0}
-  .tr-cmp-l{display:flex;align-items:center;gap:8px;padding:2.5px 0;border-bottom:1px solid rgba(255,255,255,.04);font:600 11px/1.4 monospace;color:#eaf2ff}
+  .tr-cmp{margin:2px 0 10px;padding:8px 10px;border-radius:12px;background:#031e25;border:1px solid #17505f}
+  .tr-cmp-titre{font:900 11px/1.4 'Nunito',system-ui;color:#e8fff5;display:flex;gap:8px;align-items:baseline;margin-bottom:5px;flex-wrap:wrap}
+  .tr-cmp-titre span{font:700 9.5px/1.4 'Nunito',system-ui;color:#9fcfc0;text-transform:none;letter-spacing:0}
+  .tr-cmp-l{display:flex;align-items:center;gap:8px;padding:2.5px 0;border-bottom:1px solid #17505f73;font:700 11px/1.4 monospace;color:#e8fff5}
   .tr-cmp-l:last-of-type{border-bottom:none}
   .tr-cmp-w{flex:1;display:flex;justify-content:space-between;gap:6px}
-  .tr-cmp-w b{color:#8b93b2;font-weight:600}
-  .tr-cmp-n{width:40px;text-align:center;color:#5b6584;flex:none}
-  .tr-cmp-n i{font-style:normal;font-weight:800}
-  .tr-cmp-n .av{color:#6ee7b7}
-  .tr-cmp-n .des{color:#fca5a5}
-  .tr-cmp-n .egal{color:#5b6584}
-  .tr-cmp-note{margin-top:4px;font:500 9px/1.4 system-ui;color:#5b6584}
+  .tr-cmp-w b{color:#9fcfc0;font-weight:700}
+  .tr-cmp-n{width:40px;text-align:center;color:#6d8b93;flex:none}
+  .tr-cmp-n i{font-style:normal;font-weight:900}
+  .tr-cmp-n .av{color:#7fd96a}
+  .tr-cmp-n .des{color:#e57373}
+  .tr-cmp-n .egal{color:#6d8b93}
+  .tr-cmp-note{margin-top:4px;font:600 9px/1.4 'Nunito',system-ui;color:#6d8b93}
   .tr-mini-tuiles{display:inline-flex;gap:2px;vertical-align:middle}
   .tr-cmp-w .tr-mini-tuiles{margin:0}
-  .tr-mini-tuiles i{font:700 9px/13px monospace;width:13px;height:13px;border-radius:3px;
+  .tr-mini-tuiles i{font:900 9px/13px monospace;width:13px;height:13px;border-radius:3px;
     text-align:center;font-style:normal;text-transform:uppercase;color:#fff}
-  .tr-mini-tuiles i.ok{background:#dc2626}
-  .tr-mini-tuiles i.pres{background:#d97706}
-  .tr-mini-tuiles i.absent{background:rgba(255,255,255,.10);color:#aab3d6}
+  .tr-mini-tuiles i.ok{background:#d14848}
+  .tr-mini-tuiles i.pres{background:#e5b953;color:#573408}
+  .tr-mini-tuiles i.absent{background:#17505f;color:#9fb7bd}
   #tr-compar{margin:2px 28px 0}
   #tr-compar .tr-cmp{max-width:760px;margin:0 auto 10px}
 
@@ -2774,11 +2775,11 @@
   @media (max-width: 700px), (hover: none) and (pointer: coarse){
     .tr-lanceur{position:fixed !important;top:10px !important;right:10px !important;left:auto !important;
       display:flex !important;visibility:visible !important;opacity:1 !important;z-index:2147483000 !important;
-      padding:9px 13px;gap:7px;font:700 12px/1 system-ui;max-width:calc(100vw - 20px);box-sizing:border-box;
+      padding:9px 13px;gap:7px;font:800 12px/1 'Nunito',system-ui;max-width:calc(100vw - 20px);box-sizing:border-box;
       user-select:none;-webkit-user-select:none;touch-action:manipulation}
     .tr-lanceur .tr-txt{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .tr-lanceur .tr-pastille{min-width:15px;height:15px;font-size:10px}
-    .tr-mini{width:100vw;max-width:none;border-right:none;box-shadow:none}
+    .tr-mini{width:100vw;max-width:none;box-shadow:none}
     .tr-mini-head{padding:10px 12px}
     .tr-mini-corps{padding:8px 10px}
     .tr-mini-meta{gap:8px;flex-wrap:wrap;padding:7px 9px}
@@ -2801,8 +2802,29 @@
   }
   `;
 
+  // ==================== ICÔNES SVG (DA tusmo.xyz) ====================
+  // Les emojis de verdict (👍 🧩 🎯) sont remplacés par de vraies icônes
+  // vectorielles, dessinées dans la palette du jeu ; le rendu suit
+  // currentColor, donc la couleur du badge qui les porte.
+  const ICO_INNER = {
+    pouce: '<path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/>',
+    cle: '<path d="m21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4"/>',
+    cible: '<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4"/><circle cx="12" cy="12" r="5" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/>',
+    eclair: '<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z" fill="currentColor" stroke="none"/>'
+  };
+  // Réplique du favicon officiel de tusmo.xyz (carré rouge, rond jaune, T blanc).
+  const ICO_LOGO = '<svg class="tr-logo" viewBox="0 0 64 64" aria-hidden="true"><rect x="2" y="2" width="60" height="60" rx="14" fill="#d14848"/><circle cx="46" cy="46" r="14" fill="#e5b953"/><text x="30" y="47" font-family="\'Nunito\',\'Arial Black\',sans-serif" font-size="40" font-weight="900" fill="#fff" text-anchor="middle">T</text></svg>';
+
+  function icoSVG(g, attrs) {
+    const inner = g === '\ud83d\udc4d' ? ICO_INNER.pouce : g === '\ud83e\udde9' ? ICO_INNER.cle : g === '\ud83c\udfaf' ? ICO_INNER.cible : g === '\u26a1' ? ICO_INNER.eclair : null;
+    if (!inner) return null;
+    const traits = (g === '\ud83c\udfaf' || g === '\u26a1') ? '' : ' fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"';
+    return `<svg viewBox="0 0 24 24"${attrs || ''}${traits}>${inner}</svg>`;
+  }
+
   function badgeHTML(v, mini) {
-    return `<div class="tr-badge ${v.cls}${mini ? ' mini' : ''}" title="${v.label}">${v.glyph}</div>`;
+    const ico = icoSVG(v.glyph);
+    return `<div class="tr-badge ${v.cls}${mini ? ' mini' : ''}" title="${v.label}">${ico || v.glyph}</div>`;
   }
 
   function barrePiste(valeur, cls) {
@@ -2873,7 +2895,7 @@
         ${badgeHTML(res.verdict)}
         <div>
           <div class="tr-tuiles">${tuiles}</div>
-          <div class="tr-verdictlabel">${res.verdict.label}${res.gagne ? ' · coup gagnant 🎯' : ''} · ${res.nbCandidats} candidat(s) possible(s) à ce moment${mini ? ` · <span title="Précision du coup : 100 % au top 1, étalée linéairement par écart au meilleur">${Math.round(precisionCoup(res.verdict.cls, res.delta))} %</span>` : ''}</div>
+          <div class="tr-verdictlabel">${res.verdict.label}${res.gagne ? ` · coup gagnant ${icoSVG('🎯', ' width="13" height="13" style="vertical-align:-2px"')}` : ''} · ${res.nbCandidats} candidat(s) possible(s) à ce moment${mini ? ` · <span title="Précision du coup : 100 % au top 1, étalée linéairement par écart au meilleur">${Math.round(precisionCoup(res.verdict.cls, res.delta))} %</span>` : ''}</div>
         </div>
         ${pastilleCand(res.candJoue)}${mini ? '' : `
         <div class="tr-delta ${res.verdict.cls}" title="Précision du coup : 100 % au top 1, étalée linéairement par écart au meilleur">Δ ${res.delta.toFixed(2)} · ${Math.round(precisionCoup(res.verdict.cls, res.delta))}%</div>`}
@@ -2889,7 +2911,7 @@
       <div class="tr-rangligne">${res.rangE <= 1 ? "C'était la <b>meilleure option</b> du dictionnaire" : `<b>${res.rangE}<sup>e</sup> meilleure option</b> sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués`}</div>
       <div class="tr-alt-titre">Top 5 des meilleures options <span>sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués</span></div>
       ${altLignes || '<div class="tr-erreur">Analyse indisponible pour ce coup.</div>'}
-      <div class="tr-note">!! brillant · ★ meilleur · ✓︎ bon · 👍 correct · 🧩 forcé (trouvé, seul candidat) · ?! imprécision · ✗︎ coup manqué · ?? gaffe &nbsp;—&nbsp; <b style="color:#6ee7b7">C</b> candidat possible · <b style="color:#8a93b2">NC</b> hors candidats (bonus de classement à partir du coup 2 seulement) &nbsp;—&nbsp; à score égal, départage par les lettres éliminées (pondérées fréquence) &nbsp;—&nbsp; barre haute : score eatt · barre basse : fréquence (log) · ← → pour naviguer</div>
+      <div class="tr-note">!! brillant · ★ meilleur · ✓︎ bon · ${icoSVG('👍')} correct · ${icoSVG('🧩')} forcé (trouvé, seul candidat) · ?! imprécision · ✗︎ coup manqué · ?? gaffe &nbsp;—&nbsp; <b style="color:#3f9d3a">C</b> candidat possible · <b style="color:#9fb7bd">NC</b> hors candidats (bonus de classement à partir du coup 2 seulement) &nbsp;—&nbsp; à score égal, départage par les lettres éliminées (pondérées fréquence) &nbsp;—&nbsp; barre haute : score eatt · barre basse : fréquence (log) · ← → pour naviguer</div>
     `;
   }
 
@@ -2924,7 +2946,7 @@
     overlayEl.innerHTML = `
       <div class="tr-head">
         <div>
-          <div class="tr-titre">🔍 Revue de partie</div>
+          <div class="tr-titre">${ICO_LOGO} Revue de partie</div>
           <div class="tr-sous" id="tr-sous">Préparation…</div>
         </div>
         <button class="tr-fermer" id="tr-fermer" title="Fermer (Échap)">✕</button>
@@ -3129,7 +3151,7 @@
     miniEl.innerHTML = `
       <div class="tr-mini-head">
         <div>
-          <div class="tr-mini-titre">⚡ Revue express</div>
+          <div class="tr-mini-titre"><span style="color:#f2c867;display:inline-flex;vertical-align:-2px">${icoSVG('\u26a1', ' width="13" height="13"')}</span> Revue express</div>
           <div class="tr-mini-sol">« ${p.solution} » · ${p.trouve ? `trouvé en ${p.attempts.length} coup(s)` : `raté — ${p.attempts.length} coup(s)`}</div>
         </div>
         <button class="tr-mini-fermer" id="tr-mini-close" title="Fermer (Échap)">✕</button>
@@ -3457,7 +3479,7 @@
   // bot parfait — simulé en autonomie sur la solution, sans tenir compte des
   // coups du joueur. Un coup qui n'a rien apporté se voit immédiatement
   // : la courbe du joueur stagne alors que celle du bot plonge.
-  const COULEUR_VERDICT = { brillant: '#67e8f9', meilleur: '#6ee7b7', bon: '#6ee7b7', correct: '#a5f3fc', imprecision: '#fcd34d', manque: '#fdba74', gaffe: '#f87171' };
+  const COULEUR_VERDICT = { brillant: '#f2c867', meilleur: '#d14848', bon: '#3f9d3a', correct: '#56bccb', imprecision: '#e5b953', manque: '#9fb7bd', gaffe: '#b73c3c' };
   // Dessin du graphe dans n'importe quel conteneur : l'overlay (720×150) et
   // le panneau express (470×150) partagent EXACTEMENT la même courbe.
   function dessinerGraphe(box, W, H) {
@@ -3488,21 +3510,21 @@
       const pas = (y1 - y0) <= 1 ? 0.25 : 0.5;
       for (let v = Math.ceil(y0 / pas) * pas; v <= y1 + 1e-9; v += pas) {
         inner += `<line x1="${ML}" y1="${Y(v).toFixed(1)}" x2="${ML + PW}" y2="${Y(v).toFixed(1)}" stroke="rgba(255,255,255,.07)"/>` +
-          `<text x="${ML - 7}" y="${(Y(v) + 3.5).toFixed(1)}" fill="#5b6584" font-size="9.5" text-anchor="end" font-family="monospace">${v.toFixed(pas < 0.5 ? 2 : 1)}</text>`;
+          `<text x="${ML - 7}" y="${(Y(v) + 3.5).toFixed(1)}" fill="#6d8b93" font-size="9.5" text-anchor="end" font-family="monospace">${v.toFixed(pas < 0.5 ? 2 : 1)}</text>`;
       }
       // courbe du bot : simulation autonome sur la solution (peut finir avant
       // le joueur — dans ce cas annotation du nombre de coups du bot).
       if (bPts.length >= 2) {
         const db = bPts.map((t, j) => (j ? 'L' : 'M') + X(j).toFixed(1) + ',' + Y(t.E).toFixed(1)).join(' ');
-        inner += `<path d="${db}" fill="none" stroke="#a78bfa" stroke-width="1.6" stroke-dasharray="5 4" opacity=".8" class="tr-gligne"/>`;
+        inner += `<path d="${db}" fill="none" stroke="#f2c867" stroke-width="1.6" stroke-dasharray="5 4" opacity=".8" class="tr-gligne"/>`;
       }
       for (let j = 0; j < bPts.length; j++) {
-        inner += `<circle cx="${X(j).toFixed(1)}" cy="${Y(bPts[j].E).toFixed(1)}" r="2.4" fill="#a78bfa" opacity=".9"/>`;
+        inner += `<circle cx="${X(j).toFixed(1)}" cy="${Y(bPts[j].E).toFixed(1)}" r="2.4" fill="#f2c867" opacity=".9"/>`;
       }
       if (bPts.length) {
         const jf = bPts.length - 1;
         const finBot = p.botSim.fini ? `bot : ${bPts.length} coup(s)` : 'bot : simulation…';
-        inner += `<text x="${Math.min(X(jf) + 8, ML + PW).toFixed(1)}" y="${(Y(bPts[jf].E) - 6).toFixed(1)}" fill="#a78bfa" font-size="9.5" font-weight="700">${finBot}</text>`;
+        inner += `<text x="${Math.min(X(jf) + 8, ML + PW).toFixed(1)}" y="${(Y(bPts[jf].E) - 6).toFixed(1)}" fill="#f2c867" font-size="9.5" font-weight="700">${finBot}</text>`;
       }
       // aire sous la courbe du joueur (dégradé discret)
       if (jPts.length >= 2) {
@@ -3513,23 +3535,26 @@
       // courbe du joueur, pleine cyan
       if (jPts.length >= 2) {
         const dj = jPts.map((t, j) => (j ? 'L' : 'M') + X(t.i).toFixed(1) + ',' + Y(t.E).toFixed(1)).join(' ');
-        inner += `<path d="${dj}" fill="none" stroke="#22d3ee" stroke-width="2.4" class="tr-gligne"/>`;
+        inner += `<path d="${dj}" fill="none" stroke="#d14848" stroke-width="2.4" class="tr-gligne"/>`;
       }
       for (const t of jPts) {
-        const coul = COULEUR_VERDICT[t.cls] || '#22d3ee';
-        inner += `<circle cx="${X(t.i).toFixed(1)}" cy="${Y(t.E).toFixed(1)}" r="3.4" fill="#0b0e1a" stroke="${coul}" stroke-width="2"/>` +
-          `<text class="tr-gemoji" x="${X(t.i).toFixed(1)}" y="${(Y(t.E) - 7).toFixed(1)}" text-anchor="middle">${t.g}</text>`;
+        const coul = COULEUR_VERDICT[t.cls] || '#e8fff5';
+        const gico = icoSVG(t.g, ` x="${(X(t.i) - 8).toFixed(1)}" y="${(Y(t.E) - 21).toFixed(1)}" width="16" height="16"`);
+        inner += `<circle cx="${X(t.i).toFixed(1)}" cy="${Y(t.E).toFixed(1)}" r="3.4" fill="#04272f" stroke="${coul}" stroke-width="2"/>` +
+          (gico
+            ? `<g class="tr-gemoji" color="${coul}">${gico}</g>`
+            : `<text class="tr-gemoji" x="${X(t.i).toFixed(1)}" y="${(Y(t.E) - 7).toFixed(1)}" text-anchor="middle" fill="${coul}">${t.g}</text>`);
       }
       for (let i = 0; i < n; i++) {
-        inner += `<text x="${X(i).toFixed(1)}" y="${H - 8}" fill="#5b6584" font-size="9.5" text-anchor="middle" font-family="monospace">#${i + 1}</text>` +
-          `<text x="${X(i).toFixed(1)}" y="${H - 17}" fill="#3f4763" font-size="7.5" text-anchor="middle" font-family="monospace">${p.attempts[i].word}</text>`;
+        inner += `<text x="${X(i).toFixed(1)}" y="${H - 8}" fill="#6d8b93" font-size="9.5" text-anchor="middle" font-family="monospace">#${i + 1}</text>` +
+          `<text x="${X(i).toFixed(1)}" y="${H - 17}" fill="#6d8b93" opacity=".75" font-size="7.5" text-anchor="middle" font-family="monospace">${p.attempts[i].word}</text>`;
       }
       const faits = jPts.length;
       if (faits < n || (p.botSim && !p.botSim.fini)) {
-        inner += `<text class="tr-gpulse" x="${W - MR}" y="13" fill="#8b5cf6" font-size="10" text-anchor="end" font-weight="700">analyse ${faits}/${n}…</text>`;
+        inner += `<text class="tr-gpulse" x="${W - MR}" y="13" fill="#e5b953" font-size="10" text-anchor="end" font-weight="700">analyse ${faits}/${n}…</text>`;
       }
     } else {
-      inner = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#5b6584" font-size="12" class="tr-gpulse">la courbe se construit ici, coup après coup…</text>`;
+      inner = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#9fcfc0" font-size="12" class="tr-gpulse">la courbe se construit ici, coup après coup…</text>`;
     }
     box.innerHTML = `
       <div class="tr-graphe-legende">
@@ -3539,8 +3564,8 @@
       </div>
       <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
         <defs><linearGradient id="tr-grad-joueur" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stop-color="#22d3ee" stop-opacity=".16"/>
-          <stop offset="1" stop-color="#22d3ee" stop-opacity="0"/>
+          <stop offset="0" stop-color="#d14848" stop-opacity=".18"/>
+          <stop offset="1" stop-color="#d14848" stop-opacity="0"/>
         </linearGradient></defs>
         ${inner}
       </svg>`;
