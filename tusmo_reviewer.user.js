@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.19-reviewer
+// @version      0.6.20-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -21,7 +21,7 @@
   // ligne, le userscript n'est pas chargé (mauvaise version, install
   // périmée) ; avec cette ligne mais rien après, le DOM est illisible.
   try {
-    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.19-reviewer';
+    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.20-reviewer';
     console.warn('[TR-SONDE] Reviewer ' + v + ' chargé — ' + (typeof location !== 'undefined' ? location.href : ''));
   } catch (e) {}
 
@@ -848,6 +848,19 @@
     } catch (e) {}
     return [...new Set(nbs)];
   }
+  // Mode DUEL confirmé par la page elle-même : tusmo.xyz expose le classé
+  // sous /ranked, tusmo.fr sous /duel — l'URL ne ment jamais. C'est le
+  // signal indispensable quand le plateau adverse reste INVISIBLE toute la
+  // manche (constat sonde tusmo.xyz/ranked : adv:null, scores:[] à la fin,
+  // mais deux timers « 0:44 » côte à côte) — sans lui, aucune lecture
+  // adverse en direct n'arme le drapeau duel et le bouton « Comparer
+  // l'adversaire » n'apparaît jamais.
+  function estDuelPage() {
+    try {
+      const h = (typeof location !== 'undefined' && location && location.href) || '';
+      return /ranked|duel/i.test(h);
+    } catch (e) { return false; }
+  }
   // Révélation EXPLICITE de l'écran de fin : « Le mot était X » (seule
   // formulation assez spécifique pour être fiable — « mot : » / <strong>
   // attrapent trop de bruit). Renvoie le mot NORMALISÉ ou null.
@@ -1478,7 +1491,7 @@
         // retombait sur la détection générique, empoisonnable par la
         // discussion. Une seule lecture duel pendant la manche suffit à
         // verrouiller le mode pour toute la finalisation.
-        if (lu.adversaire || (lu.advAttempts && lu.advAttempts.length)) mancheBuf.duel = true;
+        if (lu.adversaire || (lu.advAttempts && lu.advAttempts.length) || estDuelPage()) mancheBuf.duel = true;
         // Drapeau « manche jouée en direct » : le tampon a GROW au fil des
         // polls (essais absorbés progressivement) — c'est la preuve que la
         // source est le vrai plateau du joueur, pas une relecture fantôme
@@ -1593,7 +1606,8 @@
     // un verdict favorable par scores ne crée pas de victoire ex nihilo :
     // il n'autorise la reconstitution du dernier mot que faute de mieux
     // (grille illisible), jamais contre une ligne verte adverse lisible.
-    const enDuel = !!(lu && lu.adversaire) || !!(mancheBuf && (mancheBuf.adv || mancheBuf.duel));
+    const enDuel = !!(lu && lu.adversaire) || !!(mancheBuf && (mancheBuf.adv || mancheBuf.duel))
+      || estDuelPage();
     const vScore = enDuel
       ? verdictScores(source.attempts.length, mancheBuf && mancheBuf.adv ? mancheBuf.adv.length : 0)
       : { gagne: null, joueur: null, adv: null, lignes: [] };
@@ -3436,6 +3450,12 @@
         }).observe(document.body || document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
       } catch (e) { log('⚠️ observer indisponible — polling seul:', e); }
       setInterval(() => { try { surveiller(); } catch (e) { log('⚠️ surveiller:', e); } }, 1500);
+      // PRÉCHARGEMENT (constat « une manche à se lancer ») : les données
+      // (dictionnaire, solutions, fréquences, ouvreurs) n'étaient chargées
+      // qu'à la PREMIÈRE revue — la 1ʳᵉ manche se terminait avant, sans
+      // notation ni simulation bot possibles. On lance tout au boot :
+      // la manche 1 est analysée comme les suivantes.
+      chargerDonnees(() => {}).catch(() => {});
       log('Prêt — joue une manche, la revue arrivera à la fin 🎬');
     } catch (e) {
       log('❌ init:', e, '— nouvelle tentative dans 2 s');
