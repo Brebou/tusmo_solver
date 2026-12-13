@@ -341,3 +341,34 @@ nocif (2.880 vs 2.860, n=200). Recalibrer EATT_BITS est sans effet (8/12/16
 identiques). **Décision : ne pas activer en production** ; l'implémentation
 reste disponible dans le banc (`--algos eatt-proba,openers1-proba`) pour
 re-tester si la distribution des tirages évolue.
+
+### Phase I-bis — Ouvreurs recalculés avec le prior : gain non significatif, régression sur uniforme
+
+Suite logique : les ouvreurs de `data/ouvreurs.json` ont été précalculés avec
+l'entropie UNIFORME. `tools/openers.mjs` accepte désormais `--prior-mix λ` /
+`--prior-alpha` (entropie pondérée P_c = Σ π_s pour le 1er mot, prior
+renormalisé dans la classe pour le 2ᵉ ; λ borné à [0,1]). Le banc accepte
+`--openers <fichier>` pour tester une table alternative, et exporte le détail
+par partie (comparaisons appariées).
+
+Benchmarks (1 841 tirages réels, endgame inchangé) :
+
+| Table d'ouverture | coups moy. |
+|---|---|
+| Production (uniforme) | 2.638 |
+| Régénérée uniforme | 2.638 |
+| mix 0.25 | 2.637 |
+| mix 0.5 / 0.75 | 2.644 / 2.642 |
+| **mix 1.0 (Zipf pur)** | **2.633** |
+
+Comparaison appariée PROD vs mix 1.0 : **226 parties améliorées, 218
+dégradées** (p ≈ 0,7, sign test) — différence de bruit. Le seul effet visible :
+4 victoires en 1 coup (vs 1) grâce aux mots fréquents favorisés à
+l'ouverture. Combiné ouvreurs-Zipf + endgame probabiliste : 2.632, même bruit.
+
+MAIS sur solutions uniformes (n=400) : ouvreurs Zipf **2.913 vs 2.840** —
+régression nette. La loi de tirage réelle de Tusmo n'étant connue que par
+2 139 échantillons (biais fréquence réel incertain), échanger un gain non
+significatif contre une régression démontrée sur l'hypothèse uniforme ne se
+justifie pas. **Décision : data/ouvreurs.json inchangé** ; l'option reste
+disponible dans l'outil.

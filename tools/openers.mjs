@@ -19,11 +19,19 @@ import { fileURLToPath } from 'node:url';
 const RACINE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function parseArgs(argv) {
-  const args = { budget: 3000000, classes: 10, out: path.join(RACINE, 'data', 'ouvreurs.json') };
+  const args = { budget: 3000000, classes: 10, out: path.join(RACINE, 'data', 'ouvreurs.json'), priorMix: 0, priorAlpha: 1 };
   for (let i = 2; i < argv.length; i++) {
     if (argv[i] === '--budget') args.budget = parseInt(argv[++i], 10);
     else if (argv[i] === '--classes') args.classes = parseInt(argv[++i], 10);
     else if (argv[i] === '--out') args.out = path.resolve(argv[++i]);
+    // Prior probabiliste : --prior-mix λ ∈ [0,1] (0 = uniforme, comportement
+    // historique) ; --prior-alpha = exposant Zipf du poids 1/rang^α.
+    else if (argv[i] === '--prior-mix') args.priorMix = parseFloat(argv[++i]);
+    else if (argv[i] === '--prior-alpha') args.priorAlpha = parseFloat(argv[++i]);
+  }
+  if (!(args.priorMix >= 0 && args.priorMix <= 1)) {
+    console.error(`--prior-mix doit être dans [0,1] (reçu : ${args.priorMix}) — au-delà de 1 le prior devient négatif.`);
+    process.exit(1);
   }
   return args;
 }
@@ -94,6 +102,25 @@ function chargerFreq() {
   return freq;
 }
 
+// Prior probabiliste : rangs de fréquence depuis fr_freq_complet.txt (la liste
+// large, cf. solveur). Rang inconnu = substitution (cf. poidsPrior du banc).
+const RANG_INCONNU = 60000;
+function chargerRangs() {
+  const chemin = path.join(RACINE, 'data', 'fr_freq_complet.txt');
+  if (!fs.existsSync(chemin)) return null;
+  const rangs = new Map();
+  fs.readFileSync(chemin, 'utf8').split(/\r?\n/).forEach((ligne, i) => {
+    const mot = ligne.split(' ')[0].trim().toLowerCase();
+    if (mot && !rangs.has(mot)) rangs.set(mot, i + 1);
+  });
+  return rangs;
+}
+function poidsPrior(rangs, mot, alpha) {
+  if (!rangs) return 1;
+  const r = rangs.get(mot) ?? RANG_INCONNU;
+  return 1 / Math.pow(r, alpha);
+}
+
 function charger(chemin) {
   const brut = fs.readFileSync(chemin, 'utf8').split(/\r?\n/).map(w => w.trim().toLowerCase()).filter(Boolean);
   return [...new Set(brut)].map(w => ({ w, codes: Uint8Array.from(w, c => c.charCodeAt(0) - 97) }));
@@ -102,6 +129,8 @@ function charger(chemin) {
 function main() {
   const args = parseArgs(process.argv);
   const freq = chargerFreq();
+  const rangs = chargerRangs();
+  if (args.priorMix > 0 && rangs) console.error(`Prior probabiliste : mix=${args.priorMix} alpha=${args.priorAlpha} (${rangs.size} rangs)`);
   const guesses = charger(path.join(RACINE, 'data', 'mots_tusmo_coeur.txt'));
   const sols = new Set(charger(path.join(RACINE, 'data', 'mots_solutions_coeur.txt')).map(m => m.w));
 
@@ -133,17 +162,46 @@ function main() {
       const classes = new Int32Array(3 ** k);
       const tie = freq ? (m) => freq.get(m.w) ?? 1000000 : () => 0;
 
+      // Prior π sur les candidats : mélange uniforme + Zipf de fréquence.
+      // λ = 0 → π uniforme → entropie identique au comportement historique.
+      let pi = null, piParMot = null;
+      if (args.priorMix > 0 && rangs) {
+        let somme = 0;
+        for (const s of cand) somme += poidsPrior(rangs, s.w, args.priorAlpha);
+        if (somme > 0) {
+          pi = new Float64Array(cand.length);
+          piParMot = new Map();
+          for (let i = 0; i < cand.length; i++) {
+            pi[i] = (1 - args.priorMix) / cand.length + args.priorMix * poidsPrior(rangs, cand[i].w, args.priorAlpha) / somme;
+            piParMot.set(cand[i].w, pi[i]);
+          }
+        }
+      }
+      // Entropie (pondérée si prior) : H = −Σ_c P_c·log2 P_c avec P_c = masse
+      // du prior dans la classe c (uniforme : P_c = cnt/N → H historique).
+      const masses = new Float64Array(3 ** k);
+
       // Ouverture 1 : entropie max, départage fréquence
       let w1 = null, h1 = -Infinity, r1 = Infinity;
       for (const m of W1) {
         classes.fill(0);
+        masses.fill(0);
         const mC = m.codes;
-        for (const s of cand) classes[feedbackCode(mC, s.codes, k)]++;
+        if (pi) {
+          for (let i = 0; i < cand.length; i++) {
+            const code = feedbackCode(mC, cand[i].codes, k);
+            classes[code]++;
+            masses[code] += pi[i];
+          }
+        } else {
+          for (const s of cand) classes[feedbackCode(mC, s.codes, k)]++;
+        }
         let H = 0;
         const inv = 1 / cand.length;
         for (let c = 0; c < classes.length; c++) {
-          const cnt = classes[c];
-          if (cnt) { const p = cnt * inv; H -= p * Math.log2(p); }
+          if (!classes[c]) continue;
+          const p = pi ? masses[c] : classes[c] * inv;
+          H -= p * Math.log2(p);
         }
         const r = tie(m);
         if (H > h1 + 0.02 || (H > h1 - 0.02 && r < r1)) { h1 = Math.max(h1, H); r1 = r; w1 = m; }
@@ -167,16 +225,25 @@ function main() {
       const entrees = { w1: w1.w };
       for (const [fb, g] of topClasses) {
         const W2 = prefiltrer(pool.filter(m => m.w !== w1.w), g, k, args.budget);
+        // Prior renormalisé DANS la classe : q_s = π_s / P_g.
+        let q = null, Pg = 0;
+        if (pi) {
+          for (const s of g) Pg += piParMot.get(s.w) ?? 0;
+          if (Pg > 0) {
+            q = new Map();
+            for (const s of g) q.set(s, (piParMot.get(s.w) ?? 0) / Pg);
+          }
+        }
         let w2 = null, h2 = -Infinity, r2 = Infinity;
         for (const m of W2) {
           const loc = new Map();
           const mC = m.codes;
           for (const s of g) {
             const f2 = feedbackCode(mC, s.codes, k);
-            loc.set(f2, (loc.get(f2) || 0) + 1);
+            loc.set(f2, (loc.get(f2) || 0) + (q ? q.get(s) : 1 / g.length));
           }
           let Hloc = 0;
-          for (const cnt of loc.values()) { const q = cnt / g.length; Hloc -= q * Math.log2(q); }
+          for (const p of loc.values()) Hloc -= p * Math.log2(p);
           const r = tie(m);
           if (Hloc > h2 + 0.02 || (Hloc > h2 - 0.02 && r < r2)) { h2 = Math.max(h2, Hloc); r2 = r; w2 = m; }
         }

@@ -74,6 +74,7 @@ function parseArgs(argv) {
     else if (flag === '--bias-end') args.biasEnd = argv[++i];     // "B:N" — biais B quand restants <= N
     else if (flag === '--prior-alpha') args.priorAlpha = parseFloat(argv[++i]);
     else if (flag === '--prior-mix') args.priorMix = parseFloat(argv[++i]); // λ du prior probabiliste (0 = uniforme)
+    else if (flag === '--openers') args.openers = argv[++i]; // table d'ouvreurs alternative (défaut data/ouvreurs.json)
     else if (flag === '--warmup') args.warmup = parseInt(argv[++i], 10);
     else if (flag === '--limit') args.limit = parseInt(argv[++i], 10); // sous-ensemble du fichier --solutions
     else if (flag === '--trace') args.trace = true;
@@ -474,8 +475,8 @@ function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99, c
 
 // Ouvreurs précalculés (tools/openers.mjs) : le 1er et 2e mot sont des
 // surrogatesmaximisant l'information conjointe, coût de décision nul.
-function chargerOuvreurs() {
-  const chemin = path.join(RACINE, 'data', 'ouvreurs.json');
+function chargerOuvreurs(cheminArg) {
+  const chemin = cheminArg ? path.resolve(RACINE, cheminArg) : path.join(RACINE, 'data', 'ouvreurs.json');
   if (!fs.existsSync(chemin)) return null;
   return JSON.parse(fs.readFileSync(chemin, 'utf8'));
 }
@@ -731,7 +732,7 @@ async function main() {
     cands.get(cle).push(m);
   }
 
-  TABLE_OUVREURS = chargerOuvreurs();
+  TABLE_OUVREURS = chargerOuvreurs(args.openers);
   if (TABLE_OUVREURS) console.error(`Ouvreurs précalculés : ${Object.keys(TABLE_OUVREURS).length} (k,lettre)`);
   else if (args.algos.includes('openers2')) console.error('⚠️ data/ouvreurs.json absent → openers2 retombera sur entropy');
 
@@ -814,6 +815,8 @@ async function main() {
       tempsTotalMs: resultats[algo].tempsTotalMs,
     };
     rapport.resultats[algo] = ligne;
+    // Détail par partie (comparaisons appariées entre algorithmes).
+    ligne.partiesDetail = parties.map(p => ({ win: p.win, n: p.attempts, coups: p.coups }));
     lignesTableau.push({
       algo,
       vict: `${wins.length}/${parties.length}`,
