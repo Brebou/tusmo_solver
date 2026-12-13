@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.28-reviewer
+// @version      0.6.30-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -21,7 +21,7 @@
   // ligne, le userscript n'est pas chargé (mauvaise version, install
   // périmée) ; avec cette ligne mais rien après, le DOM est illisible.
   try {
-    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.28-reviewer';
+    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.30-reviewer';
     console.warn('[TR-SONDE] Reviewer ' + v + ' chargé — ' + (typeof location !== 'undefined' ? location.href : ''));
   } catch (e) {}
 
@@ -2789,18 +2789,19 @@
   .tr-cmp{margin:2px 0 10px;padding:8px 10px;border-radius:12px;background:#031e25;border:1px solid #17505f}
   .tr-cmp-titre{font:900 11px/1.4 'Nunito',system-ui;color:#e8fff5;display:flex;gap:8px;align-items:baseline;margin-bottom:5px;flex-wrap:wrap}
   .tr-cmp-titre span{font:700 9.5px/1.4 'Nunito',system-ui;color:#9fcfc0;text-transform:none;letter-spacing:0}
-  .tr-cmp-l{display:flex;align-items:center;gap:8px;padding:2.5px 0;border-bottom:1px solid #17505f73;font:700 11px/1.4 monospace;color:#e8fff5}
+  .tr-cmp-l{display:block;padding:2.5px 0;border-bottom:1px solid #17505f73;font:700 11px/1.4 monospace;color:#e8fff5}
   .tr-cmp-l:last-of-type{border-bottom:none}
-  .tr-cmp-w{flex:1;display:flex;justify-content:space-between;gap:6px}
-  .tr-cmp-w b{color:#9fcfc0;font-weight:700}
-  .tr-cmp-n{width:18px;text-align:center;color:#6d8b93;flex:none}
-  .tr-cmp-n i{font-style:normal;font-weight:900}
-  .tr-cmp-n .av{color:#7fd96a}
-  .tr-cmp-n .des{color:#e57373}
-  .tr-cmp-n .egal{color:#6d8b93}
+  .tr-cmp-h{display:flex;align-items:center;gap:7px;padding:1px 0}
+  .tr-cmp-h:not(.top){opacity:.72}
+  .tr-cmp-h i{font-style:normal;font-weight:900;width:12px;flex:none}
+  .tr-cmp-h .av{color:#7fd96a}
+  .tr-cmp-h .des{color:#e57373}
+  .tr-cmp-h .egal{color:#6d8b93}
+  .tr-cmp-qui{font:900 8px/1 'Nunito',system-ui;text-transform:uppercase;letter-spacing:.12em;color:#9fcfc0;width:26px;flex:none}
+  .tr-cmp-h b{margin-left:auto;color:#9fcfc0;font-weight:700}
+  .tr-cmp-h .tr-mini-tuiles{margin:0}
   .tr-cmp-note{margin-top:4px;font:600 9px/1.4 'Nunito',system-ui;color:#6d8b93}
   .tr-mini-tuiles{display:inline-flex;gap:2px;vertical-align:middle}
-  .tr-cmp-w .tr-mini-tuiles{margin:0}
   .tr-mini-tuiles i{font:900 9px/13px monospace;width:13px;height:13px;border-radius:3px;
     text-align:center;font-style:normal;text-transform:uppercase;color:#fff}
   .tr-mini-tuiles i.ok{background:#d14848}
@@ -2870,16 +2871,36 @@
     cible: '<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4"/><circle cx="12" cy="12" r="5" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/>',
     eclair: '<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z" fill="currentColor" stroke="none"/>',
     etoile: '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" fill="currentColor" stroke="none"/>',
-    epees: '<polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"/><line x1="13" x2="19" y1="19" y2="13"/><line x1="16" x2="20" y1="16" y2="20"/><line x1="19" x2="21" y1="21" y2="19"/><polyline points="14.5 6.5 18 3 21 3 21 6 17.5 10"/><line x1="5" x2="9" y1="14" y2="18"/><line x1="7" x2="4" y1="17" y2="20"/><line x1="3" x2="5" y1="19" y2="21"/>'
+    epees: '<polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"/><line x1="13" x2="19" y1="19" y2="13"/><line x1="16" x2="20" y1="16" y2="20"/><line x1="19" x2="21" y1="21" y2="19"/><polyline points="14.5 6.5 18 3 21 3 21 6 17.5 10"/><line x1="5" x2="9" y1="14" y2="18"/><line x1="7" x2="4" y1="17" y2="20"/><line x1="3" x2="5" y1="19" y2="21"/>',
+    coche: '<polyline points="20 6 9 17 4 12"/>',
+    croix: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    interro: '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
+    alerte: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+    etincelles: '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/>'
   };
   // Réplique du favicon officiel de tusmo.xyz (carré rouge, rond jaune, T blanc).
   const ICO_LOGO = '<svg class="tr-logo" viewBox="0 0 64 64" aria-hidden="true"><rect x="2" y="2" width="60" height="60" rx="14" fill="#d14848"/><circle cx="46" cy="46" r="14" fill="#e5b953"/><text x="30" y="47" font-family="\'Nunito\',\'Arial Black\',sans-serif" font-size="40" font-weight="900" fill="#fff" text-anchor="middle">T</text></svg>';
 
+  const ICO_GLYPHS = {
+    '\ud83d\udc4d': 'pouce',
+    '\ud83e\udde9': 'cle',
+    '\ud83c\udfaf': 'cible',
+    '\u26a1': 'eclair',
+    '\u2694\uFE0F': 'epees',
+    '\u2605': 'etoile',
+    '\u2713\uFE0E': 'coche',
+    '\u2717\uFE0E': 'croix',
+    '?!': 'interro',
+    '??': 'alerte',
+    '!!': 'etincelles',
+  };
+  const ICO_PLEINS = new Set(['cible', 'eclair', 'etoile']);
+
   function icoSVG(g, attrs) {
-    const inner = g === '\ud83d\udc4d' ? ICO_INNER.pouce : g === '\ud83e\udde9' ? ICO_INNER.cle : g === '\ud83c\udfaf' ? ICO_INNER.cible : g === '\u26a1' ? ICO_INNER.eclair : g === '\u2694\uFE0F' ? ICO_INNER.epees : g === '\u2605' ? ICO_INNER.etoile : null;
-    if (!inner) return null;
-    const traits = (g === '\ud83c\udfaf' || g === '\u26a1') ? '' : ' fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"';
-    return `<svg viewBox="0 0 24 24"${attrs || ''}${traits}>${inner}</svg>`;
+    const nom = ICO_GLYPHS[g];
+    if (!nom) return null;
+    const traits = ICO_PLEINS.has(nom) ? '' : ' fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"';
+    return `<svg viewBox="0 0 24 24"${attrs || ''}${traits}>${ICO_INNER[nom]}</svg>`;
   }
 
   function badgeHTML(v, mini) {
@@ -2987,7 +3008,7 @@
       <div class="tr-rangligne">${res.rangE <= 1 ? "C'était la <b>meilleure option</b> du dictionnaire" : `<b>${res.rangE}<sup>e</sup> meilleure option</b> sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués`}</div>
       <div class="tr-alt-titre">Top 5 des meilleures options <span>sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués</span></div>
       ${altLignes || '<div class="tr-erreur">Analyse indisponible pour ce coup.</div>'}
-      <div class="tr-note">!! brillant · ★ meilleur · ✓︎ bon · ${icoSVG('👍')} correct · ${icoSVG('🧩')} forcé (trouvé, seul candidat) · ?! imprécision · ✗︎ coup manqué · ?? gaffe &nbsp;—&nbsp; <b style="color:#3f9d3a">C</b> candidat possible · <b style="color:#9fb7bd">NC</b> hors candidats (bonus de classement à partir du coup 2 seulement) &nbsp;—&nbsp; à score égal, départage par les lettres éliminées (pondérées fréquence) &nbsp;—&nbsp; barre haute : score eatt · barre basse : fréquence (log) · ← → pour naviguer</div>
+      <div class="tr-note">${icoSVG('!!')} brillant · ${icoSVG('★')} meilleur · ${icoSVG('✓︎')} bon · ${icoSVG('👍')} correct · ${icoSVG('🧩')} forcé (trouvé, seul candidat) · ${icoSVG('?!')} imprécision · ${icoSVG('✗︎')} coup manqué · ${icoSVG('??')} gaffe &nbsp;—&nbsp; <b style="color:#3f9d3a">C</b> candidat possible · <b style="color:#9fb7bd">NC</b> hors candidats (bonus de classement à partir du coup 2 seulement) &nbsp;—&nbsp; à score égal, départage par les lettres éliminées (pondérées fréquence) &nbsp;—&nbsp; barre haute : score eatt · barre basse : fréquence (log) · ← → pour naviguer</div>
     `;
   }
 
@@ -3116,22 +3137,23 @@
       for (let i = 0; i < n; i++) {
         const j = p.attempts[i], a = p.adv[i];
         const ej = rJ[i], ea = rA[i];
-        let fl = '<i class="egal">=</i>';
+        let fl = '';
         if (ej != null && ea != null) {
           if (ej < ea) { toi++; fl = '<i class="av">◀</i>'; }
           else if (ea < ej) { lui++; fl = '<i class="des">▶</i>'; }
+          else fl = '<i class="egal">=</i>';
         }
-        lignes.push(`<div class="tr-cmp-l">
-          <span class="tr-cmp-w">${j ? htmlTuilesAdv(j) : '—'}<b>${ej != null ? fmtNb(ej) : ''}</b></span>
-          <span class="tr-cmp-n">${fl}</span>
-          <span class="tr-cmp-w">${a ? htmlTuilesAdv(a) : '—'}<b>${ea != null ? fmtNb(ea) : ''}</b></span>
-        </div>`);
+        const demi = (qui, essai, reste, marque) => `<div class="tr-cmp-h${marque ? ' top' : ''}">${marque || ''}<span class="tr-cmp-qui">${qui}</span><span class="tr-cmp-t">${essai ? htmlTuilesAdv(essai) : '—'}</span><b>${reste != null ? fmtNb(reste) : ''}</b></div>`;
+        const luiMeilleur = ej != null && ea != null && ea < ej;
+        lignes.push('<div class="tr-cmp-l">' + (luiMeilleur
+          ? demi('adversaire', a, ea, fl) + demi('toi', j, ej, '')
+          : demi('toi', j, ej, fl) + demi('adversaire', a, ea, '')) + '</div>');
       }
       const bilan = toi === lui ? 'égalité' : (toi > lui ? 'avantage à toi' : 'avantage à lui');
       return `<div class="tr-cmp">
         <div class="tr-cmp-titre">Toi vs adversaire <span>${toi} × ◀ · ${lui} × ▶ — ${bilan}</span></div>
         ${lignes.join('')}
-        <div class="tr-cmp-note">chiffre = candidats restants après le coup · ◀ tu as resserré l'étau plus vite</div>
+        <div class="tr-cmp-note">meilleur coup de l'échange en haut · chiffre = candidats restants après le coup</div>
       </div>`;
     } catch (e) { return ''; }
   }
