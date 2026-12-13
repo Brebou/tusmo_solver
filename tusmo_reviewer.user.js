@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.24-reviewer
+// @version      0.6.25-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -21,7 +21,7 @@
   // ligne, le userscript n'est pas chargé (mauvaise version, install
   // périmée) ; avec cette ligne mais rien après, le DOM est illisible.
   try {
-    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.24-reviewer';
+    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.25-reviewer';
     console.warn('[TR-SONDE] Reviewer ' + v + ' chargé — ' + (typeof location !== 'undefined' ? location.href : ''));
   } catch (e) {}
 
@@ -476,10 +476,16 @@
   // ==================== LECTURE DE GRILLE (v7.6) ====================
   const STATE_CLASSES = {
     active: new Set(['bg-sky-600', 'guessing', 'active', 'current']),
-    found:  new Set(['r', 'bg-blue-primary', 'correct', 'bien']),
-    wrong:  new Set(['y', 'present', 'mal', 'yellow']),
-    absent: new Set(['-', 'absent', 'wrong'])
+    found:  new Set(['r', 'bg-blue-primary', 'correct', 'bien', 'cell__mark--correct']),
+    wrong:  new Set(['y', 'present', 'mal', 'yellow', 'cell__mark--present']),
+    absent: new Set(['-', 'absent', 'wrong', 'cell--absent'])
   };
+  // Classes d'ÉTAT du récap classé tusmo.xyz (criblage v0.6.24 réel :
+  // cell__mark--correct ×19, cell__mark--present ×6, cell--absent ×17 pour
+  // 42 cellules = 6 rangées × 7 lettres) — cellState balaye la cellule ET
+  // sa descendance, donc les jetons portés par .cell ou .cell__mark enfants
+  // sont vus. Sans ces jetons, le récap tombait dans le fallback fond de
+  // cellState (fonds transparents → -1) et aucune rangée n'était lisible.
 
   function cellClassTokens(el) {
     const cls = typeof el.className === 'string' ? el.className : '';
@@ -537,6 +543,7 @@
     for (const el of document.querySelectorAll('div, span')) {
       const txt = (el.textContent || '').trim();
       if (txt.length > 2) continue;
+      if (dansRecap(el)) continue;
       const r = el.getBoundingClientRect();
       if (r.width < 18 || r.width > 100 || r.height < 18 || r.height > 100) continue;
       if (!tout && (r.top > window.innerHeight + 100 || r.bottom < -100)) continue;
@@ -554,6 +561,15 @@
     try {
       if (typeof el.closest !== 'function') return false;
       return !!(el.closest('[id^="tr-"]') || el.closest('[class^="tr-"]'));
+    } catch (e) { return false; }
+  }
+  // Récap classé tusmo.xyz (criblage v0.6.24) : div.board-row > .cell >
+  // SPAN.cell__letter, regroupés dans .recap__board / .board. Ce balisage
+  // n'existe PAS pendant la partie — il n'apparaît qu'à l'écran de fin.
+  function dansRecap(el) {
+    try {
+      if (typeof el.closest !== 'function') return false;
+      return !!(el.closest('.board-row') || el.closest('.recap__board'));
     } catch (e) { return false; }
   }
 
@@ -1064,6 +1080,27 @@
       }
       return { mot: w, adverse };
     }
+    // RÉCAP CLASSÉ tusmo.xyz : planches structurelles (invisibles de
+    // collectCells) — la ligne verte gagnante y est lisible par les classes
+    // d'état. Sans elle, une défaite tusmo.xyz à tampon incomplet ne
+    // trouvait JAMAIS sa solution (aucun plateau lisible, révélation absente
+    // du texte) et la manche ne se finalisait pas. Plateau du joueur =
+    // meilleur recouvrement (plateauJoueurRecap) ; tout autre plateau est
+    // adverse — prudence : un vert adverse ne reconstitue JAMAIS un mot du
+    // joueur (la récupération légitime passe par completerTampon, qui a la
+    // garde score + préfixe strict).
+    try {
+      const recs = lireRecapXYZ();
+      const pj = plateauJoueurRecap(recs, { k, attempts: (motsJoueur || []).map(m => ({ word: m })) });
+      for (const g of recs) {
+        for (const a of g.attempts) {
+          if (!(a.result.length && a.result.every(r => r === 1))) continue;
+          if (a.word[0] !== lettre) continue;
+          if (motsJoueur && motsJoueur.includes(a.word)) continue;
+          return { mot: a.word, adverse: pj ? g !== pj : true };
+        }
+      }
+    } catch (e) {}
     return null;
   }
 
@@ -1127,87 +1164,114 @@
     if (o + src.length !== ref.length) return false;
     return src.length >= 2;
   }
+  // Une « lecture » (essais lus sur un plateau affiché) complète-t-elle le
+  // tampon ? CAS 1 — la lecture PROLONGE le tampon (le tampon est un PRÉFIXE
+  // strict de la lecture) : l'écran de fin montre la grille COMPLÈTE du
+  // joueur, dernière ligne gagnante comprise, alors que le polling n'a
+  // JAMAIS vu les derniers essais (la vue bascule sur l'écran de fin dès
+  // le mot gagnant posé). aligneFin ne reconnaît que des SEGMENTS
+  // TERMINAUX (grille défilée) et renvoie -1 ici — c'est la cause racine
+  // des revues amputées du dernier mot (« j'ai joué 3 mots, le bot n'en
+  // a pris que 2 »). CAS 2 — la lecture est un segment TERMINAL du tampon
+  // (grille 9 lettres défilée : le 1er essai n'est plus à l'écran) — on
+  // aligne par la fin au lieu d'exiger un prolongement strict du préfixe.
+  function examinerLectureTampon(lecture, bufAttempts, solution, best) {
+    if (lecture.length > bufAttempts.length) {
+      // Préfixe sur les MOTS SEULS : la relecture de l'écran de fin peut
+      // restituer des couleurs différentes de la lecture en direct (rendu
+      // du récap) — le critère mots+couleurs ratait alors la récupération.
+      let pref = true;
+      for (let i = 0; i < bufAttempts.length; i++) {
+        if (bufAttempts[i].word !== lecture[i].word) { pref = false; break; }
+      }
+      if (pref) {
+        const attempts = lecture.map(a => ({ word: a.word, result: a.result }));
+        const dl = attempts[attempts.length - 1];
+        const verte = !!(dl.result.length && dl.result.every(r => r === 1));
+        // CAS 1 RESTREINT (anti-contamination adverse) : un simple préfixe
+        // de mots partagés ne prouve PAS que le plateau lu est celui du
+        // joueur — en duel, les ouvertures populaires coïncident souvent,
+        // et le plateau ADVERSE qui « prolongeait » le tampon dévorait la
+        // fin de la revue (« récupère les k derniers mots de l'adversaire
+        // au lieu des nôtres »). On n'accepte donc que :
+        //  - un prolongement finissant sur la LIGNE VERTE = solution
+        //    (grille complète du joueur qui a TROUVÉ — usage principal) ;
+        //  - ou un prolongement d'EXACTEMENT UN mot non vert (le « dernier
+        //    essai non vu par le polling » : la vue bascule sur l'écran de
+        //    fin dès le mot posé). Un plateau adverse a au minimum sa ligne
+        //    gagnante verte s'il a provoqué la fin — jamais un unique mot
+        //    gris de plus que le tampon du joueur.
+        const ok = (verte && (!solution || dl.word === solution))
+          || (!verte && (solution
+            // DÉPASSEMENT DU « +1 » (mots perdus « des fois ») : un joueur
+            // peut soumettre 2+ mots entre deux polls (1,5 s) — sur une
+            // DÉFAITE son plateau ne finit JAMAIS sur la ligne verte,
+            // l'ancien cap amputait la revue de tous les essais non vus.
+            // Le plateau lu reste un vrai plateau affiché (aucun mot
+            // inventé) ; sur un GAIN, la branche verte ci-dessus (déjà
+            // sans cap de longueur) capture le dernier mot.
+            ? attempts.length <= MAX_ATTEMPTS
+            : attempts.length === bufAttempts.length + 1));
+        if (ok && (!best || attempts.length > best.attempts.length
+          || (attempts.length === best.attempts.length && solution
+            && attempts[attempts.length - 1].word === solution
+            && best.attempts[best.attempts.length - 1].word !== solution))) {
+          return { attempts };
+        }
+        return best;
+      }
+    }
+    const o = aligneFin(lecture, bufAttempts, true);
+    if (o < 0) return best;
+    const total = o + lecture.length;
+    if (total <= bufAttempts.length) return best; // n'apporte rien
+    const attempts = bufAttempts.slice(0, o).concat(lecture);
+    if (!best || attempts.length > best.attempts.length
+      || (attempts.length === best.attempts.length && solution
+        && attempts[attempts.length - 1].word === solution
+        && best.attempts[best.attempts.length - 1].word !== solution)) {
+      return { attempts };
+    }
+    return best;
+  }
+
   function completerTampon(k, lettre, bufAttempts, solution) {
     let boards = [];
     try {
       const cells = collectCells();
       boards = cells.length ? buildBoards(cells) : [];
     } catch (e) { return null; }
-    let best = null;
+    const lectures = [];
     for (const b of boards) {
       const g = lireGrillePlateau(b);
       if (g.k !== k || g.startLetter !== lettre || !g.attempts.length) continue;
-      // La lecture de fin peut être un SEGMENT TERMINAL du tampon (grille
-      // 9 lettres défilée : le 1er essai n'est plus à l'écran) — on
-      // aligne par la fin au lieu d'exiger un prolongement strict du
-      // préfixe, sinon le dernier essai reste à jamais introuvable.
-      // CAS 1 — la lecture PROLONGE le tampon (le tampon est un PRÉFIXE
-      // strict de la lecture) : l'écran de fin montre la grille COMPLÈTE du
-      // joueur, dernière ligne gagnante comprise, alors que le polling n'a
-      // JAMAIS vu les derniers essais (la vue bascule sur l'écran de fin dès
-      // le mot gagnant posé). aligneFin ne reconnaît que des SEGMENTS
-      // TERMINAUX (grille défilée) et renvoie -1 ici — c'est la cause racine
-      // des revues amputées du dernier mot (« j'ai joué 3 mots, le bot n'en
-      // a pris que 2 »).
-      if (g.attempts.length > bufAttempts.length) {
-        // Préfixe sur les MOTS SEULS : la relecture de l'écran de fin peut
-        // restituer des couleurs différentes de la lecture en direct (rendu
-        // du récap) — le critère mots+couleurs ratait alors la récupération.
-        let pref = true;
-        for (let i = 0; i < bufAttempts.length; i++) {
-          if (bufAttempts[i].word !== g.attempts[i].word) { pref = false; break; }
-        }
-        if (pref) {
-          const attempts = g.attempts.map(a => ({ word: a.word, result: a.result }));
-          const dl = attempts[attempts.length - 1];
-          const verte = !!(dl.result.length && dl.result.every(r => r === 1));
-          // CAS 1 RESTREINT (anti-contamination adverse) : un simple préfixe
-          // de mots partagés ne prouve PAS que le plateau lu est celui du
-          // joueur — en duel, les ouvertures populaires coïncident souvent,
-          // et le plateau ADVERSE qui « prolongeait » le tampon dévorait la
-          // fin de la revue (« récupère les k derniers mots de l'adversaire
-          // au lieu des nôtres »). On n'accepte donc que :
-          //  - un prolongement finissant sur la LIGNE VERTE = solution
-          //    (grille complète du joueur qui a TROUVÉ — usage principal) ;
-          //  - ou un prolongement d'EXACTEMENT UN mot non vert (le « dernier
-          //    essai non vu par le polling » : la vue bascule sur l'écran de
-          //    fin dès le mot posé). Un plateau adverse a au minimum sa ligne
-          //    gagnante verte s'il a provoqué la fin — jamais un unique mot
-          //    gris de plus que le tampon du joueur.
-          const ok = (verte && (!solution || dl.word === solution))
-            || (!verte && (solution
-              // DÉPASSEMENT DU « +1 » (mots perdus « des fois ») : un joueur
-              // peut soumettre 2+ mots entre deux polls (1,5 s) — sur une
-              // DÉFAITE son plateau ne finit JAMAIS sur la ligne verte,
-              // l'ancien cap amputait la revue de tous les essais non vus.
-              // Le plateau lu reste un vrai plateau affiché (aucun mot
-              // inventé) ; sur un GAIN, la branche verte ci-dessus (déjà
-              // sans cap de longueur) capture le dernier mot.
-              ? attempts.length <= MAX_ATTEMPTS
-              : attempts.length === bufAttempts.length + 1));
-          if (ok && (!best || attempts.length > best.attempts.length
-            || (attempts.length === best.attempts.length && solution
-              && attempts[attempts.length - 1].word === solution
-              && best.attempts[best.attempts.length - 1].word !== solution))) {
-            best = { attempts };
-          }
-          continue;
-        }
+      lectures.push(g.attempts);
+    }
+    // RÉCAP CLASSÉ tusmo.xyz : ces planches sont exclues de collectCells
+    // (elles n'ont ni .cell-content ni géométrie fiable — planches superposées
+    // par onglets) — on les relit ici de façon STRUCTURELLE pour récupérer les
+    // essais du joueur que le polling a ratés (« des fois, il perd des mots »).
+    // GARDE ANTI-ADVERSAIRE : un plateau du récap qui dépasse le score du
+    // JOUEUR (paires[0], ordre DOM validé sonde ×4) ne peut pas être le sien —
+    // c'est le plateau adverse partageant l'ouverture, exactement le constat
+    // « tu récupères les 4 derniers mots de l'adversaire à ma place ». Les
+    // cas 1/2 ci-dessus exigent en plus un préfixe/segment STRICT du tampon :
+    // deux barrières indépendantes.
+    try {
+      let nbJoueur = null;
+      try {
+        const paires = pairesScoresFin();
+        if (paires.length) nbJoueur = paires[0].nb;
+      } catch (e2) {}
+      for (const g of lireRecapXYZ()) {
+        if (g.k !== k || g.lettre !== lettre || !g.attempts.length) continue;
+        if (nbJoueur && g.attempts.length > nbJoueur) continue;
+        lectures.push(g.attempts);
       }
-      // CAS 2 — la lecture est un segment TERMINAL du tampon (grille 9
-      // lettres défilée : le 1er essai n'est plus à l'écran) — on aligne
-      // par la fin au lieu d'exiger un prolongement strict du préfixe.
-      const o = aligneFin(g.attempts, bufAttempts, true);
-      if (o < 0) continue;
-      const total = o + g.attempts.length;
-      if (total <= bufAttempts.length) continue; // n'apporte rien
-      const attempts = bufAttempts.slice(0, o).concat(g.attempts);
-      if (!best || attempts.length > best.attempts.length
-        || (attempts.length === best.attempts.length && solution
-          && attempts[attempts.length - 1].word === solution
-          && best.attempts[best.attempts.length - 1].word !== solution)) {
-        best = { attempts };
-      }
+    } catch (e) {}
+    let best = null;
+    for (const at of lectures) {
+      best = examinerLectureTampon(at, bufAttempts, solution, best);
     }
     return best;
   }
@@ -1237,9 +1301,136 @@
       && attempts.every((a, i) => a.word === motsP[i])) return true;
     return aligneFin(attempts.map(a => ({ word: a.word })), p.attempts, false) >= 0;
   }
+  // ==================== LECTURE STRUCTURELLE DU RÉCAP CLASSÉ ====================
+  // Constat v0.6.24 (criblage réel fourni par l'utilisateur, tusmo.xyz/ranked,
+  // mot SUTURER) : l'écran de fin ne contient AUCUN .cell-content — le récap
+  // utilise son propre balisage div.board-row > .cell > SPAN.cell__letter, les
+  // états étant portés par les CLASSES de la cellule (cell__mark--correct =
+  // bien placée, cell__mark--present = mal placée, cell--absent = absente).
+  // L'ancienne lecture (collectCells → buildBoards) ne voyait donc RIEN
+  // (".cell-content=0 · grilles: []") alors que les mots de l'adversaire sont
+  // DANS le DOM. On lit ici la structure exacte, sans aucune géométrie : les
+  // planches du récap se superposent (onglets recap__tab nommés par pseudo,
+  // rangées de planches différentes aux mêmes x/y) — la position est menteuse,
+  // le conteneur est la vérité.
+  // Renvoie une liste de plateaux { k, lettre, attempts } — un par conteneur
+  // .recap__board / .board porteur de rangées révélées cohérentes.
+  function lireRecapXYZ() {
+    const rangees = [];
+    try {
+      for (const r of document.querySelectorAll('.board-row')) {
+        if (estNoeudTR(r)) continue;
+        const cells = [...r.querySelectorAll('.cell')].filter(c => !estNoeudTR(c));
+        if (cells.length < 4 || cells.length > 9) continue;
+        const mot = cells.map(c => {
+          const l = c.querySelector('.cell__letter');
+          return sansDiacritiques(((l || c).textContent || '').trim());
+        }).join('');
+        if (!/^[a-z]+$/.test(mot)) continue;
+        const etats = cells.map(c => cellState(c));
+        const cont = (typeof r.closest === 'function')
+          ? (r.closest('.recap__board') || r.closest('.board') || r.parentElement) : r.parentElement;
+        rangees.push({ mot, etats, cont });
+      }
+    } catch (e) { return []; }
+    if (!rangees.length) return [];
+    const groupes = new Map();
+    for (const rg of rangees) {
+      const cle = rg.cont || null;
+      if (!groupes.has(cle)) groupes.set(cle, []);
+      groupes.get(cle).push(rg);
+    }
+    const plateaux = [];
+    for (const [, rs] of groupes) {
+      const k = rs[0].mot.length;
+      if (k < 4 || k > 9 || !rs.every(rg => rg.mot.length === k)) continue;
+      const attempts = [];
+      for (const rg of rs) {
+        // Rangée révélée = tous ses états connus (une cellule sans classe
+        // d'état lisible laisserait -1 : rangée non encore révélée, on
+        // s'arrête là — le récap n'affiche que les essais joués, mais un
+        // onglet non encore animé peut transiter par cet état).
+        if (!rg.etats.every(s => s >= 0)) break;
+        attempts.push({ word: rg.mot, result: rg.etats });
+      }
+      if (attempts.length) plateaux.push({ k, lettre: attempts[0].word[0], attempts });
+    }
+    return plateaux;
+  }
+  // Identification du plateau du JOUEUR parmi les planches du récap : (1) le
+  // plateau qui prolonge les essais du joueur (préfixe ou segment terminal —
+  // le tampon live est la vérité sur CE QUE LE JOUEUR A JOUÉ, il ne doit
+  // JAMAIS être remplacé par une relecture du récap) ; (2) repli : scores de
+  // fin (paires[0] = joueur, ordre DOM validé sonde ×4) quand les deux
+  // planches ont des longueurs distinctes. Sans identification, chaque
+  // plateau est filtré individuellement par estPlateauJoueur dans
+  // lireAdvDirect — un adversaire partageant l'ouverture du joueur reste
+  // alors correctement exclu tant que les mots divergent ensuite.
+  function plateauJoueurRecap(recs, p) {
+    if (!recs || !recs.length) return null;
+    const motsP = p.attempts.map(a => a.word);
+    // Spécificité du recouvrement : EXACT (mots identiques) > préfixe >
+    // segment terminal. Un adversaire dont le DERNIER mot suffit à créer un
+    // segment terminal faible ([suturer] ⊂ [sucrees, suturer]) ne doit pas
+    // gagner contre la planche du joueur qui matche exactement — c'est
+    // l'inversion « tes mots remplacés par ceux de l'adversaire ».
+    let best = null, bestScore = 0;
+    for (const g of recs) {
+      if (g.k !== p.k || !g.attempts.length) continue;
+      const mots = g.attempts.map(a => a.word);
+      let s = 0;
+      if (motsP.length && mots.length === motsP.length && mots.every((w, i) => w === motsP[i])) s = 100;
+      else if (motsP.length && mots.length < motsP.length && mots.every((w, i) => w === motsP[i])) s = 80 + mots.length;
+      else if (aligneFin(g.attempts.map(a => ({ word: a.word })), p.attempts, false) >= 0) s = 40 + mots.length;
+      else if (recs.length === 1 && motsP.length
+        && mots.length > motsP.length && motsP.every((m, i) => m === mots[i])) s = 60;
+      if (s > bestScore) { bestScore = s; best = g; }
+    }
+    if (best) return best;
+    try {
+      const paires = pairesScoresFin();
+      if (recs.length === 2 && paires.length >= 2 && paires[0].nb !== paires[1].nb) {
+        const j = recs.find(g => g.attempts.length === paires[0].nb);
+        if (j) return j;
+      }
+    } catch (e) {}
+    return null;
+  }
   // Lecture directe des grilles affichées : le plateau qui n'est PAS celui
   // du joueur (ni son reflet tronqué) porte les essais adverses.
   function lireAdvDirect(p, tout) {
+    // PRIORITÉ AU RÉCAP CLASSÉ (tusmo.xyz/ranked) : les planches y sont dans
+    // le DOM sous leur propre balisage — lecture structurelle directe, SANS
+    // défilement (fini le "Scrolle le récap…"). Le plateau identifié comme
+    // celui du joueur est JAMAIS pris pour l'adversaire ; les autres portent
+    // les essais adverses, avec le fact-check habituel (défaite ⇒ le plateau
+    // adverse doit finir sur la solution toute verte).
+    try {
+      const recs = lireRecapXYZ();
+      const pj = plateauJoueurRecap(recs, p);
+      for (const g of recs) {
+        if (g.k !== p.k || g.lettre !== p.lettre || !g.attempts.length) continue;
+        if (pj ? g === pj : estPlateauJoueur(g.attempts, p)) continue;
+        const der = g.attempts[g.attempts.length - 1];
+        if (p.trouve === false && p.solution && tout
+          && !(der.word === p.solution && der.result.every(r => r === 1))) {
+          log('🧾 Fact-check adverse (récap) : ce plateau ne se termine pas sur la solution verte alors que la manche est perdue → rejet');
+          continue;
+        }
+        const adv = g.attempts.map(a => ({ word: a.word, result: a.result }));
+        if (!p.adv || adv.length > p.adv.length) {
+          p.adv = adv;
+          log(`🪞 Récap classé : essais de l'adversaire récupérés : ${p.adv.map(a => a.word).join(' · ')}`);
+          return p.adv;
+        }
+        const f = fusionnerAdv(p.adv, adv);
+        if (f && f.length > p.adv.length) {
+          p.adv = f;
+          log(`🧩 Lectures adverses du récap fusionnées : ${p.adv.map(a => a.word).join(' · ')}`);
+          return p.adv;
+        }
+      }
+    } catch (e) {}
     try {
       const cells = collectCells(tout);
       const boards = cells.length ? buildBoards(cells) : [];
@@ -3612,7 +3803,7 @@
     basculerMini, miniEtat: () => ({ ouvert: miniOuvert, chargement: chargementMini, idx: miniIdx }),
     extraireAdversaire, detecterVictoire, htmlCompar, htmlTuilesAdv, advComplet, fusionnerAdv, analyserComparative,
     estPlateauJoueur, lireAdvDirect, victoireExpliciteDuel, signauxFin, relit,
-    criblerEcran,
+    criblerEcran, lireRecapXYZ,
     lireGrilleDuel, motVertAdversaire, trouverSolutionDOM, choisirPlateauJoueur, lireGrillePlateau, completerTampon,
     injecter(mots, sols, frq) {
       dico = mots.map(w => ({ w, codes: Uint8Array.from(w, c => c.charCodeAt(0) - 97) }));
