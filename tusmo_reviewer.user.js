@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.21-reviewer
+// @version      0.6.22-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -21,7 +21,7 @@
   // ligne, le userscript n'est pas chargé (mauvaise version, install
   // périmée) ; avec cette ligne mais rien après, le DOM est illisible.
   try {
-    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.21-reviewer';
+    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.22-reviewer';
     console.warn('[TR-SONDE] Reviewer ' + v + ' chargé — ' + (typeof location !== 'undefined' ? location.href : ''));
   } catch (e) {}
 
@@ -518,12 +518,19 @@
     return s[Math.floor(s.length / 2)];
   }
 
-  function collectCells() {
+  // `tout` = mode PLEIN DOCUMENT (extraction adverse sur l'écran de fin) :
+  // sans lui, les plateaux du récap situés SOUS LA PLIE (r.top > innerHeight)
+  // étaient filtrés — c'est exactement l'écran classé tusmo.xyz où la sonde
+  // affichait « .cell-content=0 · grilles: [] » alors que les mots de
+  // l'adversaire sont bien rendus plus bas (constat utilisateur : « les
+  // lettres de l'adversaire sont plus bas »).
+  function collectCells(tout) {
     const cells = [...document.querySelectorAll('.cell-content')];
     if (cells.length >= 8) {
       return cells.filter(c => {
+        if (tout && estNoeudTR(c)) return false;
         const r = c.getBoundingClientRect();
-        return r.width > 5 && r.top < window.innerHeight + 100 && r.bottom > -100;
+        return tout || (r.width > 5 && r.top < window.innerHeight + 100 && r.bottom > -100);
       });
     }
     const cand = [];
@@ -532,12 +539,22 @@
       if (txt.length > 2) continue;
       const r = el.getBoundingClientRect();
       if (r.width < 18 || r.width > 100 || r.height < 18 || r.height > 100) continue;
-      if (r.top > window.innerHeight + 100 || r.bottom < -100) continue;
+      if (!tout && (r.top > window.innerHeight + 100 || r.bottom < -100)) continue;
       if (Math.abs(r.width - r.height) > Math.max(14, r.width * 0.35)) continue;
+      if (estNoeudTR(el)) continue;
       cand.push(el);
     }
     const set = new Set(cand);
     return cand.filter(el => !el.parentElement || !set.has(el.parentElement));
+  }
+  // Nos propres panneaux (lanceur, overlay, express) rendent aussi des
+  // tuiles lettrées : en mode plein document il faut les EXCLURE, sinon le
+  // lecteur peut prendre une carte de la revue pour un plateau de jeu.
+  function estNoeudTR(el) {
+    try {
+      if (typeof el.closest !== 'function') return false;
+      return !!(el.closest('[id^="tr-"]') || el.closest('[class^="tr-"]'));
+    } catch (e) { return false; }
   }
 
   function buildBoards(cells) {
@@ -568,11 +585,17 @@
     const boards = [];
     for (const seg of segs) {
       const x0 = seg[0].x - seg[0].w / 2;
+      // SCISSION VERTICALE (écrans de fin empilés : « les lettres de
+      // l'adversaire sont plus bas ») : deux plateaux superposés au MÊME
+      // bord gauche étaient fusionnés en un seul de 10+ lignes, rejeté par
+      // le filtre rows ≤ 8 → grilles: [] dans la sonde. Un écart vertical
+      // supérieur à 1,8 × hauteur de tuile sépare deux plateaux (l'interligne
+      // réel d'une grille reste voisin de 1 × h).
       const last = boards.find(b =>
         b.k === seg.length &&
         Math.abs(b.x0 - x0) < w * 0.8 &&
         seg[0].y > b.rows[b.rows.length - 1][0].y - h * 0.5 &&
-        Math.abs(seg[0].y - b.rows[b.rows.length - 1][0].y) < h * 3.2
+        seg[0].y - b.rows[b.rows.length - 1][0].y < h * 1.8
       );
       if (last) last.rows.push(seg);
       else boards.push({ k: seg.length, x0, rows: [seg] });
@@ -848,6 +871,27 @@
     } catch (e) {}
     return [...new Set(nbs)];
   }
+  // Paires (nom, score) dans l'ORDRE DU DOM — « LeB0uff0N· 3/6 »,
+  // « TOI - 3/6 », « IGUAZU : 6/6 ». C'est la clé de l'attribution sur
+  // tusmo.xyz/ranked : l'écran de fin classé liste TOUJOURS le joueur en
+  // premier (constat sonde ×4 : « LeB0uff0N· X/6 » avant l'adversaire, qu'il
+  // gagne ou perde), alors que l'ancienne heuristique « le score égal à la
+  // longueur du tampon est celui du joueur » prenait le score ADVERSE pour
+  // celui du joueur dès que le tampon était incomplet (constat « puritain » :
+  // tampon [partimes, piratant], scores 3/6 vs 2/6 → joueur=2 au lieu de 3,
+  // le dernier mot — gagnant — n'était jamais reconstitué).
+  function pairesScoresFin() {
+    const paires = [];
+    try {
+      for (const m of (document.body.innerText || '').matchAll(
+        /([A-Za-z0-9#'’_.\-]{2,24})\s*[·:\-]\s*([1-6])\s*\/\s*6/g)) {
+        const q = { nom: m[1].trim(), nb: parseInt(m[2], 10) };
+        const prec = paires[paires.length - 1];
+        if (!(prec && prec.nom === q.nom && prec.nb === q.nb)) paires.push(q);
+      }
+    } catch (e) {}
+    return paires;
+  }
   // Mode DUEL confirmé par la page elle-même : tusmo.xyz expose le classé
   // sous /ranked, tusmo.fr sous /duel — l'URL ne ment jamais. C'est le
   // signal indispensable quand le plateau adverse reste INVISIBLE toute la
@@ -883,7 +927,18 @@
     const lignes = lignesScoresFin();
     if (lignes.length !== 2) return { gagne: null, joueur: null, adv: null, lignes };
     let joueur = null, adv = null;
-    if (nbEssaisAdv > 0 && lignes.includes(nbEssaisAdv)) {
+    const paires = pairesScoresFin();
+    const toi = paires.find(q => /^(?:toi|vous)\b/i.test(q.nom));
+    if (toi && lignes.includes(toi.nb) && lignes.some(n => n !== toi.nb)) {
+      // (0a) « TOI - X/6 » explicite (tusmo.fr) — ne ment jamais.
+      joueur = toi.nb;
+      adv = lignes.find(n => n !== toi.nb);
+    } else if (paires.length >= 2 && paires[0].nb !== paires[1].nb
+      && lignes.includes(paires[0].nb) && lignes.includes(paires[1].nb)) {
+      // (0b) paires nommées ordonnées : joueur EN PREMIER (constat sonde ×4).
+      joueur = paires[0].nb;
+      adv = paires[1].nb;
+    } else if (nbEssaisAdv > 0 && lignes.includes(nbEssaisAdv)) {
       adv = nbEssaisAdv;
       joueur = lignes.find(n => n !== adv);
     } else if (lignes.includes(nbEssaisJoueur)) {
@@ -1175,22 +1230,40 @@
   }
   // Lecture directe des grilles affichées : le plateau qui n'est PAS celui
   // du joueur (ni son reflet tronqué) porte les essais adverses.
-  function lireAdvDirect(p) {
+  function lireAdvDirect(p, tout) {
     try {
-      const cells = collectCells();
+      const cells = collectCells(tout);
       const boards = cells.length ? buildBoards(cells) : [];
       for (const b of boards) {
         const g = lireGrillePlateau(b);
         if (g.k !== p.k || g.startLetter !== p.lettre || !g.attempts.length) continue;
         if (estPlateauJoueur(g.attempts, p)) continue;
+        // FACT-CHECK (demande utilisateur) : « est-ce que le dernier mot,
+        // c'est le mot de la victoire ? » — si le joueur a PERDU, quelqu'un a
+        // trouvé : l'adversaire. Un plateau qui ne se termine PAS sur la
+        // solution toute verte ne peut donc pas être le sien (c'est le
+        // plateau du joueur relu, ou une lecture corrompue) → rejet. Quand
+        // le joueur a gagné, la distinction « lui ou moi » reste faite par
+        // la comparaison de mots (estPlateauJoueur) plus haut.
+        if (p.trouve === false && p.solution && tout
+          && !(g.attempts[g.attempts.length - 1].word === p.solution
+            && g.attempts[g.attempts.length - 1].result.every(r => r === 1))) {
+          log('🧾 Fact-check adverse : ce plateau ne se termine pas sur la solution verte alors que la manche est perdue → plateau du joueur ou lecture corrompue, rejet');
+          continue;
+        }
         const adv = g.attempts.map(a => ({ word: a.word, result: a.result }));
         if (!p.adv || adv.length > p.adv.length) {
           p.adv = adv;
-          log(`\ud83d\udc64 Essais de l'adversaire récupérés : ${p.adv.map(a => a.word).join(' · ')}`);
+          log(`👤 Essais de l'adversaire récupérés : ${p.adv.map(a => a.word).join(' · ')}`);
         }
         return p.adv;
       }
     } catch (e) {}
+    // Seconde passe PLEIN DOCUMENT : l'écran de fin classé rend les mots de
+    // l'adversaire sous la plie (exclus par les filtres viewport de
+    // collectCells) — sans elle, l'extraction restait vide sans aucun
+    // feedback (constat « Aucun parcours adverse accessible » ×3).
+    if (!tout) return lireAdvDirect(p, true);
     return null;
   }
   // Le panneau adverse extrait semble-t-il COMPLET ? Sans ce test, une
@@ -1643,9 +1716,26 @@
     let preuveVictoire = detecterVictoire();
     if (enDuel) {
       try { preuveVictoire = victoireExpliciteDuel(); } catch (e) { preuveVictoire = false; }
+      // Le critère par scores n'exige plus gagne === true : un mot soumis
+      // non pollé (score joueur = tampon + 1, exactement) signifie que la
+      // manche s'est terminée SUR la soumission du joueur — c'est elle qui a
+      // basculé l'écran vers le récap (si l'adversaire avait terminé, le
+      // plateau du joueur serait resté visible et complet). Le verdict
+      // gagné/perdu reste indépendant (« trouvé ≠ gagné »).
+      // LIMITE « punie » (constat : poule, puree, puise joués, PERDU, scores
+      // 3/6 vs 3/6, tampon 2) : un mot non pollé n'est pas forcément la
+      // solution — l'adversaire peut terminer PENDANT la soumission. Mais
+      // ses scores ÉGAUX se dédupliquent en une seule ligne → lignes.length
+      // !== 2 → aucune attribution → le bras ne peut pas tirer : la dédupli-
+      // cation protège déjà. Un veto par texte de défaite est IMPOSSIBLE :
+      // des gains réels affichent « plus lent… TU as trouvé ! » sans aucun
+      // mot de victoire (harnais Cas B) — seul le scénario théorique
+      // « scores distincts + défaite texte + mot non pollé non-solution »
+      // reste à risque ; le bloc « trouvé ≠ gagné » corrige alors au moins
+      // le statut en PERDU.
       if (!preuveVictoire && !victoireAdverseAnnoncee
-        && (advEtat === 0 || (vScore.gagne === true && vScore.joueur != null
-          && vScore.joueur > source.attempts.length && advEtat !== 1))) {
+        && (advEtat === 0 || (vScore.joueur != null
+          && vScore.joueur === source.attempts.length + 1 && advEtat !== 1))) {
         // Manche finie SANS aucune ligne verte adverse lisible et SANS
         // verdict de scores défavorable : le dernier essai du joueur (jamais
         // vu par le polling — la vue bascule sur l'écran de fin dès le mot
