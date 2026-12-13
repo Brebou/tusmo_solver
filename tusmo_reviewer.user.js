@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.27-reviewer
+// @version      0.6.28-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -21,7 +21,7 @@
   // ligne, le userscript n'est pas chargé (mauvaise version, install
   // périmée) ; avec cette ligne mais rien après, le DOM est illisible.
   try {
-    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.27-reviewer';
+    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.28-reviewer';
     console.warn('[TR-SONDE] Reviewer ' + v + ' chargé — ' + (typeof location !== 'undefined' ? location.href : ''));
   } catch (e) {}
 
@@ -328,7 +328,7 @@
 
   // Scan eatt complet : renvoie le top N des coups triés par E croissant
   // (départage fréquence dans la zone EPS), + Ebest + nb de quasi-ex æquo.
-  function eattTop(pool, remaining, k, attemptsLeft, topN, refEc, refMot, filtreOuverture) {
+  function eattTop(pool, remaining, k, attemptsLeft, topN, refEc, refMot, filtreOuverture, refAdv) {
     let W = prefiltrer(pool, remaining, k, MAX_PAIRS);
     // Le mot joué doit TOUJOURS être scoré : le préfiltre heuristique peut
     // l'éjecter du budget MAX_PAIRS, auquel cas findIndex le perd et son rang
@@ -336,6 +336,12 @@
     // On le réinjecte dans la liste scorée avant le tri.
     if (refMot && !W.some(m => m.w === refMot)) {
       W = W.concat([{ w: refMot, codes: Uint8Array.from(refMot, c => c.charCodeAt(0) - 97) }]);
+    }
+    // Même traitement pour le coup adverse (comparaison) : il doit être scoré
+    // par la MÊME chaîne (biais fréquence, départage ERE) pour que son rang
+    // soit exactement comparable à celui du top 5 affiché.
+    if (refAdv && !W.some(m => m.w === refAdv)) {
+      W = W.concat([{ w: refAdv, codes: Uint8Array.from(refAdv, c => c.charCodeAt(0) - 97) }]);
     }
     const nClasses = 3 ** k;
     const classes = new Int32Array(nClasses);
@@ -386,7 +392,7 @@
     // aux vraies probabilités du jeu, SAUF le mot joué par le joueur (il doit
     // voir son mot apparaître, fût-il rare). Les coups ≥ 2 gardent tout.
     if (coup === 0 && filtreOuverture && freq && refMot) {
-      const visibles = scores.filter(s => freq.has(s.mot.w) || s.mot.w === refMot);
+      const visibles = scores.filter(s => freq.has(s.mot.w) || s.mot.w === refMot || s.mot.w === refAdv);
       if (visibles.length) scores = visibles;
     }
     // Départage lexicographique (à partir du coup 2, l'ouverture reste pure) :
@@ -447,7 +453,13 @@
     }
     let maxLoseBest = Infinity;
     for (const s of scores) if (s.maxLose < maxLoseBest) maxLoseBest = s.maxLose;
-    return { top: scores.slice(0, topN), Ebest, nbQuasi, total: scores.length, rangRef, maxLoseBest, gainEREJoue: refGain };
+    // Rang et score du coup adverse, même tableau trié que le top 5 affiché.
+    let rangAdv = null, infoAdv = null;
+    if (refAdv) {
+      const idxA = scores.findIndex(s => s.mot.w === refAdv);
+      if (idxA >= 0) { rangAdv = idxA + 1; infoAdv = scores[idxA]; }
+    }
+    return { top: scores.slice(0, topN), Ebest, nbQuasi, total: scores.length, rangRef, maxLoseBest, gainEREJoue: refGain, rangAdv, infoAdv };
   }
 
   // E du mot joué, calculé indépendamment (même critère, sans biais relatif).
@@ -1696,15 +1708,15 @@
     const p = partieFinie;
     if (!p || extractionAdv) return null;
     log('⚔ Analyse comparative : extraction du parcours de l\'adversaire…');
-    const btn = document.getElementById('tr-lanceur-comp');
-    const txt = btn && btn.querySelector('.tr-txt');
-    const lbl = txt ? txt.textContent : null;
-    if (txt) txt.textContent = 'Extraction…';
+    const tgl = document.getElementById('tr-mini-toggle') || document.getElementById('tr-compar-toggle');
+    const setTgl = (t) => { if (tgl) { const s = tgl.querySelector('span'); if (s) s.textContent = t; } };
+    setTgl('Extraction…');
     let adv = null;
     try {
       adv = await extraireAdversaire(p, true);
     } finally {
-      if (txt) { if (lbl) txt.textContent = lbl; }
+      setTgl('Adversaire');
+      majTogglesCompar();
       mettreAJourLanceur(true);
     }
     if (!adv || !adv.length) {
@@ -1724,12 +1736,17 @@
       // où le récap est affiché et où la lecture échoue (.cell-content=0
       // constaté sur tusmo.xyz/ranked alors que les tuiles SONT visibles).
       criblageConsole("après clic « Comparer l'adversaire » (extraction vide)");
-      if (txt && lbl) {
-        txt.textContent = 'Scrolle le récap…';
-        setTimeout(() => {
-          try { txt.textContent = lbl; mettreAJourLanceur(true); } catch (e) {}
-        }, 4000);
+      if (tgl) {
+        setTgl('Scrolle le récap…');
+        setTimeout(() => { try { setTgl('Adversaire'); } catch (e) {} }, 4000);
       }
+    }
+    // Parcours adverse récupéré : les analyses en cache n'ont PAS le rang
+    // adverse (calculé seulement quand partie.adv existe) → on invalide le
+    // cache et on rafraîchit la revue ouverte.
+    if (adv && adv.length) {
+      p.analyses.clear();
+      if (overlayOuvert) rendreTout();
     }
     // On montre le résultat TOUT DE SUITE : le panneau express s'ouvre (ou se
     // rafraîchit s'il était déjà ouvert) avec la comparaison à jour.
@@ -2334,6 +2351,7 @@
     // pools, simulation bot) — sinon l'analyse du coup est fausse ou explose.
     const solNorm = normaliserMot(partie.solution);
     for (const a of partie.attempts) injecterSiAbsent(normaliserMot(a.word), false);
+    if (partie.adv) for (const a of partie.adv) injecterSiAbsent(normaliserMot(a.word), false);
     injecterSiAbsent(solNorm, true);
     maj(`Analyse du coup ${i + 1}…`);
     await new Promise(r => setTimeout(r, 30)); // laisse le spinner s'afficher
@@ -2342,7 +2360,12 @@
     if (!remaining.length) return null;
     const motJoue = normaliserMot(partie.attempts[i].word);
     const joue = eDuMot(motJoue, remaining, partie.k, i);
-    const scan = eattTop(pool, remaining, partie.k, MAX_ATTEMPTS - i, 5, joue.R, motJoue, true);
+    // Coup adverse du même rang (comparaison) : ignoré s'il est identique au
+    // coup du joueur (même mot, même rang — la ligne serait un doublon).
+    const advA = partie.adv && partie.adv[i];
+    const motAdv = advA ? normaliserMot(advA.word) : null;
+    const refAdv = (motAdv && motAdv.length === partie.k && motAdv !== motJoue) ? motAdv : null;
+    const scan = eattTop(pool, remaining, partie.k, MAX_ATTEMPTS - i, 5, joue.R, motJoue, true, refAdv);
     if (scan.Ebest === null) return null;
     // Gagné = le mot joué EST la solution (et non « dernier essai ») : en duel
     // une manche peut être PERDUE, le dernier essai n'est alors pas gagnant.
@@ -2416,6 +2439,24 @@
     if (idxJoue > 0 && alternatives[idxJoue].R <= scan.Ebest + EPS) {
       alternatives.unshift(...alternatives.splice(idxJoue, 1));
     }
+    // Classement du coup adverse sur le classement pur (même pipeline que le
+    // top 5) : verdict cohérent (étoile s'il a joué le meilleur coup).
+    let advCoup = null;
+    if (motAdv && motAdv.length === partie.k) {
+      const info = refAdv ? scan.infoAdv : null;
+      const solo = info ? null : eDuMot(motAdv, remaining, partie.k, i);
+      const Eadv = info ? info.E : solo.E;
+      const Radv = info ? info.R : solo.R;
+      const dAdv = Math.max(0, Radv - scan.Ebest);
+      advCoup = {
+        mot: motAdv, E: Eadv,
+        rang: info ? scan.rangAdv : null,
+        cand: info ? info.cand : !!solo.candidat,
+        verdict: (info && info.R <= scan.Ebest + EPS)
+          ? { glyph: '\u2605', label: 'Meilleur coup', cls: 'meilleur' }
+          : verdictDe(false, dAdv, false),
+      };
+    }
     const res = {
       motJoue, E: joue.E, Ebest: scan.top.length ? scan.top[0].E : joue.E,
       bitsERE, delta, verdict, gagne, force: forcer, perdGagne,
@@ -2425,6 +2466,7 @@
       rang: rangDe(motJoue),
       meilleur: scan.top.length ? scan.top[0].mot.w : null,
       candJoue: joue.candidat,
+      advCoup,
     };
     cache.set(cle, res);
     return res;
@@ -2686,7 +2728,6 @@
   /* ---- v0.6.9 : panneau latéral pleine hauteur — la revue complète, compressée ---- */
   .tr-lanceur-mini{margin-top:8px}
   .tr-lanceur-mini .tr-ico{background:#f2c867}
-  .tr-lanceur-comp .tr-ico{background:#e5b953}
   .tr-mini{position:fixed;left:0;top:0;bottom:0;z-index:999998;width:min(470px,44vw);display:flex;flex-direction:column;
     background:#04272f;color:#e8fff5;
     font:13px/1.45 'Nunito',system-ui,sans-serif;border-radius:0;
@@ -2752,7 +2793,7 @@
   .tr-cmp-l:last-of-type{border-bottom:none}
   .tr-cmp-w{flex:1;display:flex;justify-content:space-between;gap:6px}
   .tr-cmp-w b{color:#9fcfc0;font-weight:700}
-  .tr-cmp-n{width:40px;text-align:center;color:#6d8b93;flex:none}
+  .tr-cmp-n{width:18px;text-align:center;color:#6d8b93;flex:none}
   .tr-cmp-n i{font-style:normal;font-weight:900}
   .tr-cmp-n .av{color:#7fd96a}
   .tr-cmp-n .des{color:#e57373}
@@ -2800,6 +2841,23 @@
     .tr-alt .tr-w{width:84px;font-size:12.5px}
     .tr-graphe{margin:0 12px 4px}
   }
+
+  /* ---- v0.6.28 : bascule « Adversaire » dans les barres de menu ---- */
+  .tr-toggle{display:inline-flex;align-items:center;gap:6px;padding:6px 11px;border-radius:999px;border:none;cursor:pointer;flex:none;
+    background:#ffffff1f;color:#9fcfc0;font:800 11.5px/1 'Nunito',system-ui,sans-serif;letter-spacing:.3px;
+    box-shadow:0 2px 0 #04272f73;transition:background .15s,transform .14s,color .15s}
+  .tr-toggle:hover{transform:translateY(-2px)}
+  .tr-toggle svg{width:12px;height:12px;display:block}
+  .tr-toggle.on{background:#d14848;color:#fff}
+  /* ---- v0.6.28 : icônes de verdict dans les strips de mots ---- */
+  .tr-case .tr-glyph svg{width:19px;height:19px;display:block;margin:0 auto}
+  .tr-mini-strip .tr-case .tr-glyph svg{width:15px;height:15px}
+  /* ---- v0.6.28 : précision du panneau express sur une seule ligne ---- */
+  .tr-mini-meta .tr-precision{flex-direction:row;align-items:baseline;gap:7px}
+  .tr-mini-meta .tr-lib{font-size:9.5px;white-space:nowrap}
+  /* ---- v0.6.28 : ligne adverse dans le classement d'un coup ---- */
+  .tr-alt.adv{border-color:#f2c86766;background:#f2c8670d}
+  .tr-alt.adv .tr-w i{color:#f2c867}
   `;
 
   // ==================== ICÔNES SVG (DA tusmo.xyz) ====================
@@ -2810,13 +2868,15 @@
     pouce: '<path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/>',
     cle: '<path d="m21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4"/>',
     cible: '<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4"/><circle cx="12" cy="12" r="5" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/>',
-    eclair: '<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z" fill="currentColor" stroke="none"/>'
+    eclair: '<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z" fill="currentColor" stroke="none"/>',
+    etoile: '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" fill="currentColor" stroke="none"/>',
+    epees: '<polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"/><line x1="13" x2="19" y1="19" y2="13"/><line x1="16" x2="20" y1="16" y2="20"/><line x1="19" x2="21" y1="21" y2="19"/><polyline points="14.5 6.5 18 3 21 3 21 6 17.5 10"/><line x1="5" x2="9" y1="14" y2="18"/><line x1="7" x2="4" y1="17" y2="20"/><line x1="3" x2="5" y1="19" y2="21"/>'
   };
   // Réplique du favicon officiel de tusmo.xyz (carré rouge, rond jaune, T blanc).
   const ICO_LOGO = '<svg class="tr-logo" viewBox="0 0 64 64" aria-hidden="true"><rect x="2" y="2" width="60" height="60" rx="14" fill="#d14848"/><circle cx="46" cy="46" r="14" fill="#e5b953"/><text x="30" y="47" font-family="\'Nunito\',\'Arial Black\',sans-serif" font-size="40" font-weight="900" fill="#fff" text-anchor="middle">T</text></svg>';
 
   function icoSVG(g, attrs) {
-    const inner = g === '\ud83d\udc4d' ? ICO_INNER.pouce : g === '\ud83e\udde9' ? ICO_INNER.cle : g === '\ud83c\udfaf' ? ICO_INNER.cible : g === '\u26a1' ? ICO_INNER.eclair : null;
+    const inner = g === '\ud83d\udc4d' ? ICO_INNER.pouce : g === '\ud83e\udde9' ? ICO_INNER.cle : g === '\ud83c\udfaf' ? ICO_INNER.cible : g === '\u26a1' ? ICO_INNER.eclair : g === '\u2694\uFE0F' ? ICO_INNER.epees : g === '\u2605' ? ICO_INNER.etoile : null;
     if (!inner) return null;
     const traits = (g === '\ud83c\udfaf' || g === '\u26a1') ? '' : ' fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"';
     return `<svg viewBox="0 0 24 24"${attrs || ''}${traits}>${inner}</svg>`;
@@ -2855,6 +2915,21 @@
   // carte : un seul constructeur (htmlCarte), le panneau n'étant qu'une
   // version CSS compacte (.tr-mini) du même DOM.
 
+  function altLigneAdv(av, res) {
+    return `
+      <div class="tr-alt adv">
+        <div class="tr-rangnum">${av.rang != null ? '#' + av.rang.toLocaleString('fr-FR') : '—'}</div>
+        ${badgeHTML(av.verdict, true)}
+        <div class="tr-w">${av.mot}<i>← coup adverse</i></div>
+        <div class="tr-mini-piste">
+          ${barrePiste(largeurScore(av.E, res.Ebest), 'score')}
+          ${barrePiste(largeurFreqVal(av.mot, rangDe(av.mot)), 'freq')}
+        </div>
+        <div class="tr-valeurs">E ${av.E.toFixed(2)}${av.rang != null ? ' · #' + av.rang.toLocaleString('fr-FR') : ''}</div>
+        ${pastilleCand(av.cand)}
+      </div>`;
+  }
+
   function pastilleCand(c) {
     return `<div class="tr-cand${c ? '' : ' nc'}" title="${c ? 'Candidat possible à ce moment' : 'Pas candidat — ne peut pas être la solution ce coup'}">${c ? 'C' : 'NC'}</div>`;
   }
@@ -2883,7 +2958,8 @@
     const dansTop = res.alternatives.some(a => a.joue);
     const altLignes = res.alternatives.map(a => altLigne(a, res)).join('') +
       (dansTop ? '' : `<div class="tr-gap">⋯ ton coup n'est pas dans le top 5</div>` +
-        altLigne({ mot: res.motJoue, E: res.E, rang: res.rangE, verdict: res.verdict, cand: res.candJoue, joue: true }, res));
+        altLigne({ mot: res.motJoue, E: res.E, rang: res.rangE, verdict: res.verdict, cand: res.candJoue, joue: true }, res)) +
+      (comparActif && res.advCoup ? altLigneAdv(res.advCoup, res) : '');
     return `
       <div class="tr-nav">
         <button class="tr-fleche" id="tr-prev" ${i === 0 ? 'disabled' : ''} title="Coup précédent (←)">‹</button>
@@ -2916,6 +2992,12 @@
   }
 
   // ==================== UI : OVERLAY ====================
+  // Bascule « Adversaire » (barre de menu de la revue ET du panneau express) :
+  // ON = revue comparative (données adverse incluses, extraction lancée si
+  // besoin), OFF = revue classique (le joueur seul). ON par défaut : le duel
+  // est le cas d'usage principal du panneau express.
+  let comparActif = true;
+
   let overlayEl = null;
 
   function mettreAJourLanceur(pret) {
@@ -2927,11 +3009,7 @@
     }
     const mini = document.getElementById('tr-lanceur-mini');
     if (mini) mini.classList.toggle('tr-pret', !!pret);
-    // Bouton « Comparer l'adversaire » : visible UNIQUEMENT quand la dernière
-    // manche finalisée est un duel — en solo il ne sert à rien (et il
-    // encombrerait l'interface).
-    const comp = document.getElementById('tr-lanceur-comp');
-    if (comp) comp.style.display = (partieFinie && partieFinie.duel) ? 'flex' : 'none';
+    majTogglesCompar();
   }
 
   function ouvrirOverlay() {
@@ -2949,6 +3027,7 @@
           <div class="tr-titre">${ICO_LOGO} Revue de partie</div>
           <div class="tr-sous" id="tr-sous">Préparation…</div>
         </div>
+        <button class="tr-toggle" id="tr-compar-toggle" style="display:none" title="Afficher ou masquer la comparaison avec l'adversaire">${icoSVG('\u2694\uFE0F', ' width="12" height="12"')}<span>Adversaire</span></button>
         <button class="tr-fermer" id="tr-fermer" title="Fermer (Échap)">✕</button>
       </div>
       <div class="tr-chargement" id="tr-chargement">
@@ -2971,6 +3050,9 @@
     `;
     document.body.appendChild(overlayEl);
     overlayEl.querySelector('#tr-fermer').onclick = fermerOverlay;
+    const tog = overlayEl.querySelector('#tr-compar-toggle');
+    if (tog) tog.onclick = basculerCompar;
+    majTogglesCompar();
     document.addEventListener('keydown', touchesGlobales);
     const tok = ++analyseToken;
     analyseAuto(tok);
@@ -3041,7 +3123,7 @@
         }
         lignes.push(`<div class="tr-cmp-l">
           <span class="tr-cmp-w">${j ? htmlTuilesAdv(j) : '—'}<b>${ej != null ? fmtNb(ej) : ''}</b></span>
-          <span class="tr-cmp-n">${i + 1} ${fl}</span>
+          <span class="tr-cmp-n">${fl}</span>
           <span class="tr-cmp-w">${a ? htmlTuilesAdv(a) : '—'}<b>${ea != null ? fmtNb(ea) : ''}</b></span>
         </div>`);
       }
@@ -3061,7 +3143,43 @@
     if (!overlayEl || !partieFinie) return;
     const box = overlayEl.querySelector('#tr-compar');
     if (!box) return;
-    const h = htmlCompar(partieFinie);
+    const h = (comparActif && partieFinie.duel) ? htmlCompar(partieFinie) : '';
+    box.innerHTML = h;
+    box.style.display = h ? '' : 'none';
+  }
+
+  // Clic sur la bascule « Adversaire » : ON en duel sans données adverses
+  // lance l'extraction (le toggle affiche l'état) ; sinon on rafraîchit la
+  // section de comparaison et la carte affichée (ligne adverse à ajouter ou
+  // retirer dans le classement du coup).
+  function basculerCompar() {
+    comparActif = !comparActif;
+    majTogglesCompar();
+    majCompar();
+    majMiniCompar();
+    if (comparActif && partieFinie && partieFinie.duel && !(partieFinie.adv && partieFinie.adv.length)) {
+      analyserComparative();
+      return;
+    }
+    if (overlayEl && !chargementEnCours) rendreCarte();
+    if (miniOuvert && miniEl && !chargementMini) rendreMiniCarte(++miniToken);
+  }
+
+  function majTogglesCompar() {
+    const duel = !!(partieFinie && partieFinie.duel);
+    for (const id of ['tr-compar-toggle', 'tr-mini-toggle']) {
+      const t = document.getElementById(id);
+      if (!t) continue;
+      t.style.display = duel ? '' : 'none';
+      t.classList.toggle('on', comparActif);
+    }
+  }
+
+  function majMiniCompar() {
+    if (!miniEl || !partieFinie) return;
+    const box = miniEl.querySelector('#tr-mini-compar');
+    if (!box) return;
+    const h = (comparActif && partieFinie.duel) ? htmlCompar(partieFinie) : '';
     box.innerHTML = h;
     box.style.display = h ? '' : 'none';
   }
@@ -3119,7 +3237,7 @@
       const cached = analyses.get(i);
       const div = document.createElement('div');
       div.className = 'tr-case' + (i === miniIdx ? ' active' : '') + (cached ? ' ' + cached.verdict.cls : '');
-      div.innerHTML = `<div class="tr-glyph">${cached ? cached.verdict.glyph : '…'}</div>
+      div.innerHTML = `<div class="tr-glyph">${cached ? (icoSVG(cached.verdict.glyph) || cached.verdict.glyph) : '…'}</div>
         <div class="tr-mot">${a.word}</div><div class="tr-num">#${i + 1}</div>`;
       div.onclick = () => { if (miniIdx !== i) { miniIdx = i; majMiniStrip(); rendreMiniCarte(++miniToken); } };
       strip.appendChild(div);
@@ -3140,7 +3258,7 @@
       sum += precisionCoup(a.verdict.cls, a.delta);
     }
     el.textContent = done ? Math.round(sum / done) + '%' : '…';
-    if (lib) lib.innerHTML = `précision<br>${done}/${n} coups analysés`;
+    if (lib) lib.innerHTML = `précision · ${done}/${n} coups`;
   }
 
   function rendreMini(tok) {
@@ -3154,6 +3272,7 @@
           <div class="tr-mini-titre"><span style="color:#f2c867;display:inline-flex;vertical-align:-2px">${icoSVG('\u26a1', ' width="13" height="13"')}</span> Revue express</div>
           <div class="tr-mini-sol">« ${p.solution} » · ${p.trouve ? `trouvé en ${p.attempts.length} coup(s)` : `raté — ${p.attempts.length} coup(s)`}</div>
         </div>
+        ${p.duel ? `<button class="tr-toggle" id="tr-mini-toggle" style="display:none" title="Afficher ou masquer la comparaison avec l'adversaire">${icoSVG('\u2694\uFE0F', ' width="12" height="12"')}<span>Adversaire</span></button>` : ''}
         <button class="tr-mini-fermer" id="tr-mini-close" title="Fermer (Échap)">✕</button>
       </div>
       <div class="tr-mini-charg" id="tr-mini-charg">
@@ -3171,13 +3290,16 @@
           ${adv ? `<span class="tr-mini-adv${gagneDuel ? ' gagne' : ''}" title="Essais de l'adversaire">Adversaire : ${adv.map(a => htmlTuilesAdv(a)).join(' ')}</span>` : ''}
         </div>
         <div class="tr-mini-strip" id="tr-mini-strip"></div>
-        <div id="tr-mini-compar">${htmlCompar(p)}</div>
+        <div id="tr-mini-compar" style="display:none"></div>
         <div class="tr-mini-carte" id="tr-mini-carte"></div>
       </div>
       <div class="tr-mini-pied"><button class="tr-mini-btn" id="tr-mini-full">🔎 Ouvrir la revue complète</button></div>
     `;
     miniEl.querySelector('#tr-mini-close').onclick = fermerMini;
     miniEl.querySelector('#tr-mini-full').onclick = () => { fermerMini(); ouvrirOverlay(); };
+    const togMini = miniEl.querySelector('#tr-mini-toggle');
+    if (togMini) togMini.onclick = basculerCompar;
+    majTogglesCompar();
     demarrerMiniCharg(tok);
   }
 
@@ -3255,11 +3377,7 @@
       setTimeout(() => { if (ch.isConnected) ch.remove(); }, 480);
     }
     majMiniStrip();
-    const ancre = miniEl.querySelector('#tr-mini-compar');
-    if (ancre) {
-      const h = htmlCompar(partieFinie);
-      if (h) ancre.outerHTML = h; else ancre.remove();
-    }
+    majMiniCompar();
     rendreMiniCarte(miniToken);
   }
 
@@ -3313,6 +3431,8 @@
     majSous();
     majStrip();
     majRecap();
+    majCompar();
+    majTogglesCompar();
     rendreCarte();
   }
 
@@ -3322,6 +3442,7 @@
     majStrip();
     majRecap();
     majCompar();
+    majTogglesCompar();
     rendreCarte();
   }
 
@@ -3377,7 +3498,7 @@
       const cached = analyses.get(i);
       const div = document.createElement('div');
       div.className = 'tr-case' + (i === idxAffiche ? ' active' : '') + (cached ? ' ' + cached.verdict.cls : '');
-      div.innerHTML = `<div class="tr-glyph">${cached ? cached.verdict.glyph : '…'}</div>
+      div.innerHTML = `<div class="tr-glyph">${cached ? (icoSVG(cached.verdict.glyph) || cached.verdict.glyph) : '…'}</div>
         <div class="tr-mot">${a.word}</div><div class="tr-num">#${i + 1}</div>`;
       div.onclick = () => { idxAffiche = i; rendreTout(); };
       strip.appendChild(div);
@@ -3953,7 +4074,6 @@
       b.style.top = '52px';
       b.style.left = 'auto';
       b.style.right = '10px';
-      positionnerBoutonCompar();
       return;
     }
     const main = document.getElementById('tr-lanceur');
@@ -3963,69 +4083,12 @@
     b.style.top = Math.round(r.bottom + 8) + 'px';
     b.style.left = 'auto';
     b.style.right = '14px';
-    positionnerBoutonCompar();
-  }
-
-  // Bouton « Comparer l'adversaire » : vit SOUS le bouton Express (et suit
-  // leurs déplacements). Visible seulement en duel (mettreAJourLanceur).
-  function creerBoutonCompar() {
-    const lbl = estMobile() ? 'Comparer' : 'Comparer l\'adversaire';
-    let c = document.getElementById('tr-lanceur-comp');
-    if (!c) {
-      c = document.createElement('div');
-      c.className = 'tr-lanceur tr-lanceur-comp';
-      c.id = 'tr-lanceur-comp';
-      c.style.display = 'none';
-      c.innerHTML = `<span class="tr-ico"></span><span class="tr-txt">${lbl}</span><span class="tr-pastille">·</span>`;
-      c.onclick = () => {
-        if (Date.now() - dernierDragFini < 250) return;
-        if (!partieFinie) {
-          c.querySelector('.tr-txt').textContent = 'Termine une manche d\'abord 🙄';
-          setTimeout(() => { const s = c.querySelector('.tr-txt'); if (s) s.textContent = lbl; }, 1800);
-          return;
-        }
-        analyserComparative();
-      };
-      document.body.appendChild(c);
-    } else {
-      const t = c.querySelector('.tr-txt');
-      if (t && (t.textContent === 'Comparer l\'adversaire' || t.textContent === 'Comparer') && t.textContent !== lbl) t.textContent = lbl;
-    }
-    positionnerBoutonCompar();
-  }
-
-  function positionnerBoutonCompar() {
-    const c = document.getElementById('tr-lanceur-comp');
-    if (!c) return;
-    if (estMobile()) {
-      c.style.top = '94px';
-      c.style.left = 'auto';
-      c.style.right = '10px';
-      return;
-    }
-    const mini = document.getElementById('tr-lanceur-mini');
-    if (mini) {
-      const rm = mini.getBoundingClientRect();
-      if (rm.width > 10) {
-        c.style.top = Math.round(rm.bottom + 8) + 'px';
-        c.style.left = 'auto';
-        c.style.right = '14px';
-        return;
-      }
-    }
-    const main = document.getElementById('tr-lanceur');
-    if (!main) return;
-    const r = main.getBoundingClientRect();
-    if (r.width < 10) return;
-    c.style.top = Math.round(r.bottom + 8) + 'px';
-    c.style.left = 'auto';
-    c.style.right = '14px';
   }
 
   function creerLanceur() {
     try {
       const existant = document.getElementById('tr-lanceur');
-      if (existant) { positionnerLanceur(existant); creerBoutonMini(); creerBoutonCompar(); return; }
+      if (existant) { positionnerLanceur(existant); creerBoutonMini(); return; }
       if (!document.body) return;
       const lanceur = document.createElement('div');
       lanceur.className = 'tr-lanceur';
@@ -4049,7 +4112,6 @@
       document.body.appendChild(lanceur);
       positionnerLanceur(lanceur);
       creerBoutonMini();
-      creerBoutonCompar();
       mettreAJourLanceur(!!partieFinie);
       log(`boutons créés (mobile=${estMobile()})`);
     } catch (e) { log('⚠️ création des boutons:', e); }
