@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.17-reviewer
+// @version      0.6.18-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -828,6 +828,85 @@
     if (/(tu as gagn[\u00e9e]|vous avez gagn[\u00e9e])[^.!?\n]{0,15}(\d|une? (?:manche|partie)|[0-9]\s*\/)/i.test(txt)) return false;
     return true;
   }
+  // ==================== VERDICT DUEL PAR SCORES ====================
+  // Constats d'écran (captures utilisateur) : « Le mot était… » s'affiche
+  // AUSSI sur les VICTOIRES, et « perdu/défaite » (bannière, LP, discussion)
+  // coexiste avec « bravo/bien joué » sur un GAIN (defaite:true +
+  // victoireFaible:true observés simultanément sur une manche GAGNÉE). Les
+  // regex texte ne peuvent donc plus trancher : les lignes « PSEUDO - X/6 »
+  // de l'écran de fin, comparées aux essais captés, deviennent la source
+  // primaire du verdict.
+  function lignesScoresFin() {
+    const nbs = [];
+    try {
+      for (const l of (document.body.innerText || '').split(/\n+/)) {
+        const m = l.match(/([1-6])\s*\/\s*6/);
+        if (m) nbs.push(parseInt(m[1], 10));
+      }
+    } catch (e) {}
+    return [...new Set(nbs)];
+  }
+  // Verdict duel par scores : {gagne:true|false|null, joueur, adv, lignes}.
+  // Attribution joueur/adversaire par priorité — (1) le score ÉGAL au
+  // nombre d'essais adverses captés en direct est celui de l'adversaire ;
+  // (2) le score égal à la longueur du tampon joueur (supposé complet) est
+  // celui du joueur ; (3) un score STRICTEMENT inférieur au tampon joueur
+  // ne peut être qu'adverse (le joueur a au moins autant d'essais que son
+  // tampon). gagne=null quand l'attribution échoue (scores absents, en
+  // triple, égaux…) — on retombe alors sur les signaux texte/lignes vertes.
+  function verdictScores(nbEssaisJoueur, nbEssaisAdv) {
+    const lignes = lignesScoresFin();
+    if (lignes.length !== 2) return { gagne: null, joueur: null, adv: null, lignes };
+    let joueur = null, adv = null;
+    if (nbEssaisAdv > 0 && lignes.includes(nbEssaisAdv)) {
+      adv = nbEssaisAdv;
+      joueur = lignes.find(n => n !== adv);
+    } else if (lignes.includes(nbEssaisJoueur)) {
+      joueur = nbEssaisJoueur;
+      adv = lignes.find(n => n !== joueur);
+    } else {
+      const petites = lignes.filter(n => n < nbEssaisJoueur);
+      if (petites.length === 1) {
+        adv = petites[0];
+        joueur = lignes.find(n => n !== adv);
+      }
+    }
+    if (joueur == null || adv == null) return { gagne: null, joueur, adv, lignes };
+    return { gagne: joueur < adv, joueur, adv, lignes };
+  }
+  // Une ligne TOUTE VERTE termine-t-elle un plateau qui n'est PAS celui du
+  // joueur ? Renvoie 1 (verte adverse lisible → le joueur a perdu même si
+  // « le mot était… » s'affiche), 0 (grilles lues, AUCUNE verte adverse →
+  // le trouveur ne peut être que le joueur) ou -1 (indéterminé : aucune
+  // grille lisible à cette clé). C'est le contrepoids exact de la
+  // révélation DOM, affichée sur les gains COMME sur les pertes.
+  function advVertPresent(k, lettre, bufAttempts) {
+    let luesAdv = 0;
+    try {
+      const cells = collectCells();
+      const boards = cells.length ? buildBoards(cells) : [];
+      for (const b of boards) {
+        const g = lireGrillePlateau(b);
+        if (!g || g.k !== k || g.startLetter !== lettre || !g.attempts.length) continue;
+        const motsBuf = (bufAttempts || []).map(a => a.word);
+        const estJoueur = !!(motsBuf.length && (
+          (g.attempts.length <= motsBuf.length
+            && g.attempts.every((a, i) => a.word === motsBuf[i]))
+          || (g.attempts.length >= motsBuf.length
+            && motsBuf.every((m, i) => m === g.attempts[i].word))
+          || aligneFin(g.attempts, bufAttempts, true) >= 0));
+        if (estJoueur) continue; // la verte éventuelle est celle du joueur
+        luesAdv++;
+        const d = g.attempts[g.attempts.length - 1];
+        if (d.result.length && d.result.every(r => r === 1)) return 1;
+      }
+    } catch (e) { return -1; }
+    // 0 SEULEMENT si un plateau ADVERSE a vraiment été lu : le plateau du
+    // joueur seul (fin de duel où l'adversaire n'est pas à l'écran) ne prouve
+    // rien — l'ancien calcul prenait « lues » tout court et autorisait la
+    // fabrication du mot gagnant sur une DÉFAITE (régression harnais fg).
+    return luesAdv ? 0 : -1;
+  }
   function detecterVictoire() {
     let txt = '';
     try { txt = (document.body.innerText || '').toLowerCase(); } catch (e) { return false; }
@@ -893,7 +972,14 @@
         // du joueur si ses mots coïncident avec la fin du tampon ; le
         // plateau adverse diverge. Un plateau illisible n'est pas puni.
         if (g && g.attempts.length) {
-          adverse = aligneFin(g.attempts, motsJoueur.map(m => ({ word: m })), false) < 0;
+          // Plateau du joueur = segment terminal aligné OU préfixe STRICTE
+          // du tampon OU tampon préfixe de la lecture (grille complète de
+          // fin > tampon tronqué : aligneFin seul la classait ADVERSE et
+          // bloquait la reconstitution de la victoire du joueur).
+          const suf = aligneFin(g.attempts, motsJoueur.map(m => ({ word: m })), false) >= 0;
+          const pref = motsJoueur.length > 0 && g.attempts.length >= motsJoueur.length
+            && motsJoueur.every((m, i) => m === g.attempts[i].word);
+          adverse = !suf && !pref;
         }
       }
       return { mot: w, adverse };
@@ -954,6 +1040,36 @@
       // 9 lettres défilée : le 1er essai n'est plus à l'écran) — on
       // aligne par la fin au lieu d'exiger un prolongement strict du
       // préfixe, sinon le dernier essai reste à jamais introuvable.
+      // CAS 1 — la lecture PROLONGE le tampon (le tampon est un PRÉFIXE
+      // strict de la lecture) : l'écran de fin montre la grille COMPLÈTE du
+      // joueur, dernière ligne gagnante comprise, alors que le polling n'a
+      // JAMAIS vu les derniers essais (la vue bascule sur l'écran de fin dès
+      // le mot gagnant posé). aligneFin ne reconnaît que des SEGMENTS
+      // TERMINAUX (grille défilée) et renvoie -1 ici — c'est la cause racine
+      // des revues amputées du dernier mot (« j'ai joué 3 mots, le bot n'en
+      // a pris que 2 »).
+      if (g.attempts.length > bufAttempts.length) {
+        // Préfixe sur les MOTS SEULS : la relecture de l'écran de fin peut
+        // restituer des couleurs différentes de la lecture en direct (rendu
+        // du récap) — le critère mots+couleurs ratait alors la récupération.
+        let pref = true;
+        for (let i = 0; i < bufAttempts.length; i++) {
+          if (bufAttempts[i].word !== g.attempts[i].word) { pref = false; break; }
+        }
+        if (pref) {
+          const attempts = g.attempts.map(a => ({ word: a.word, result: a.result }));
+          if (!best || attempts.length > best.attempts.length
+            || (attempts.length === best.attempts.length && solution
+              && attempts[attempts.length - 1].word === solution
+              && best.attempts[best.attempts.length - 1].word !== solution)) {
+            best = { attempts };
+          }
+          continue;
+        }
+      }
+      // CAS 2 — la lecture est un segment TERMINAL du tampon (grille 9
+      // lettres défilée : le 1er essai n'est plus à l'écran) — on aligne
+      // par la fin au lieu d'exiger un prolongement strict du préfixe.
       const o = aligneFin(g.attempts, bufAttempts, true);
       if (o < 0) continue;
       const total = o + g.attempts.length;
@@ -1156,6 +1272,12 @@
           mancheBuf.attempts = [];
           mancheBuf.adv = null;
           if (miniOuvert) fermerMini();
+          // Le tampon jeté, la lecture COURANTE (lu) peut être le plateau
+          // ADVERSE de la manche précédente : finaliser sur elle dès CE poll
+          // fabrique une revue fantôme (« premier mot inventé », mot gagnant
+          // adverse attribué au joueur). On attend le poll suivant — la
+          // nouvelle manche se reconstruira depuis une lecture fraîche.
+          return;
         } else if (finEnAttente && mancheBuf
           && finEnAttente.sig === cleLu + '|' + mancheBuf.attempts.map(a => a.word).join(',')) {
           // La fin de CETTE manche a déjà été vue (porte des deux polls armée
@@ -1165,6 +1287,9 @@
           // suivante (reconstitution de victoire comprise).
           mancheBuf = null;
           if (miniOuvert) fermerMini();
+          // Même prudence : la lecture courante appartient à une AUTRE
+          // partie, on ne finalise pas dessus dès ce poll.
+          return;
         }
       }
       if (coherent) {
@@ -1251,9 +1376,44 @@
     // mot »). On exige donc, en duel, une victoire EXPLICITE ; en solo
     // (pas de discussion), la détection générique reste valable.
     const enDuel = !!(lu && lu.adversaire) || !!(mancheBuf && (mancheBuf.adv || mancheBuf.duel));
+    // VERDICT PAR SCORES : « PSEUDO - X/6 » de l'écran de fin — seule source
+    // fiable en duel (« Le mot était… » s'affiche AUSSI sur les gains, et
+    // defaite:true + victoireFaible:true ont été observés SIMULTANÉMENT sur
+    // une manche gagnée : bannière/LP/discussion empoisonnent les regex).
+    const vScore = enDuel
+      ? verdictScores(source.attempts.length, mancheBuf && mancheBuf.adv ? mancheBuf.adv.length : 0)
+      : { gagne: null, joueur: null, adv: null, lignes: [] };
+    // Ligne TOUTE VERTE terminale sur un plateau adverse lisible → le joueur
+    // a perdu, même si une révélation « le mot était… » est présente (elle
+    // s'affiche aussi sur les gains). AUCUNE verte adverse lisible (0) → le
+    // trouvreur ne peut être que le joueur. Indéterminé (-1) → prudence.
+    let advEtat = parAdversaire ? 1 : -1;
+    if (enDuel && advEtat < 0) {
+      try { advEtat = advVertPresent(source.k, source.lettre, source.attempts); } catch (e) { advEtat = -1; }
+    }
+    // VETO explicite : la page annonce la victoire DE L'ADVERSAIRE (ou qu'il
+    // a trouvé avant) — aucun signal ne peut la contredire, même une absence
+    // de ligne verte adverse (le récap ne montre pas toujours sa ligne
+    // gagnante en vert).
+    let victoireAdverseAnnoncee = false;
+    try {
+      victoireAdverseAnnoncee = /(victoire|manche)\s+(?:de|du|des|pour)\s+[^.!?\n]{0,30}(adversaire|adverse|opposant)|(adversaire|adverse|opposant)[^.!?\n]{0,30}\b(?:a|est)\b[^.!?\n]{0,20}(gagn|victoire|rapide)|adversaire[^.!?\n]{0,20}(?:a\s+)?trouv/i.test(document.body.innerText || '');
+    } catch (e) {}
     let preuveVictoire = detecterVictoire();
     if (enDuel) {
       try { preuveVictoire = victoireExpliciteDuel(); } catch (e) { preuveVictoire = false; }
+      if (!preuveVictoire && !victoireAdverseAnnoncee
+        && (advEtat === 0 || (vScore.gagne === true && advEtat !== 1))) {
+        // Manche finie SANS aucune ligne verte adverse lisible et SANS
+        // verdict de scores défavorable : le dernier essai du joueur (jamais
+        // vu par le polling — la vue bascule sur l'écran de fin dès le mot
+        // gagnant posé) ÉTAIT la solution. On autorise la reconstitution
+        // même si la page dit aussi « défaite/perdu » ailleurs (coexistence
+        // observée sur un GAIN).
+        preuveVictoire = true;
+        log('🎯 Fin de manche sans ligne verte adverse : le dernier mot du joueur était la solution (reconstitution autorisée)'
+          + (vScore.lignes.length ? ` — scores: ${JSON.stringify(vScore.lignes)}` : ''));
+      }
     }
     if (!parAdversaire && source.attempts.length < MAX_ATTEMPTS
       && !derniere.result.every(r => r === 1) && derniere.word !== solution
@@ -1310,7 +1470,35 @@
         return;
       }
     }
-    const trouve = derniere.word === solution;
+    // « TROUVÉ » ≠ « GAGNÉ » : en duel, le joueur peut poser la solution
+    // APRÈS que l'adversaire l'a trouvée (plus vite, ou en moins de coups) —
+    // sa dernière ligne est verte mais la page annonce « DÉFAITE »/« Le mot
+    // était… ». Sans ce garde, la revue est notée « trouvée » sur une manche
+    // PERDUE. On n'abaisse le statut que si la page annonce une défaite sans
+    // AUCUNE trace de victoire (la discussion peut contenir « perdu »/
+    // « bien joué » sans rapport avec le résultat).
+    let trouve = derniere.word === solution;
+    if (trouve && enDuel && advEtat === 1 && vScore.gagne === false) {
+      // Ligne verte ADVERSE lisible (l'adversaire a trouvé) ET scores
+      // défavorables : le joueur a trouvé aussi, mais en plus de coups —
+      // « trouver ≠ gagner » (constat utilisateur explicite).
+      trouve = false;
+      log(`🏁 Scores de fin ${JSON.stringify(vScore.lignes)} : l'adversaire a trouvé en moins de coups — manche notée perdue`);
+    } else if (trouve && !(enDuel && !victoireAdverseAnnoncee
+        && (vScore.gagne === true || advEtat === 0))) {
+      // « TROUVÉ » ≠ « GAGNÉ » sans verdict de scores : on n'abaisse le
+      // statut que si la page annonce une défaite sans AUCUNE trace de
+      // victoire. MAIS sur un gain, defaite:true peut coexister avec
+      // victoireFaible:true — quand les scores disent GAGNÉ, on ignore
+      // ces regex (source primaire = scores).
+      try {
+        const t = (document.body.innerText || '').toLowerCase();
+        if (RE_DEFAITE.test(t) && !RE_VICTOIRE.test(t)) {
+          trouve = false;
+          log('🏁 Dernière ligne verte mais page de DÉFAITE : l\'adversaire a trouvé le mot avant — manche notée perdue');
+        }
+      } catch (e) {}
+    }
     const nouvelle = {
       k: source.k, lettre: source.lettre,
       attempts: source.attempts.map(a => ({ word: a.word, result: a.result })),
@@ -1331,7 +1519,13 @@
       : `🏁 Manche perdue : le mot était « ${partieFinie.solution} » (${partieFinie.attempts.length} coup(s)) — revue disponible`);
     try {
       const sig = signauxFin();
-      console.warn(`[TR-SONDE] fin de manche — ${trouve ? 'victoire' : 'défaite'} · innerText: ${JSON.stringify(sig.innerText)} · textContent: ${JSON.stringify(sig.textContent)}`);
+      console.warn(`[TR-SONDE] fin de manche — ${trouve ? 'victoire' : 'défaite'}`
+        + ` · essais: ${JSON.stringify(source.attempts.map(a => a.word))}`
+        + ` · adv: ${JSON.stringify(partieFinie.adv ? partieFinie.adv.map(a => a.word) : null)}`
+        + ` · grilles: ${JSON.stringify(sig.grilles)}`
+        + ` · scores: ${JSON.stringify(sig.scores)}`
+        + ` · boutons: ${JSON.stringify(sig.boutons)}`
+        + ` · innerText: ${JSON.stringify(sig.innerText)} · textContent: ${JSON.stringify(sig.textContent)}`);
     } catch (e) {}
     mettreAJourLanceur(true);
     // DRAFT adverse : aucun essai adverse capté en direct ? On tente
@@ -2713,7 +2907,7 @@
       const boards = cells.length ? buildBoards(cells) : [];
       grilles = boards.map(b => {
         const g = lireGrillePlateau(b);
-        return { k: g.k, lettre: g.startLetter, essais: g.attempts.map(a => a.word) };
+        return { k: g.k, lettre: g.startLetter, essais: g.attempts.map(a => a.word), vert: !!(g.attempts.length && g.attempts[g.attempts.length - 1].result.length && g.attempts[g.attempts.length - 1].result.every(r => r === 1)) };
       });
     } catch (e) { grilles = ['erreur: ' + e]; }
     let boutons = [];
@@ -2723,12 +2917,21 @@
         if (t && t.length < 40) boutons.push(t);
       }
     } catch (e) {}
+    // Lignes de score brutes (« PSEUDO - 3/6 ») : nécessaires pour attribuer
+    // chaque score à son joueur au prochain tour de diagnostic.
+    let scores = [];
+    try {
+      for (const l of (document.body.innerText || '').split(/\n+/)) {
+        const s = l.trim();
+        if (s && s.length < 60 && /[1-6]\s*\/\s*6/.test(s)) scores.push(s);
+      }
+    } catch (e) {}
     return {
       horodatage: new Date().toISOString(),
       cellules: (() => { try { return document.querySelectorAll('.cell-content').length; } catch (e) { return -1; } })(),
       innerText: analyse(txt), textContent: analyse(txc),
       extraitInnerText: txt.slice(-400),
-      grilles, boutons: boutons.slice(0, 12),
+      grilles, boutons: boutons.slice(0, 12), scores,
       revues: revues.map(r => ({ cle: r.k + r.lettre, solution: r.solution, essais: r.attempts.map(a => a.word), adv: r.adv ? r.adv.map(a => a.word) : null })),
       tampon: mancheBuf ? { cle: mancheBuf.cle, duel: !!mancheBuf.duel, essais: mancheBuf.attempts.map(a => a.word), adv: mancheBuf.adv ? mancheBuf.adv.map(a => a.word) : null } : null,
     };
