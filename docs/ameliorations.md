@@ -293,3 +293,127 @@ Validation croisée du fond (production complète openers1-eatt, avec table du
 
 0.032 gagne sur les 4 tirages — **adopté : biais du coup 2+ = 0.032**
 (solveur + coach). Zéro défaite partout.
+
+## Phase I — Eatt probabiliste (prior de fréquence dans l'espérance) : gain NUL sur tirages réels
+
+**Idée.** Remplacer la probabilité uniforme 1/N par un prior π (mélange
+uniforme + Zipf de fréquence française) dans le critère eatt : dans chaque
+classe de feedback c on accumule la masse P_c = Σ π_s et la somme
+Q_c = Σ π_s·log2(π_s), d'où l'entropie du prior DANS la classe
+H_c = log2(P_c) − Q_c/P_c et un coût de résolution 1 + H_c/bits. Le bonus de
+victoire immédiate devient −π_m. Cas uniforme : H_c = log2(N_c) → la formule
+redonne EXACTEMENT l'eatt classique (sur-ensemble strict, vérifié : mix 0
+reproduit l'histogramme de victoires à l'identique). Compteurs BRUTS conservés
+pour maxLose/garantie. Coût O(|remaining|) par guess, zéro surcoût
+asymptotique.
+
+**Calibration du prior** (`tools/calibrer_prior.py`, 2017 tirages collectés +
+122 réels) : Tusmo n'est PAS uniforme — 18,5 % des tirages dans le top 5 %
+fréquent des candidats (5 % attendus), 59,4 % dans le top 20 % (20 % attendus) ;
+position 0,22 sur l'axe uniforme → proportionnel-fréquence. Un signal existe,
+mais bien plus faible que le Zipf pur.
+
+**Implémentation** : `tools/benchmark.mjs` — stratégies `eatt-proba` et
+`openers1-proba`, options `--prior-mix` (λ) et `--prior-alpha`. Le solveur de
+production n'est PAS modifié (voir conclusion).
+
+**Benchmarks** (1 841 tirages réels rejouables, production complète
+openers1-*, zéro défaite partout) :
+
+| Config | coups moy. | décision moy. |
+|---|---|---|
+| openers1-eatt (production actuelle, biais 0.032) | **2.638** | 5,4 ms |
+| openers1-proba mix 0.25 α1 (+ biais) | 2.638 | 6,5 ms |
+| openers1-proba mix 0.5 (+ biais) | 2.639 | 6,8 ms |
+| openers1-proba mix 1.0 (+ biais) | 2.646 | 6,8 ms |
+| openers1-proba α 0.5 / α 2 (mix 0.25) | 2.640 | ~6,9 ms |
+| openers1-proba bits 8 / bits 16 | 2.638 | ~6,9 ms |
+| openers1-eatt SANS biais multiplicatif | 2.669 | 4,8 ms |
+| openers1-proba mix 0.5 SANS biais | 2.651 | 6,3 ms |
+| openers1-proba mix 1.0 SANS biais (prior pur) | 2.657 | 7,0 ms |
+
+**Conclusion.** Sur tirages réels, l'eatt probabiliste **n'apporte rien**
+(2.638 = 2.638) et coûte ~20 % de temps de décision. Le biais multiplicatif de
+fréquence existant (0.032, cf. sweep Phase H) capture déjà tout le signal
+disponible : le prior « honnête » n'en récupère que 58 % en solo (2.669 →
+2.651 sur l'écart de 0.031). Sur solutions uniformes il est même légèrement
+nocif (2.880 vs 2.860, n=200). Recalibrer EATT_BITS est sans effet (8/12/16
+identiques). **Décision : ne pas activer en production** ; l'implémentation
+reste disponible dans le banc (`--algos eatt-proba,openers1-proba`) pour
+re-tester si la distribution des tirages évolue.
+
+### Phase I-bis — Ouvreurs recalculés avec le prior : gain non significatif, régression sur uniforme
+
+Suite logique : les ouvreurs de `data/ouvreurs.json` ont été précalculés avec
+l'entropie UNIFORME. `tools/openers.mjs` accepte désormais `--prior-mix λ` /
+`--prior-alpha` (entropie pondérée P_c = Σ π_s pour le 1er mot, prior
+renormalisé dans la classe pour le 2ᵉ ; λ borné à [0,1]). Le banc accepte
+`--openers <fichier>` pour tester une table alternative, et exporte le détail
+par partie (comparaisons appariées).
+
+Benchmarks (1 841 tirages réels, endgame inchangé) :
+
+| Table d'ouverture | coups moy. |
+|---|---|
+| Production (uniforme) | 2.638 |
+| Régénérée uniforme | 2.638 |
+| mix 0.25 | 2.637 |
+| mix 0.5 / 0.75 | 2.644 / 2.642 |
+| **mix 1.0 (Zipf pur)** | **2.633** |
+
+Comparaison appariée PROD vs mix 1.0 : **226 parties améliorées, 218
+dégradées** (p ≈ 0,7, sign test) — différence de bruit. Le seul effet visible :
+4 victoires en 1 coup (vs 1) grâce aux mots fréquents favorisés à
+l'ouverture. Combiné ouvreurs-Zipf + endgame probabiliste : 2.632, même bruit.
+
+MAIS sur solutions uniformes (n=400) : ouvreurs Zipf **2.913 vs 2.840** —
+régression nette. La loi de tirage réelle de Tusmo n'étant connue que par
+2 139 échantillons (biais fréquence réel incertain), échanger un gain non
+significatif contre une régression démontrée sur l'hypothèse uniforme ne se
+justifie pas. **Décision : data/ouvreurs.json inchangé** ; l'option reste
+disponible dans l'outil.
+
+### Phase I-ter — Prior sur COUNTS bruts (et non les rangs) : ouvreurs recalculés et ADOPTÉS
+
+**Le point clé** : `fr_freq_complet.txt` contient les counts bruts (« etre
+803855172 »), mais tout le pipeline n'en gardait que le RANG — et le prior
+utilisait 1/rang^α, ce qui écrase l'information (deux mots voisins en rang
+peuvent avoir des counts très différents ; la queue de distribution est
+compressée).
+
+**Fit par vraisemblance maximale** (`tools/fit_prior.py`, 2 139 tirages,
+modèle P(s) = (1−λ)/N + λ·w_s/Σw) :
+
+| Modèle | (α*, λ*) | logL |
+|---|---|---|
+| Uniforme pur | — | −27 344 |
+| Zipf RANG (l'ancien) | α=0.65, λ=1.0 | −25 585 |
+| Zipf **COUNTS** | α=0.30, λ=0.935 | **−24 897** |
+
+Le modèle counts bat le modèle rang de **688 nats** (+0.32 nat/tirage) — la
+loi de tirage réelle est nettement mieux expliquée par les counts bruts, et
+l'hypothèse uniforme est rejetée sans ambiguïté.
+
+**Ouvreurs recalculés** (`openers.mjs --prior-mode counts --prior-alpha 0.25
+--prior-mix 0.935 → data/ouvreurs.json`) : entropie pondérée P_c = Σ π_s pour
+le 1er mot, prior renormalisé dans la classe pour le 2ᵉ. 109 entrées changent
+(60 nouveaux mots d'ouverture, ex. 5b « baies » → « braie », 5f « faire » →
+« fraie »). Le drift de régénération (18 entrées, table λ=0) est neutre
+(2.638 = production) : le gain vient bien du prior.
+
+| Table d'ouverture (counts) | coups moy. (1 841 réels) |
+|---|---|
+| α=0.05 / 0.1 / 0.15 | 2.625 / 2.621 / 2.621 |
+| **α=0.25 λ=0.935 (adoptée)** | **2.619** |
+| α=0.2 (λ 0.9 / 0.935 / 0.97) | 2.622 / 2.620 / 2.620 |
+| α=0.3 / 0.4 | 2.626 / 2.638 |
+| Production ancienne (uniforme) | 2.638 |
+
+**Validation** : apparié 192 vs 159 parties (z = 1.76, p ≈ 0.08), cohérent
+sur les deux moitiés du tirage (77-58 et 115-101) ; plateau stable α ∈
+[0.1, 0.25] ; 3 victoires en 1 coup (vs 1) ; décisions plus rapides
+(4.9 vs 5.3 ms). Contre-vérification : sur solutions uniformes l'ancienne
+table reste meilleure (2.840 vs 2.900) — risque accepté car le fit MLE rejette
+fortement l'uniformité (688 nats). Endgame inchangé (le mode counts en fin de
+partie reste neutre : 2.640). **Le gain est ≈ 0.019 coup/manche, soit ~35
+coups économisés sur 1 841 manches.**

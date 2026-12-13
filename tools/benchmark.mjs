@@ -51,7 +51,7 @@ function mulberry32(seed) {
 }
 
 function parseArgs(argv) {
-  const args = { list: 'coeur', solList: null, n: 200, algos: 'current,eatt,openers1-eatt', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, out: null, bits: 12, freq: true, trace: false, freqBias: null, biasOpen: 0.01, biasMid: 0.1, biasSched: null, biasEnd: null, priorAlpha: 0.5, warmup: 15 };
+  const args = { list: 'coeur', solList: null, n: 200, algos: 'current,eatt,openers1-eatt', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, out: null, bits: 12, freq: true, trace: false, freqBias: null, biasOpen: 0.01, biasMid: 0.1, biasSched: null, biasEnd: null, priorAlpha: 0.5, priorMix: 0.5, priorMode: 'rank', openers: null, warmup: 15 };
   for (let i = 2; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === '--list') args.list = argv[++i];
@@ -73,6 +73,9 @@ function parseArgs(argv) {
     else if (flag === '--bias-sched') args.biasSched = argv[++i]; // "b1,b2,b3,b4,b5,b6" par coup
     else if (flag === '--bias-end') args.biasEnd = argv[++i];     // "B:N" — biais B quand restants <= N
     else if (flag === '--prior-alpha') args.priorAlpha = parseFloat(argv[++i]);
+    else if (flag === '--prior-mix') args.priorMix = parseFloat(argv[++i]); // λ du prior probabiliste (0 = uniforme)
+    else if (flag === '--prior-mode') args.priorMode = argv[++i]; // 'rank' (défaut) | 'counts' — cf. tools/fit_prior.py
+    else if (flag === '--openers') args.openers = argv[++i]; // table d'ouvreurs alternative (défaut data/ouvreurs.json)
     else if (flag === '--warmup') args.warmup = parseInt(argv[++i], 10);
     else if (flag === '--limit') args.limit = parseInt(argv[++i], 10); // sous-ensemble du fichier --solutions
     else if (flag === '--trace') args.trace = true;
@@ -300,9 +303,33 @@ function biaisDeFreq(attemptsLeft, nbRemaining) {
 // alpha = 1 → Zipf pur. Mots absents de la liste : rang de substitution.
 const RANG_INCONNU = 60000;
 
-function poidsPrior(freq, mot, alpha) {
-  const r = freq ? (freq.get(mot) ?? RANG_INCONNU) : 1;
+// Poids du prior : mode 'rank' (1/rang^α — écrase l'information, deux mots
+// voisins en rang peuvent avoir des counts très différents) ou 'counts'
+// (count BRUT^α — le fit MLE sur 2139 tirages réels donne α≈0.3, λ≈0.94 et
+// bat le modèle rang de 688 nats, cf. tools/fit_prior.py).
+function poidsPrior(freq, mot, alpha, mode) {
+  if (!freq) return 1;
+  if (mode === 'counts') {
+    const c = freq.get(mot) ?? 0;
+    return Math.pow(c, alpha); // c = 0 → poids nul (le mix uniforme couvre)
+  }
+  const r = freq.get(mot) ?? RANG_INCONNU;
   return 1 / Math.pow(r, alpha);
+}
+
+// Map mot → count brut (fr_freq_complet.txt « mot count »).
+function chargerCounts() {
+  const chemin = path.join(RACINE, 'data', 'fr_freq_complet.txt');
+  if (!fs.existsSync(chemin)) return null;
+  const counts = new Map();
+  fs.readFileSync(chemin, 'utf8').split(/\r?\n/).forEach(ligne => {
+    const p = ligne.split(' ');
+    if (p.length >= 2 && p[0] && !counts.has(p[0])) {
+      const c = parseFloat(p[1]);
+      if (!Number.isNaN(c)) counts.set(p[0], c);
+    }
+  });
+  return counts;
 }
 
 function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99, cfg = {}) {
@@ -310,6 +337,20 @@ function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99, c
   const garantie = cfg.guarantee !== false;
   const candBonus = cfg.candBonus !== false;
   const priorAlpha = cfg.prior ? cfg.priorAlpha : 0;
+  // ---- Mode probabiliste (eatt-proba) ----
+  // Remplace la proba uniforme 1/N par un prior π (mélange uniforme + Zipf de
+  // fréquence) : dans chaque classe de feedback on accumule la MASSE P_c = Σ π_s
+  // et la somme Q_c = Σ π_s·log2(π_s), d'où l'entropie du prior DANS la classe
+  // H_c = log2(P_c) − Q_c/P_c et un coût de résolution 1 + H_c/bits (au lieu de
+  // 1 + log2(N_c)/bits). Cas uniforme : H_c = log2(N_c) → formule identique à
+  // l'eatt classique (le mode est un sur-ensemble strict). Compteurs BRUTS
+  // conservés pour maxLose/garantie (sémantique pire-cas des 6 essais).
+  //   priorMix = λ ∈ [0,1] : π_s = (1−λ)/N + λ·w_s/Σw — 0 redonne l'uniforme.
+  const priorMix = cfg.priorProba ? (cfg.priorMix ?? 1) : 0;
+  const alphaProba = cfg.priorProba ? (cfg.priorAlpha ?? 1) : 0;
+  const modeProba = cfg.priorMode === 'counts' ? 'counts' : 'rank';
+  const mapProba = modeProba === 'counts' && cfg.countsMap ? cfg.countsMap : freq;
+  const useProba = cfg.priorProba && mapProba && priorMix > 0;
   const W = prefiltrer(pool, remaining, k, maxPairs);
   const nClasses = 3 ** k;
   const classes = new Int32Array(nClasses);
@@ -350,40 +391,86 @@ function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99, c
   // derate/deraye) où le meilleur E est un candidat de la grappe qui laisse
   // une classe de N-1 → défaite évitable.
   let bestScindeur = null, bestScindeurLose = Infinity, bestScindeurE = Infinity, bestScindeurRank = Infinity;
+  // Tampons réutilisés entre guesses (zéro allocation dans la boucle chaude).
+  const probaP = new Float64Array(nClasses);
+  const probaQ = new Float64Array(nClasses);
+  // Précalcul par mise à jour de remaining : π_s et a_s = π_s·log2(π_s), indexés
+  // par position (évite les Map.get dans la boucle chaude |W'|×|S|). piMot sert
+  // au bonus de victoire immédiate −π_m.
+  let pi = null, aPi = null, piMot = null;
+  if (useProba) {
+    let somme = 0;
+    for (const s of remaining) somme += poidsPrior(mapProba, s.w, alphaProba, modeProba);
+    if (somme <= 0) {
+      pi = null; // map inexploitable → repli silencieux sur l'uniforme
+    } else {
+      pi = new Float64Array(remaining.length);
+      aPi = new Float64Array(remaining.length);
+      piMot = new Map();
+      for (let i = 0; i < remaining.length; i++) {
+        const w = poidsPrior(mapProba, remaining[i].w, alphaProba, modeProba);
+        const p = (1 - priorMix) / N + priorMix * (w / somme);
+        pi[i] = p;
+        aPi[i] = p > 0 ? p * Math.log2(p) : 0;
+        piMot.set(remaining[i].w, p);
+      }
+    }
+  }
   const EPS = 0.01;
   for (const m of W) {
     classes.fill(0);
     const mCodes = m.codes;
-    for (const s of remaining) classes[feedbackCode(mCodes, s.codes, k)]++;
     let E = 1;
     let maxLose = 0;
-    if (priorAlpha > 0) {
-      // E pondéré : les tailles effectives de classes et la proba de victoire
-      // sont pondérées par le prior ; maxLose reste en effectif BRUT (pire cas
-      // réel) pour ne jamais casser la garantie de victoire.
-      const poidsClasse = new Float64Array(nClasses);
-      for (const s of remaining) {
-        const code = feedbackCode(mCodes, s.codes, k);
+    if (pi) {
+      // UNE seule passe : comptage des classes + accumulation P_c/Q_c.
+      const P = probaP, Q = probaQ;
+      P.fill(0); Q.fill(0);
+      for (let i = 0; i < remaining.length; i++) {
+        const code = feedbackCode(mCodes, remaining[i].codes, k);
         classes[code]++;
-        poidsClasse[code] += poidsGuess.get(s.w);
+        P[code] += pi[i];
+        Q[code] += aPi[i];
       }
       for (let c = 0; c < nClasses; c++) {
         const cnt = classes[c];
         if (!cnt) continue;
-        const effN = poidsClasse[c] * (N / sommePoids); // taille effective
-        E += (poidsClasse[c] / sommePoids) * f(effN);
+        const Pc = P[c];
+        const Hc = Math.log2(Pc) - Q[c] / Pc; // entropie du prior dans la classe
+        E += Pc * (1 + Hc / bits);
         if (c !== toutVert && cnt > maxLose) maxLose = cnt;
       }
-      if (candidats.has(m.w)) E -= poidsGuess.get(m.w) / sommePoids;
+      // Bonus victoire immédiate pondéré par le prior : −π_m (au lieu de −1/N).
+      if (candBonus) E -= piMot.get(m.w) ?? 0;
     } else {
       for (const s of remaining) classes[feedbackCode(mCodes, s.codes, k)]++;
-      for (let c = 0; c < nClasses; c++) {
-        const cnt = classes[c];
-        if (!cnt) continue;
-        E += (cnt * invN) * f(cnt);
-        if (c !== toutVert && cnt > maxLose) maxLose = cnt;
+      if (priorAlpha > 0) {
+        // E pondéré : les tailles effectives de classes et la proba de victoire
+        // sont pondérées par le prior ; maxLose reste en effectif BRUT (pire cas
+        // réel) pour ne jamais casser la garantie de victoire.
+        // NB : classes est DÉJÀ compté par la boucle ci-dessus — pas de recomptage
+        // (l'ancien code recomptait → maxLose doublé → garantie faussement stricte).
+        const poidsClasse = new Float64Array(nClasses);
+        for (const s of remaining) {
+          poidsClasse[feedbackCode(mCodes, s.codes, k)] += poidsGuess.get(s.w);
+        }
+        for (let c = 0; c < nClasses; c++) {
+          const cnt = classes[c];
+          if (!cnt) continue;
+          const effN = poidsClasse[c] * (N / sommePoids); // taille effective
+          E += (poidsClasse[c] / sommePoids) * f(effN);
+          if (c !== toutVert && cnt > maxLose) maxLose = cnt;
+        }
+        if (candidats.has(m.w)) E -= poidsGuess.get(m.w) / sommePoids;
+      } else {
+        for (let c = 0; c < nClasses; c++) {
+          const cnt = classes[c];
+          if (!cnt) continue;
+          E += (cnt * invN) * f(cnt);
+          if (c !== toutVert && cnt > maxLose) maxLose = cnt;
+        }
+        if (candBonus && candidats.has(m.w)) E -= invN;
       }
-      if (candBonus && candidats.has(m.w)) E -= invN;
     }
     const garanti = !garantie || maxLose <= attemptsLeft - 1;
     const rank = freq ? (freq.get(m.w) ?? 1000000) : 0;
@@ -415,8 +502,8 @@ function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99, c
 
 // Ouvreurs précalculés (tools/openers.mjs) : le 1er et 2e mot sont des
 // surrogatesmaximisant l'information conjointe, coût de décision nul.
-function chargerOuvreurs() {
-  const chemin = path.join(RACINE, 'data', 'ouvreurs.json');
+function chargerOuvreurs(cheminArg) {
+  const chemin = cheminArg ? path.resolve(RACINE, cheminArg) : path.join(RACINE, 'data', 'ouvreurs.json');
   if (!fs.existsSync(chemin)) return null;
   return JSON.parse(fs.readFileSync(chemin, 'utf8'));
 }
@@ -476,6 +563,14 @@ const STRATEGIES = {
     cfg: { candBonus: false },
     pick: ({ pool, remaining, attemptsLeft, k, maxPairs, bits, freq, algoCfg }) => eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, algoCfg),
   },
+  'eatt-proba': {
+    // eatt PROBABILISTE : espérance pondérée par le prior de fréquence
+    // E = 1 + Σ_c P_c·(1 + H_c/bits) − π_m, avec H_c = entropie du prior dans
+    // la classe c (cf. eattWord). priorMix = λ (part du prior, 0 = uniforme).
+    cfg: { priorProba: true },
+    pick: ({ pool, remaining, attemptsLeft, k, maxPairs, bits, freq, algoCfg, priorAlpha, priorMix, priorMode, countsMap }) =>
+      eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, { ...algoCfg, priorAlpha, priorMix, priorMode, countsMap }),
+  },
   'eatt-prior': {
     // eatt avec prior bayésien de fréquence sur les candidats restants.
     cfg: { prior: true },
@@ -498,6 +593,23 @@ const STRATEGIES = {
         if (w2) return w2;
       }
       return eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, { ...algoCfg, priorAlpha });
+    },
+  },
+  'openers1-proba': {
+    // PRODUCTION candidate : ouvreurs précalculés aux coups 1-2, eatt
+    // probabiliste ensuite (cf. eatt-proba).
+    cfg: { priorProba: true },
+    pick: ({ pool, remaining, attempts, attemptsLeft, k, maxPairs, bits, freq, algoCfg, lettre, dernierCode, priorAlpha, priorMix, priorMode, countsMap }) => {
+      if (attempts.length === 0) {
+        const w1 = motDeTable(TABLE_OUVREURS, k, lettre, pool);
+        if (w1) return w1;
+        return heuristicWord(pool, remaining, k);
+      }
+      if (attempts.length === 1 && dernierCode !== null) {
+        const w2 = motDeClasse(TABLE_OUVREURS, k, lettre, dernierCode, pool);
+        if (w2) return w2;
+      }
+      return eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, { ...algoCfg, priorAlpha, priorMix, priorMode, countsMap });
     },
   },
   'openers1only-eatt': {
@@ -647,13 +759,14 @@ async function main() {
     cands.get(cle).push(m);
   }
 
-  TABLE_OUVREURS = chargerOuvreurs();
+  TABLE_OUVREURS = chargerOuvreurs(args.openers);
   if (TABLE_OUVREURS) console.error(`Ouvreurs précalculés : ${Object.keys(TABLE_OUVREURS).length} (k,lettre)`);
   else if (args.algos.includes('openers2')) console.error('⚠️ data/ouvreurs.json absent → openers2 retombera sur entropy');
 
   const freq = chargerFreq(args.freq, args.freqFile);
   if (freq) console.error(`Fréquences : ${freq.size} mots (départage des quasi-ex æquo)`);
-  const opts = { maxPairs: args.maxPairs, bits: args.bits, freq, priorAlpha: args.priorAlpha };
+  const countsMap = chargerCounts();
+  const opts = { maxPairs: args.maxPairs, bits: args.bits, freq, priorAlpha: args.priorAlpha, priorMix: args.priorMix, priorMode: args.priorMode, countsMap };
   FREQ_BIAS = args.freqBias;
   BIAS_OPEN = args.biasOpen;
   BIAS_MID = args.biasMid;
@@ -730,6 +843,8 @@ async function main() {
       tempsTotalMs: resultats[algo].tempsTotalMs,
     };
     rapport.resultats[algo] = ligne;
+    // Détail par partie (comparaisons appariées entre algorithmes).
+    ligne.partiesDetail = parties.map(p => ({ win: p.win, n: p.attempts, coups: p.coups }));
     lignesTableau.push({
       algo,
       vict: `${wins.length}/${parties.length}`,
