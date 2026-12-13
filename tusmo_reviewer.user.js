@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.18-reviewer
+// @version      0.6.19-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -21,7 +21,7 @@
   // ligne, le userscript n'est pas chargé (mauvaise version, install
   // périmée) ; avec cette ligne mais rien après, le DOM est illisible.
   try {
-    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.17-reviewer';
+    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.19-reviewer';
     console.warn('[TR-SONDE] Reviewer ' + v + ' chargé — ' + (typeof location !== 'undefined' ? location.href : ''));
   } catch (e) {}
 
@@ -839,12 +839,24 @@
   function lignesScoresFin() {
     const nbs = [];
     try {
+      // matchAll par ligne : les deux scores (« LEBOUFFON : 4/6 » /
+      // « IGUAZU : 6/6 ») peuvent se retrouver sur la MÊME ligne d'innerText
+      // selon le rendu — un seul match par ligne les aurait amputés.
       for (const l of (document.body.innerText || '').split(/\n+/)) {
-        const m = l.match(/([1-6])\s*\/\s*6/);
-        if (m) nbs.push(parseInt(m[1], 10));
+        for (const m of l.matchAll(/([1-6])\s*\/\s*6/g)) nbs.push(parseInt(m[1], 10));
       }
     } catch (e) {}
     return [...new Set(nbs)];
+  }
+  // Révélation EXPLICITE de l'écran de fin : « Le mot était X » (seule
+  // formulation assez spécifique pour être fiable — « mot : » / <strong>
+  // attrapent trop de bruit). Renvoie le mot NORMALISÉ ou null.
+  function motRevelePage() {
+    try {
+      const txt = (document.body.innerText || '').toLowerCase();
+      const m = /le\s+mot[^a-z\u00e0-\u00ff]{0,10}(?:é|e)tait[^a-z\u00e0-\u00ff]{0,14}([a-z\u00e0-\u00ff]+(?:[-'][a-z\u00e0-\u00ff]+)*)/.exec(txt);
+      return m ? normaliserMot(m[1]) : null;
+    } catch (e) { return null; }
   }
   // Verdict duel par scores : {gagne:true|false|null, joueur, adv, lignes}.
   // Attribution joueur/adversaire par priorité — (1) le score ÉGAL au
@@ -1026,6 +1038,27 @@
     if (src.length === ref.length && src.every((a, i) => a.word === ref[i].word)) return true;
     return aligneFin(src.map(a => ({ word: a.word })), ref, false) >= 0;
   }
+  // relit avec EXIGENCE de recouvrement ≥ 2 lignes : un recouvrement d'une
+  // seule ligne est une preuve trop faible (un mot partagé entre deux
+  // plateaux — ouverture populaire rejouée — fabriquerait un fantôme avec
+  // la garde élargie à toutes les revues). Un vrai plateau relu partage
+  // TOUTES ses lignes lisibles (au moins 2 : une grille d'une ligne n'est
+  // de toute façon pas lue par buildBoards).
+  function relitLarge(src, ref) {
+    if (!ref || !ref.length || !src || !src.length) return false;
+    if (src.length === ref.length && src.every((a, i) => a.word === ref[i].word)) return true;
+    const o = aligneFin(src.map(a => ({ word: a.word })), ref, false);
+    if (o < 0) return false;
+    // La source doit être un VRAI segment terminal de la référence : elle
+    // s'arrête EXACTEMENT à la fin de ref. Une source PLUS LONGUE qui
+    // PROLONGE les mots de la référence n'est pas une relecture mais une
+    // NOUVELLE manche qui rejoue la même ouverture (piaule/podium… dans
+    // l'ordre) — la bloquer jetait une revue légitime (constat harnais :
+    // « revue finalisée (4 essais, rien perdu) » qui ne se créait jamais
+    // parce qu'une vieille revue de 3 essais partageait le même début).
+    if (o + src.length !== ref.length) return false;
+    return src.length >= 2;
+  }
   function completerTampon(k, lettre, bufAttempts, solution) {
     let boards = [];
     try {
@@ -1058,10 +1091,27 @@
         }
         if (pref) {
           const attempts = g.attempts.map(a => ({ word: a.word, result: a.result }));
-          if (!best || attempts.length > best.attempts.length
+          const dl = attempts[attempts.length - 1];
+          const verte = !!(dl.result.length && dl.result.every(r => r === 1));
+          // CAS 1 RESTREINT (anti-contamination adverse) : un simple préfixe
+          // de mots partagés ne prouve PAS que le plateau lu est celui du
+          // joueur — en duel, les ouvertures populaires coïncident souvent,
+          // et le plateau ADVERSE qui « prolongeait » le tampon dévorait la
+          // fin de la revue (« récupère les k derniers mots de l'adversaire
+          // au lieu des nôtres »). On n'accepte donc que :
+          //  - un prolongement finissant sur la LIGNE VERTE = solution
+          //    (grille complète du joueur qui a TROUVÉ — usage principal) ;
+          //  - ou un prolongement d'EXACTEMENT UN mot non vert (le « dernier
+          //    essai non vu par le polling » : la vue bascule sur l'écran de
+          //    fin dès le mot posé). Un plateau adverse a au minimum sa ligne
+          //    gagnante verte s'il a provoqué la fin — jamais un unique mot
+          //    gris de plus que le tampon du joueur.
+          const ok = (verte && (!solution || dl.word === solution))
+            || (!verte && attempts.length === bufAttempts.length + 1);
+          if (ok && (!best || attempts.length > best.attempts.length
             || (attempts.length === best.attempts.length && solution
               && attempts[attempts.length - 1].word === solution
-              && best.attempts[best.attempts.length - 1].word !== solution)) {
+              && best.attempts[best.attempts.length - 1].word !== solution))) {
             best = { attempts };
           }
           continue;
@@ -1130,14 +1180,81 @@
     } catch (e) {}
     return null;
   }
-  async function extraireAdversaire(p) {
-    if (p.adv && p.adv.length) return p.adv;
-    if (lireAdvDirect(p)) return p.adv;
+  // Le panneau adverse extrait semble-t-il COMPLET ? Sans ce test, une
+  // lecture PARTIELLE (grille adverse DÉFILÉE : seules les 2 dernières
+  // lignes visibles) gelait l'extraction à jamais — « ça load les deux
+  // derniers et absolument pas les premiers ». Complet = ligne verte finale
+  // (l'adversaire a trouvé), grille pleine (6 essais), ou score adverse lu
+  // à l'écran de fin atteint par la lecture.
+  function advComplet(p) {
+    if (!p.adv || !p.adv.length) return false;
+    if (p.adv.length >= 6) return true;
+    // Scores de fin lisibles (« TOI - X/6 » / « ADVERSARY - Y/6 ») : la
+    // lecture n'est complète que si elle atteint le score adverse. Une ligne
+    // verte TERMINALE ne suffit PAS : une fenêtre défilée qui se termine par
+    // la ligne gagnante adverse est précisément la lecture partielle du bug
+    // (« les deux derniers et pas les premiers »).
+    try {
+      const lignes = lignesScoresFin();
+      if (lignes.length === 2) return p.adv.length >= Math.max(lignes[0], lignes[1]);
+    } catch (e) {}
+    // Sans scores : seul indice disponible = ligne verte finale.
+    const d = p.adv[p.adv.length - 1];
+    return !!(d.result.length && d.result.every(r => r === 1));
+  }
+  // Fusion de deux lectures PARTIELLES d'un MÊME plateau adverse (grille
+  // défilée : fenêtres de lignes différentes visibles selon l'onglet/écran).
+  // Chaque lecture est une fenêtre contiguë [wi..wj] des essais adverses :
+  // chevauchement suffixe-de-A = préfixe-de-B (ou l'inverse). Renvoie la
+  // fusion STRICTEMENT plus longue que les deux entrées, null sinon
+  // (lectures identiques, incompatibles ou simple prolongement déjà géré
+  // par le « n'écrase que plus long » de lireAdvDirect).
+  function fusionnerAdv(A, B) {
+    if (!A || !A.length || !B || !B.length) return null;
+    const copie = X => X.map(a => ({ word: a.word, result: a.result }));
+    if (B.length >= A.length && A.every((a, i) => a.word === B[i].word)) return null;
+    if (A.length > B.length && B.every((b, i) => b.word === A[i].word)) return null;
+    // Suffixe de A = préfixe de B : A=[w2,w3], B=[w3,w4] → [w2,w3,w4].
+    for (let i = Math.min(A.length, B.length) - 1; i >= 1; i--) {
+      let ok = true;
+      for (let j = 0; j < i; j++) {
+        if (A[A.length - i + j].word !== B[j].word) { ok = false; break; }
+      }
+      if (ok) {
+        const f = A.slice(0, A.length - i).concat(copie(B));
+        return f.length > Math.max(A.length, B.length) ? f : null;
+      }
+    }
+    // Préfixe de A = suffixe de B : A=[w3,w4], B=[w1,w2,w3] → [w1,w2,w3,w4].
+    for (let i = Math.min(A.length, B.length) - 1; i >= 1; i--) {
+      let ok = true;
+      for (let j = 0; j < i; j++) {
+        if (A[j].word !== B[B.length - i + j].word) { ok = false; break; }
+      }
+      if (ok) {
+        const f = copie(B.slice(0, B.length - i)).concat(A);
+        return f.length > Math.max(A.length, B.length) ? f : null;
+      }
+    }
+    return null;
+  }
+  // force=true (bouton « Comparer l'adversaire ») : on relance l'extraction
+  // MÊME si p.adv existe et paraît complet — l'utilisateur sait parfois mieux
+  // (lecture partielle passée inaperçue, changement de vue…). La fusion ne
+  // remplace jamais par plus court : relancer est sans risque.
+  async function extraireAdversaire(p, force) {
+    // Lecture directe d'abord — elle n'écrase jamais p.adv par plus court.
+    // On ne BAILLE plus sur p.adv existant : une lecture partielle antérieure
+    // (grille défilée) ne doit pas geler l'extraction — on tente de la
+    // compléter tant qu'elle ne paraît pas entière (advComplet).
+    lireAdvDirect(p);
+    if (!force && advComplet(p)) return p.adv;
     const boutons = [];
     try {
       for (const el of document.querySelectorAll('button, [role="button"], [role="tab"], [class*="btn"], [class*="tab"], a')) {
-        const t = (el.textContent || '').trim();
-        if (t && t.length < 40
+        const t = ((el.textContent || '') + ' ' + (el.getAttribute('aria-label') || '') + ' '
+          + (el.getAttribute('title') || '')).trim();
+        if (t && t.length < 60
           && /adversaire|advers|opponent|son plateau|sa grille|son parcours/i.test(t)) boutons.push(el);
       }
     } catch (e) { return p.adv; }
@@ -1146,22 +1263,72 @@
     advAfficheJusqua = Date.now() + 6000;
     try {
       for (const el of boutons.slice(0, 4)) {
-        try { el.click(); } catch (e) { continue; }
-        // Le panneau adverse peut s'animer avant d'afficher ses grilles :
-        // on relit plusieurs fois après le clic.
-        for (let t = 0; t < 4; t++) {
-          await new Promise(r => setTimeout(r, 300));
-          const adv = lireAdvDirect(p);
-          if (adv) {
-            try { el.click(); } catch (e) {} // bascule en arrière si c'est un toggle
-            return adv;
+        let bascule = false;
+        try { el.click(); bascule = true; } catch (e) { continue; }
+        try {
+          // Le panneau adverse peut s'animer AVANT d'afficher toutes ses
+          // lignes : on relit plusieurs fois et on FUSIONNE les lectures
+          // partielles au lieu de retourner dès la première lecture réussie
+          // (qui pouvait ne porter que les 2 dernières lignes d'une grille
+          // défilée).
+          for (let t = 0; t < 5; t++) {
+            await new Promise(r => setTimeout(r, 300));
+            const avant = p.adv ? p.adv.map(a => ({ word: a.word, result: a.result })) : null;
+            const adv = lireAdvDirect(p);
+            if (p.adv && avant) {
+              const f = fusionnerAdv(avant, p.adv);
+              if (f && f.length > p.adv.length) {
+                p.adv = f;
+                log(`🧩 Lectures adverses partielles fusionnées : ${p.adv.map(a => a.word).join(' · ')}`);
+              }
+            }
+            if (adv && advComplet(p)) break;
           }
+        } finally {
+          // RECLIC systématique vers la vue du joueur, MÊME si la lecture a
+          // échoué — sans lui, l'écran restait sur l'adversaire (demande
+          // utilisateur explicite : « cliquer automatiquement sur
+          // l'adversaire, puis recliquer sur nous »).
+          if (bascule) { try { el.click(); } catch (e) {} }
         }
+        if (!force && advComplet(p)) return p.adv;
       }
       return p.adv;
     } finally {
       extractionAdv = false;
     }
+  }
+
+  // ANALYSE COMPARATIVE À LA DEMANDE (bouton « Comparer l'adversaire ») : au
+  // lieu de deviner QUAND extraire le plateau adverse (heuristique fragile :
+  // l'écran de fin bouge, l'utilisateur switch manuellement, le panneau se
+  // refermait…), l'utilisateur clique QUAND IL VEUT — en général une fois le
+  // duel fini, pendant que l'écran de résultat affiche encore les grilles.
+  // Le clic arme la pause anti-lecture (extractionAdv), force l'extraction
+  // (fusion sans écrasement), puis ouvre/rafraîchit le panneau express avec
+  // la comparaison. Le jeu de base (solo) reste inchangé.
+  async function analyserComparative() {
+    const p = partieFinie;
+    if (!p || extractionAdv) return null;
+    log('⚔ Analyse comparative : extraction du parcours de l\'adversaire…');
+    const btn = document.getElementById('tr-lanceur-comp');
+    const txt = btn && btn.querySelector('.tr-txt');
+    const lbl = txt ? txt.textContent : null;
+    if (txt) txt.textContent = 'Extraction…';
+    let adv = null;
+    try {
+      adv = await extraireAdversaire(p, true);
+    } finally {
+      if (txt) { if (lbl) txt.textContent = lbl; }
+      mettreAJourLanceur(true);
+    }
+    // On montre le résultat TOUT DE SUITE : le panneau express s'ouvre (ou se
+    // rafraîchit s'il était déjà ouvert) avec la comparaison à jour.
+    if (!overlayOuvert) {
+      if (miniOuvert && miniEl) rendreMini(++miniToken);
+      else basculerMini();
+    }
+    return adv;
   }
 
   function readGrid() {
@@ -1209,8 +1376,14 @@
     if (lu && lu.startLetter && lu.attempts.length) {
       const cleLu = lu.k + lu.startLetter;
       if (!mancheBuf || mancheBuf.cle !== cleLu) {
+        // PAS de fermerMini() ici non plus : après finalisation mancheBuf
+        // est null, et le switch manuel de l'utilisateur vers la vue
+        // adversaire (même clé k+lettre en duel) recrée un tampon — fermer
+        // le panneau à ce moment fermait l'express PENDANT la lecture des
+        // mots adverses (« le panneau se ferme tout seul dès qu'il lit les
+        // mots de l'adversaire »). Le panneau ne se ferme plus que sur
+        // action de l'utilisateur ; il est rafraîchi à chaque finalisation.
         mancheBuf = { cle: cleLu, k: lu.k, lettre: lu.startLetter, attempts: [] };
-        if (miniOuvert) fermerMini();
       }
       // Résistance aux lectures éphémères du MAUVAIS plateau (duel : entre
       // deux saisies aucune ligne active n'existe et le plateau adverse peut
@@ -1271,7 +1444,12 @@
         } else if (perimeJoueur || perimeAdv || perimeVerte) {
           mancheBuf.attempts = [];
           mancheBuf.adv = null;
-          if (miniOuvert) fermerMini();
+          // PAS de fermerMini() ici : ce tampon jeté correspond souvent à la
+          // relecture de l'écran de fin / du plateau adverse APRÈS
+          // finalisation (switch manuel de l'utilisateur) — fermer le panneau
+          // express à ce moment était le bug « le panneau se ferme tout seul
+          // dès qu'il lit les mots de l'adversaire ». La revue affichée reste
+          // valide, on la laisse à l'écran.
           // Le tampon jeté, la lecture COURANTE (lu) peut être le plateau
           // ADVERSE de la manche précédente : finaliser sur elle dès CE poll
           // fabrique une revue fantôme (« premier mot inventé », mot gagnant
@@ -1286,7 +1464,9 @@
           // on le jette au lieu de le laisser contaminer la finalisation
           // suivante (reconstitution de victoire comprise).
           mancheBuf = null;
-          if (miniOuvert) fermerMini();
+          // PAS de fermerMini() ici non plus : même cause — ce jet suit une
+          // relecture de fin de manche déjà finalisée, pas une action de
+          // l'utilisateur. Le panneau ouvert doit rester ouvert.
           // Même prudence : la lecture courante appartient à une AUTRE
           // partie, on ne finalise pas dessus dès ce poll.
           return;
@@ -1299,6 +1479,13 @@
         // discussion. Une seule lecture duel pendant la manche suffit à
         // verrouiller le mode pour toute la finalisation.
         if (lu.adversaire || (lu.advAttempts && lu.advAttempts.length)) mancheBuf.duel = true;
+        // Drapeau « manche jouée en direct » : le tampon a GROW au fil des
+        // polls (essais absorbés progressivement) — c'est la preuve que la
+        // source est le vrai plateau du joueur, pas une relecture fantôme
+        // d'un vieil écran recréant un tampon d'un seul coup.
+        if (mancheBuf.attempts.length > 0 && lu.attempts.length > mancheBuf.attempts.length) {
+          mancheBuf.live = true;
+        }
         mancheBuf.attempts = lu.attempts.map(a => ({ word: a.word, result: a.result }));
         if (lu.advAttempts && lu.advAttempts.length) {
           mancheBuf.adv = lu.advAttempts.map(a => ({ word: a.word, result: a.result }));
@@ -1324,6 +1511,23 @@
     let solution = null;
     let parAdversaire = false;
     if (derniere.result.every(r => r === 1)) solution = derniere.word;
+    // CONTRADICTION « ligne verte » vs révélation « Le mot était X » (constat
+    // sonde « fourneaux » : duel 9 lettres, l'écran de fin donnait la
+    // dernière ligne jouée en VERT alors que le joueur n'avait PAS trouvé —
+    // artefact de rendu du récap — et la page révélait le VRAI mot). La
+    // révélation explicite d'un mot DIFFÉRENT de la ligne verte l'emporte :
+    // la ligne verte est un artefact, le joueur n'a pas trouvé, la manche
+    // est PERDUE (l'adversaire a trouvé avant). Sur un GAIN, la révélation
+    // et la ligne verte portent le MÊME mot — aucune contradiction, aucun
+    // changement.
+    if (solution) {
+      const rev = motRevelePage();
+      if (rev && rev !== normaliserMot(solution)) {
+        solution = rev;
+        parAdversaire = true;
+        log(`⚠️ Ligne « verte » « ${derniere.word} » contredite par la révélation « le mot était ${rev} » — artefact de l'écran de fin, manche perdue`);
+      }
+    }
     if (!solution && lu && lu.adversaire) {
       solution = motVertAdversaire(lu.adversaire, source.k, source.lettre);
       parAdversaire = !!solution;
@@ -1375,11 +1579,21 @@
     // essai tout vert sur une DÉFAITE est le bug observé (« il a inventé un
     // mot »). On exige donc, en duel, une victoire EXPLICITE ; en solo
     // (pas de discussion), la détection générique reste valable.
-    const enDuel = !!(lu && lu.adversaire) || !!(mancheBuf && (mancheBuf.adv || mancheBuf.duel));
-    // VERDICT PAR SCORES : « PSEUDO - X/6 » de l'écran de fin — seule source
-    // fiable en duel (« Le mot était… » s'affiche AUSSI sur les gains, et
+    // VERDICT PAR SCORES : « PSEUDO - X/6 » de l'écran de fin — utile en
+    // DÉPIT de tout (« Le mot était… » s'affiche AUSSI sur les gains, et
     // defaite:true + victoireFaible:true ont été observés SIMULTANÉMENT sur
     // une manche gagnée : bannière/LP/discussion empoisonnent les regex).
+    // ⚠️ LIMITE DÉCISIVE (constat utilisateur sur la manche « fourneaux ») :
+    // un score « X/6 » compte les mots JOUÉS, pas une victoire — 2 mots
+    // joués et PERDUS donnent « 2/6 », face à « 4/6 » adverse qui GAGNE.
+    // Les scores ne sont donc consultés QUE si le duel est CONFIRMÉ par des
+    // lectures adverses en direct (enDuel) : sans elles, on retombe sur les
+    // signaux texte/ligne verte + la contradiction verte/révélation (plus
+    // haut), qui a sauvé la manche « fourneaux ». Et même en duel confirmé,
+    // un verdict favorable par scores ne crée pas de victoire ex nihilo :
+    // il n'autorise la reconstitution du dernier mot que faute de mieux
+    // (grille illisible), jamais contre une ligne verte adverse lisible.
+    const enDuel = !!(lu && lu.adversaire) || !!(mancheBuf && (mancheBuf.adv || mancheBuf.duel));
     const vScore = enDuel
       ? verdictScores(source.attempts.length, mancheBuf && mancheBuf.adv ? mancheBuf.adv.length : 0)
       : { gagne: null, joueur: null, adv: null, lignes: [] };
@@ -1409,7 +1623,9 @@
         // vu par le polling — la vue bascule sur l'écran de fin dès le mot
         // gagnant posé) ÉTAIT la solution. On autorise la reconstitution
         // même si la page dit aussi « défaite/perdu » ailleurs (coexistence
-        // observée sur un GAIN).
+        // observée sur un GAIN). Le critère par scores n'est atteint qu'en
+        // duel CONFIRMÉ (enDuel) — voir la limite « X/6 = mots joués » plus
+        // haut : sans lectures adverses en direct, jamais.
         preuveVictoire = true;
         log('🎯 Fin de manche sans ligne verte adverse : le dernier mot du joueur était la solution (reconstitution autorisée)'
           + (vScore.lignes.length ? ` — scores: ${JSON.stringify(vScore.lignes)}` : ''));
@@ -1454,18 +1670,33 @@
       return;
     }
     // REVUE FANTÔME (le « premier mot inventé » + « mot gagnant ajouté alors
-    // que j'ai perdu ») : la source est le PLATEAU ADVERSE de la manche
-    // précédente relu après finalisation — même clé (les deux joueurs
-    // cherchent le même mot), dernière ligne toute verte = solution. Sans ce
-    // garde, le tampon empoisonné devient une revue complète inventée.
-    if (rp0 && rp0.k === source.k && rp0.lettre === source.lettre) {
-      const fantome = relit(source.attempts, rp0.adv)
-        || (!rp0.trouve && !rp0.adv
+    // que j'ai perdu » + « ça load certains mots de l'adversaire et pas les
+    // miens ») : la source est le PLATEAU (joueur OU adverse) d'une manche
+    // DÉJÀ finalisée relu après coup — même clé (en duel, les deux joueurs
+    // cherchent le même mot). On balaie TOUTES les revues récentes, pas
+    // seulement la dernière : une nouvelle manche peut se finaliser pendant
+    // que l'écran montre encore le plateau adverse d'une manche antérieure
+    // (switch manuel de l'utilisateur en fin de match) — le garde restreint
+    // à revues[0] laissait alors passer une revue fantôme complète.
+    const mancheVivante = !!(buf && buf === source && buf.live);
+    for (const rp of revues) {
+      if (rp.k !== source.k || rp.lettre !== source.lettre) continue;
+      const relitJoueur = relitLarge(source.attempts, rp.attempts);
+      // Condition « verte == solution d'une manche perdue sans adv extraite »
+      // : elle n'a de sens que pour une relecture d'un vieil écran — si le
+      // tampon a grandi EN DIRECT pendant cette manche (mancheVivante), la
+      // source est le vrai plateau du joueur et une victoire légitime avec le
+      // même mot qu'une manche perdue antérieure ne doit PAS être bloquée.
+      const fantome = relitLarge(source.attempts, rp.adv)
+        || relitJoueur
+        || (!mancheVivante && !rp.trouve && !rp.adv
           && derniere.result.length && derniere.result.every(r => r === 1)
-          && derniere.word === rp0.solution
-          && !relit(source.attempts, rp0.attempts));
+          && derniere.word === rp.solution);
       if (fantome) {
-        log('\ud83d\udc7b Relecture du plateau adverse écartée (revue fantôme évitée)');
+        // Libellé clarifié : ce cas couvre la relecture NORMALE de l'écran
+        // de fin (ou du plateau adverse au switch manuel) après
+        // finalisation — comportement attendu, pas une anomalie.
+        log('👻 Fin de manche déjà enregistrée — relecture de l\'écran de fin ignorée, revue conservée telle quelle');
         mancheBuf = null;
         return;
       }
@@ -1489,8 +1720,9 @@
       // « TROUVÉ » ≠ « GAGNÉ » sans verdict de scores : on n'abaisse le
       // statut que si la page annonce une défaite sans AUCUNE trace de
       // victoire. MAIS sur un gain, defaite:true peut coexister avec
-      // victoireFaible:true — quand les scores disent GAGNÉ, on ignore
-      // ces regex (source primaire = scores).
+      // victoireFaible:true — quand les scores (duel CONFIRMÉ seulement,
+      // cf. « X/6 = mots joués » plus haut) disent GAGNÉ, on ignore ces
+      // regex (source primaire = scores).
       try {
         const t = (document.body.innerText || '').toLowerCase();
         if (RE_DEFAITE.test(t) && !RE_VICTOIRE.test(t)) {
@@ -1503,7 +1735,7 @@
       k: source.k, lettre: source.lettre,
       attempts: source.attempts.map(a => ({ word: a.word, result: a.result })),
       adv: mancheBuf && mancheBuf.adv ? mancheBuf.adv.map(a => ({ word: a.word, result: a.result })) : null,
-      solution, signature, trouve, analyses: new Map()
+      solution, signature, trouve, duel: enDuel, analyses: new Map()
     };
     if (!revues.some(r => r.signature === signature)) {
       revues.unshift(nouvelle);
@@ -1528,6 +1760,11 @@
         + ` · innerText: ${JSON.stringify(sig.innerText)} · textContent: ${JSON.stringify(sig.textContent)}`);
     } catch (e) {}
     mettreAJourLanceur(true);
+    // Panneau express OUVERT : on le RAFRAÎCHIT avec la revue à jour (verdict
+    // duels compris) au lieu de le fermer — l'utilisateur le consultait
+    // peut-être à l'instant ; le fermer était le bug « le panneau se ferme
+    // tout seul ».
+    if (miniOuvert && miniEl) { try { rendreMini(++miniToken); } catch (e) {} }
     // DRAFT adverse : aucun essai adverse capté en direct ? On tente
     // l'extraction sur l'écran de fin (bouton « Adversaire »), puis on
     // rafraîchit le panneau express s'il est ouvert pour la comparaison.
@@ -1938,7 +2175,15 @@
   /* ---- v0.6.9 : panneau latéral pleine hauteur — la revue complète, compressée ---- */
   .tr-lanceur-mini{margin-top:8px}
   .tr-lanceur-mini .tr-ico{background:radial-gradient(circle,#e879f9,#8b5cf6)}
-  .tr-mini{position:fixed;left:0;top:0;bottom:0;z-index:999985;width:min(470px,44vw);display:flex;flex-direction:column;
+  /* v0.6.19 — bouton « Comparer l'adversaire » (duel, à la demande) : icône
+     ambre pour le distinguer de la Revue (violet) et de l'Express (magenta). */
+  .tr-lanceur-comp .tr-ico{background:radial-gradient(circle,#fbbf24,#f59e0b)}
+  /* z-index 999998 : au-dessus de tout l'habillage du JEU (écrans de fin,
+     overlays de résultat — l'ancien 999985 laissait l'overlay de fin du jeu
+     recouvrir le panneau : invisible, sauf quand F12 reflowait la page et
+     changait l'empilement), juste sous notre revue complète (.tr-overlay,
+     999999 — le bouton « plein écran » ferme le panneau avant de l'ouvrir). */
+  .tr-mini{position:fixed;left:0;top:0;bottom:0;z-index:999998;width:min(470px,44vw);display:flex;flex-direction:column;
     background:rgba(11,14,26,.96);backdrop-filter:blur(10px);color:#eaf2ff;
     font:13px/1.45 system-ui,sans-serif;border-right:1px solid rgba(139,92,246,.35);border-radius:0;
     box-shadow:12px 0 44px rgba(0,0,0,.45);animation:tr-slide .28s ease;overflow:hidden}
@@ -2156,6 +2401,11 @@
     }
     const mini = document.getElementById('tr-lanceur-mini');
     if (mini) mini.classList.toggle('tr-pret', !!pret);
+    // Bouton « Comparer l'adversaire » : visible UNIQUEMENT quand la dernière
+    // manche finalisée est un duel — en solo il ne sert à rien (et il
+    // encombrerait l'interface).
+    const comp = document.getElementById('tr-lanceur-comp');
+    if (comp) comp.style.display = (partieFinie && partieFinie.duel) ? 'flex' : 'none';
   }
 
   function ouvrirOverlay() {
@@ -2951,7 +3201,7 @@
     aFreq: (w) => (freq ? freq.has(w) : false),
     precisionCoup,
     basculerMini, miniEtat: () => ({ ouvert: miniOuvert, chargement: chargementMini, idx: miniIdx }),
-    extraireAdversaire, detecterVictoire, htmlCompar, htmlTuilesAdv,
+    extraireAdversaire, detecterVictoire, htmlCompar, htmlTuilesAdv, advComplet, fusionnerAdv, analyserComparative,
     estPlateauJoueur, lireAdvDirect, victoireExpliciteDuel, signauxFin, relit,
     lireGrilleDuel, motVertAdversaire, trouverSolutionDOM, choisirPlateauJoueur, lireGrillePlateau, completerTampon,
     injecter(mots, sols, frq) {
@@ -3044,6 +3294,7 @@
       b.style.top = '52px';
       b.style.left = 'auto';
       b.style.right = '10px';
+      positionnerBoutonCompar();
       return;
     }
     const main = document.getElementById('tr-lanceur');
@@ -3053,12 +3304,69 @@
     b.style.top = Math.round(r.bottom + 8) + 'px';
     b.style.left = 'auto';
     b.style.right = '14px';
+    positionnerBoutonCompar();
+  }
+
+  // Bouton « Comparer l'adversaire » : vit SOUS le bouton Express (et suit
+  // leurs déplacements). Visible seulement en duel (mettreAJourLanceur).
+  function creerBoutonCompar() {
+    const lbl = estMobile() ? 'Comparer' : 'Comparer l\'adversaire';
+    let c = document.getElementById('tr-lanceur-comp');
+    if (!c) {
+      c = document.createElement('div');
+      c.className = 'tr-lanceur tr-lanceur-comp';
+      c.id = 'tr-lanceur-comp';
+      c.style.display = 'none';
+      c.innerHTML = `<span class="tr-ico"></span><span class="tr-txt">${lbl}</span><span class="tr-pastille">·</span>`;
+      c.onclick = () => {
+        if (Date.now() - dernierDragFini < 250) return;
+        if (!partieFinie) {
+          c.querySelector('.tr-txt').textContent = 'Termine une manche d\'abord 🙄';
+          setTimeout(() => { const s = c.querySelector('.tr-txt'); if (s) s.textContent = lbl; }, 1800);
+          return;
+        }
+        analyserComparative();
+      };
+      document.body.appendChild(c);
+    } else {
+      const t = c.querySelector('.tr-txt');
+      if (t && (t.textContent === 'Comparer l\'adversaire' || t.textContent === 'Comparer') && t.textContent !== lbl) t.textContent = lbl;
+    }
+    positionnerBoutonCompar();
+  }
+
+  function positionnerBoutonCompar() {
+    const c = document.getElementById('tr-lanceur-comp');
+    if (!c) return;
+    if (estMobile()) {
+      c.style.top = '94px';
+      c.style.left = 'auto';
+      c.style.right = '10px';
+      return;
+    }
+    const mini = document.getElementById('tr-lanceur-mini');
+    if (mini) {
+      const rm = mini.getBoundingClientRect();
+      if (rm.width > 10) {
+        c.style.top = Math.round(rm.bottom + 8) + 'px';
+        c.style.left = 'auto';
+        c.style.right = '14px';
+        return;
+      }
+    }
+    const main = document.getElementById('tr-lanceur');
+    if (!main) return;
+    const r = main.getBoundingClientRect();
+    if (r.width < 10) return;
+    c.style.top = Math.round(r.bottom + 8) + 'px';
+    c.style.left = 'auto';
+    c.style.right = '14px';
   }
 
   function creerLanceur() {
     try {
       const existant = document.getElementById('tr-lanceur');
-      if (existant) { positionnerLanceur(existant); creerBoutonMini(); return; }
+      if (existant) { positionnerLanceur(existant); creerBoutonMini(); creerBoutonCompar(); return; }
       if (!document.body) return;
       const lanceur = document.createElement('div');
       lanceur.className = 'tr-lanceur';
@@ -3082,6 +3390,7 @@
       document.body.appendChild(lanceur);
       positionnerLanceur(lanceur);
       creerBoutonMini();
+      creerBoutonCompar();
       mettreAJourLanceur(!!partieFinie);
       log(`boutons créés (mobile=${estMobile()})`);
     } catch (e) { log('⚠️ création des boutons:', e); }
