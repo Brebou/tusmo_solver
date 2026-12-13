@@ -51,7 +51,7 @@ function mulberry32(seed) {
 }
 
 function parseArgs(argv) {
-  const args = { list: 'coeur', solList: null, n: 200, algos: 'current,eatt,openers1-eatt', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, out: null, bits: 12, freq: true, trace: false, freqBias: null, biasOpen: 0.01, biasMid: 0.1, biasSched: null, biasEnd: null, priorAlpha: 0.5, priorMix: 0.5, warmup: 15 };
+  const args = { list: 'coeur', solList: null, n: 200, algos: 'current,eatt,openers1-eatt', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, out: null, bits: 12, freq: true, trace: false, freqBias: null, biasOpen: 0.01, biasMid: 0.1, biasSched: null, biasEnd: null, priorAlpha: 0.5, priorMix: 0.5, priorMode: 'rank', openers: null, warmup: 15 };
   for (let i = 2; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === '--list') args.list = argv[++i];
@@ -74,6 +74,7 @@ function parseArgs(argv) {
     else if (flag === '--bias-end') args.biasEnd = argv[++i];     // "B:N" — biais B quand restants <= N
     else if (flag === '--prior-alpha') args.priorAlpha = parseFloat(argv[++i]);
     else if (flag === '--prior-mix') args.priorMix = parseFloat(argv[++i]); // λ du prior probabiliste (0 = uniforme)
+    else if (flag === '--prior-mode') args.priorMode = argv[++i]; // 'rank' (défaut) | 'counts' — cf. tools/fit_prior.py
     else if (flag === '--openers') args.openers = argv[++i]; // table d'ouvreurs alternative (défaut data/ouvreurs.json)
     else if (flag === '--warmup') args.warmup = parseInt(argv[++i], 10);
     else if (flag === '--limit') args.limit = parseInt(argv[++i], 10); // sous-ensemble du fichier --solutions
@@ -302,9 +303,33 @@ function biaisDeFreq(attemptsLeft, nbRemaining) {
 // alpha = 1 → Zipf pur. Mots absents de la liste : rang de substitution.
 const RANG_INCONNU = 60000;
 
-function poidsPrior(freq, mot, alpha) {
-  const r = freq ? (freq.get(mot) ?? RANG_INCONNU) : 1;
+// Poids du prior : mode 'rank' (1/rang^α — écrase l'information, deux mots
+// voisins en rang peuvent avoir des counts très différents) ou 'counts'
+// (count BRUT^α — le fit MLE sur 2139 tirages réels donne α≈0.3, λ≈0.94 et
+// bat le modèle rang de 688 nats, cf. tools/fit_prior.py).
+function poidsPrior(freq, mot, alpha, mode) {
+  if (!freq) return 1;
+  if (mode === 'counts') {
+    const c = freq.get(mot) ?? 0;
+    return Math.pow(c, alpha); // c = 0 → poids nul (le mix uniforme couvre)
+  }
+  const r = freq.get(mot) ?? RANG_INCONNU;
   return 1 / Math.pow(r, alpha);
+}
+
+// Map mot → count brut (fr_freq_complet.txt « mot count »).
+function chargerCounts() {
+  const chemin = path.join(RACINE, 'data', 'fr_freq_complet.txt');
+  if (!fs.existsSync(chemin)) return null;
+  const counts = new Map();
+  fs.readFileSync(chemin, 'utf8').split(/\r?\n/).forEach(ligne => {
+    const p = ligne.split(' ');
+    if (p.length >= 2 && p[0] && !counts.has(p[0])) {
+      const c = parseFloat(p[1]);
+      if (!Number.isNaN(c)) counts.set(p[0], c);
+    }
+  });
+  return counts;
 }
 
 function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99, cfg = {}) {
@@ -323,7 +348,9 @@ function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99, c
   //   priorMix = λ ∈ [0,1] : π_s = (1−λ)/N + λ·w_s/Σw — 0 redonne l'uniforme.
   const priorMix = cfg.priorProba ? (cfg.priorMix ?? 1) : 0;
   const alphaProba = cfg.priorProba ? (cfg.priorAlpha ?? 1) : 0;
-  const useProba = cfg.priorProba && freq && priorMix > 0;
+  const modeProba = cfg.priorMode === 'counts' ? 'counts' : 'rank';
+  const mapProba = modeProba === 'counts' && cfg.countsMap ? cfg.countsMap : freq;
+  const useProba = cfg.priorProba && mapProba && priorMix > 0;
   const W = prefiltrer(pool, remaining, k, maxPairs);
   const nClasses = 3 ** k;
   const classes = new Int32Array(nClasses);
@@ -373,15 +400,15 @@ function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99, c
   let pi = null, aPi = null, piMot = null;
   if (useProba) {
     let somme = 0;
-    for (const s of remaining) somme += poidsPrior(freq, s.w, alphaProba);
+    for (const s of remaining) somme += poidsPrior(mapProba, s.w, alphaProba, modeProba);
     if (somme <= 0) {
-      pi = null; // freq inexploitable → repli silencieux sur l'uniforme
+      pi = null; // map inexploitable → repli silencieux sur l'uniforme
     } else {
       pi = new Float64Array(remaining.length);
       aPi = new Float64Array(remaining.length);
       piMot = new Map();
       for (let i = 0; i < remaining.length; i++) {
-        const w = poidsPrior(freq, remaining[i].w, alphaProba);
+        const w = poidsPrior(mapProba, remaining[i].w, alphaProba, modeProba);
         const p = (1 - priorMix) / N + priorMix * (w / somme);
         pi[i] = p;
         aPi[i] = p > 0 ? p * Math.log2(p) : 0;
@@ -541,8 +568,8 @@ const STRATEGIES = {
     // E = 1 + Σ_c P_c·(1 + H_c/bits) − π_m, avec H_c = entropie du prior dans
     // la classe c (cf. eattWord). priorMix = λ (part du prior, 0 = uniforme).
     cfg: { priorProba: true },
-    pick: ({ pool, remaining, attemptsLeft, k, maxPairs, bits, freq, algoCfg, priorAlpha, priorMix }) =>
-      eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, { ...algoCfg, priorAlpha, priorMix }),
+    pick: ({ pool, remaining, attemptsLeft, k, maxPairs, bits, freq, algoCfg, priorAlpha, priorMix, priorMode, countsMap }) =>
+      eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, { ...algoCfg, priorAlpha, priorMix, priorMode, countsMap }),
   },
   'eatt-prior': {
     // eatt avec prior bayésien de fréquence sur les candidats restants.
@@ -572,7 +599,7 @@ const STRATEGIES = {
     // PRODUCTION candidate : ouvreurs précalculés aux coups 1-2, eatt
     // probabiliste ensuite (cf. eatt-proba).
     cfg: { priorProba: true },
-    pick: ({ pool, remaining, attempts, attemptsLeft, k, maxPairs, bits, freq, algoCfg, lettre, dernierCode, priorAlpha, priorMix }) => {
+    pick: ({ pool, remaining, attempts, attemptsLeft, k, maxPairs, bits, freq, algoCfg, lettre, dernierCode, priorAlpha, priorMix, priorMode, countsMap }) => {
       if (attempts.length === 0) {
         const w1 = motDeTable(TABLE_OUVREURS, k, lettre, pool);
         if (w1) return w1;
@@ -582,7 +609,7 @@ const STRATEGIES = {
         const w2 = motDeClasse(TABLE_OUVREURS, k, lettre, dernierCode, pool);
         if (w2) return w2;
       }
-      return eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, { ...algoCfg, priorAlpha, priorMix });
+      return eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, { ...algoCfg, priorAlpha, priorMix, priorMode, countsMap });
     },
   },
   'openers1only-eatt': {
@@ -738,7 +765,8 @@ async function main() {
 
   const freq = chargerFreq(args.freq, args.freqFile);
   if (freq) console.error(`Fréquences : ${freq.size} mots (départage des quasi-ex æquo)`);
-  const opts = { maxPairs: args.maxPairs, bits: args.bits, freq, priorAlpha: args.priorAlpha, priorMix: args.priorMix };
+  const countsMap = chargerCounts();
+  const opts = { maxPairs: args.maxPairs, bits: args.bits, freq, priorAlpha: args.priorAlpha, priorMix: args.priorMix, priorMode: args.priorMode, countsMap };
   FREQ_BIAS = args.freqBias;
   BIAS_OPEN = args.biasOpen;
   BIAS_MID = args.biasMid;

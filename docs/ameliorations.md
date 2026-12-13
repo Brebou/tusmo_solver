@@ -372,3 +372,48 @@ régression nette. La loi de tirage réelle de Tusmo n'étant connue que par
 significatif contre une régression démontrée sur l'hypothèse uniforme ne se
 justifie pas. **Décision : data/ouvreurs.json inchangé** ; l'option reste
 disponible dans l'outil.
+
+### Phase I-ter — Prior sur COUNTS bruts (et non les rangs) : ouvreurs recalculés et ADOPTÉS
+
+**Le point clé** : `fr_freq_complet.txt` contient les counts bruts (« etre
+803855172 »), mais tout le pipeline n'en gardait que le RANG — et le prior
+utilisait 1/rang^α, ce qui écrase l'information (deux mots voisins en rang
+peuvent avoir des counts très différents ; la queue de distribution est
+compressée).
+
+**Fit par vraisemblance maximale** (`tools/fit_prior.py`, 2 139 tirages,
+modèle P(s) = (1−λ)/N + λ·w_s/Σw) :
+
+| Modèle | (α*, λ*) | logL |
+|---|---|---|
+| Uniforme pur | — | −27 344 |
+| Zipf RANG (l'ancien) | α=0.65, λ=1.0 | −25 585 |
+| Zipf **COUNTS** | α=0.30, λ=0.935 | **−24 897** |
+
+Le modèle counts bat le modèle rang de **688 nats** (+0.32 nat/tirage) — la
+loi de tirage réelle est nettement mieux expliquée par les counts bruts, et
+l'hypothèse uniforme est rejetée sans ambiguïté.
+
+**Ouvreurs recalculés** (`openers.mjs --prior-mode counts --prior-alpha 0.25
+--prior-mix 0.935 → data/ouvreurs.json`) : entropie pondérée P_c = Σ π_s pour
+le 1er mot, prior renormalisé dans la classe pour le 2ᵉ. 109 entrées changent
+(60 nouveaux mots d'ouverture, ex. 5b « baies » → « braie », 5f « faire » →
+« fraie »). Le drift de régénération (18 entrées, table λ=0) est neutre
+(2.638 = production) : le gain vient bien du prior.
+
+| Table d'ouverture (counts) | coups moy. (1 841 réels) |
+|---|---|
+| α=0.05 / 0.1 / 0.15 | 2.625 / 2.621 / 2.621 |
+| **α=0.25 λ=0.935 (adoptée)** | **2.619** |
+| α=0.2 (λ 0.9 / 0.935 / 0.97) | 2.622 / 2.620 / 2.620 |
+| α=0.3 / 0.4 | 2.626 / 2.638 |
+| Production ancienne (uniforme) | 2.638 |
+
+**Validation** : apparié 192 vs 159 parties (z = 1.76, p ≈ 0.08), cohérent
+sur les deux moitiés du tirage (77-58 et 115-101) ; plateau stable α ∈
+[0.1, 0.25] ; 3 victoires en 1 coup (vs 1) ; décisions plus rapides
+(4.9 vs 5.3 ms). Contre-vérification : sur solutions uniformes l'ancienne
+table reste meilleure (2.840 vs 2.900) — risque accepté car le fit MLE rejette
+fortement l'uniformité (688 nats). Endgame inchangé (le mode counts en fin de
+partie reste neutre : 2.640). **Le gain est ≈ 0.019 coup/manche, soit ~35
+coups économisés sur 1 841 manches.**

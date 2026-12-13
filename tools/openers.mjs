@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 const RACINE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function parseArgs(argv) {
-  const args = { budget: 3000000, classes: 10, out: path.join(RACINE, 'data', 'ouvreurs.json'), priorMix: 0, priorAlpha: 1 };
+  const args = { budget: 3000000, classes: 10, out: path.join(RACINE, 'data', 'ouvreurs.json'), priorMix: 0, priorAlpha: 1, priorMode: 'rank' };
   for (let i = 2; i < argv.length; i++) {
     if (argv[i] === '--budget') args.budget = parseInt(argv[++i], 10);
     else if (argv[i] === '--classes') args.classes = parseInt(argv[++i], 10);
@@ -28,6 +28,7 @@ function parseArgs(argv) {
     // historique) ; --prior-alpha = exposant Zipf du poids 1/rang^α.
     else if (argv[i] === '--prior-mix') args.priorMix = parseFloat(argv[++i]);
     else if (argv[i] === '--prior-alpha') args.priorAlpha = parseFloat(argv[++i]);
+    else if (argv[i] === '--prior-mode') args.priorMode = argv[++i]; // 'rank' (défaut) | 'counts'
   }
   if (!(args.priorMix >= 0 && args.priorMix <= 1)) {
     console.error(`--prior-mix doit être dans [0,1] (reçu : ${args.priorMix}) — au-delà de 1 le prior devient négatif.`);
@@ -102,22 +103,33 @@ function chargerFreq() {
   return freq;
 }
 
-// Prior probabiliste : rangs de fréquence depuis fr_freq_complet.txt (la liste
-// large, cf. solveur). Rang inconnu = substitution (cf. poidsPrior du banc).
+// Prior probabiliste : rangs OU counts bruts de fr_freq_complet.txt.
+// Mode 'rank' (1/rang^α, écrase l'information) vs 'counts' (count^α) — le fit
+// MLE sur 2139 tirages réels (tools/fit_prior.py) donne counts α≈0.3 λ≈0.94,
+// meilleur que rang de 688 nats.
 const RANG_INCONNU = 60000;
-function chargerRangs() {
+function chargerFreqData() {
   const chemin = path.join(RACINE, 'data', 'fr_freq_complet.txt');
   if (!fs.existsSync(chemin)) return null;
-  const rangs = new Map();
+  const rangs = new Map(), counts = new Map();
   fs.readFileSync(chemin, 'utf8').split(/\r?\n/).forEach((ligne, i) => {
-    const mot = ligne.split(' ')[0].trim().toLowerCase();
-    if (mot && !rangs.has(mot)) rangs.set(mot, i + 1);
+    const p = ligne.split(' ');
+    const mot = (p[0] || '').trim().toLowerCase();
+    if (mot && !rangs.has(mot)) {
+      rangs.set(mot, i + 1);
+      const c = parseFloat(p[1]);
+      if (!Number.isNaN(c)) counts.set(mot, c);
+    }
   });
-  return rangs;
+  return { rangs, counts };
 }
-function poidsPrior(rangs, mot, alpha) {
-  if (!rangs) return 1;
-  const r = rangs.get(mot) ?? RANG_INCONNU;
+function poidsPrior(map, mot, alpha, mode) {
+  if (!map) return 1;
+  if (mode === 'counts') {
+    const c = map.get(mot) ?? 0;
+    return Math.pow(c, alpha); // c = 0 → poids nul (le mix uniforme couvre)
+  }
+  const r = map.get(mot) ?? RANG_INCONNU;
   return 1 / Math.pow(r, alpha);
 }
 
@@ -129,8 +141,9 @@ function charger(chemin) {
 function main() {
   const args = parseArgs(process.argv);
   const freq = chargerFreq();
-  const rangs = chargerRangs();
-  if (args.priorMix > 0 && rangs) console.error(`Prior probabiliste : mix=${args.priorMix} alpha=${args.priorAlpha} (${rangs.size} rangs)`);
+  const data = chargerFreqData();
+  const mapPrior = args.priorMode === 'counts' ? (data && data.counts) : (data && data.rangs);
+  if (args.priorMix > 0 && mapPrior) console.error(`Prior probabiliste : mode=${args.priorMode} mix=${args.priorMix} alpha=${args.priorAlpha} (${mapPrior.size} entrées)`);
   const guesses = charger(path.join(RACINE, 'data', 'mots_tusmo_coeur.txt'));
   const sols = new Set(charger(path.join(RACINE, 'data', 'mots_solutions_coeur.txt')).map(m => m.w));
 
@@ -165,14 +178,14 @@ function main() {
       // Prior π sur les candidats : mélange uniforme + Zipf de fréquence.
       // λ = 0 → π uniforme → entropie identique au comportement historique.
       let pi = null, piParMot = null;
-      if (args.priorMix > 0 && rangs) {
+      if (args.priorMix > 0 && mapPrior) {
         let somme = 0;
-        for (const s of cand) somme += poidsPrior(rangs, s.w, args.priorAlpha);
+        for (const s of cand) somme += poidsPrior(mapPrior, s.w, args.priorAlpha, args.priorMode);
         if (somme > 0) {
           pi = new Float64Array(cand.length);
           piParMot = new Map();
           for (let i = 0; i < cand.length; i++) {
-            pi[i] = (1 - args.priorMix) / cand.length + args.priorMix * poidsPrior(rangs, cand[i].w, args.priorAlpha) / somme;
+            pi[i] = (1 - args.priorMix) / cand.length + args.priorMix * poidsPrior(mapPrior, cand[i].w, args.priorAlpha, args.priorMode) / somme;
             piParMot.set(cand[i].w, pi[i]);
           }
         }
