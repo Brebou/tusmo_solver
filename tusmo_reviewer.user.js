@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.20-reviewer
+// @version      0.6.21-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -21,7 +21,7 @@
   // ligne, le userscript n'est pas chargé (mauvaise version, install
   // périmée) ; avec cette ligne mais rien après, le DOM est illisible.
   try {
-    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.20-reviewer';
+    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.21-reviewer';
     console.warn('[TR-SONDE] Reviewer ' + v + ' chargé — ' + (typeof location !== 'undefined' ? location.href : ''));
   } catch (e) {}
 
@@ -1335,6 +1335,19 @@
       if (txt) { if (lbl) txt.textContent = lbl; }
       mettreAJourLanceur(true);
     }
+    if (!adv || !adv.length) {
+      // tusmo.xyz/ranked : l'écran de fin classé n'expose AUCUN onglet
+      // adversaire (sonde : TUSMO, ?, 🙂+, 0 LP, 25, Rejouer, Revanche,
+      // scores… seulement) — l'extraction ne peut rien donner. On le dit
+      // au lieu de laisser croire que le bouton « ne fait rien ».
+      log('⚔ Aucun parcours adverse accessible sur cet écran de fin (aucun onglet/bouton adversaire trouvé) — la comparaison restera vide');
+      if (txt && lbl) {
+        txt.textContent = 'Rien à extraire';
+        setTimeout(() => {
+          try { txt.textContent = lbl; mettreAJourLanceur(true); } catch (e) {}
+        }, 2500);
+      }
+    }
     // On montre le résultat TOUT DE SUITE : le panneau express s'ouvre (ou se
     // rafraîchit s'il était déjà ouvert) avec la comparaison à jour.
     if (!overlayOuvert) {
@@ -1631,7 +1644,8 @@
     if (enDuel) {
       try { preuveVictoire = victoireExpliciteDuel(); } catch (e) { preuveVictoire = false; }
       if (!preuveVictoire && !victoireAdverseAnnoncee
-        && (advEtat === 0 || (vScore.gagne === true && advEtat !== 1))) {
+        && (advEtat === 0 || (vScore.gagne === true && vScore.joueur != null
+          && vScore.joueur > source.attempts.length && advEtat !== 1))) {
         // Manche finie SANS aucune ligne verte adverse lisible et SANS
         // verdict de scores défavorable : le dernier essai du joueur (jamais
         // vu par le polling — la vue bascule sur l'écran de fin dès le mot
@@ -1639,7 +1653,15 @@
         // même si la page dit aussi « défaite/perdu » ailleurs (coexistence
         // observée sur un GAIN). Le critère par scores n'est atteint qu'en
         // duel CONFIRMÉ (enDuel) — voir la limite « X/6 = mots joués » plus
-        // haut : sans lectures adverses en direct, jamais.
+        // haut : sans lectures adverses en direct, jamais. ET il exige un
+        // mot INVISIBLE à reconstituer : si le score « TOI » ÉGALISE la
+        // longueur du tampon, TOUS les mots joués sont déjà vus et aucun
+        // n'est vert → le joueur n'a PAS trouvé (constat « declinees » :
+        // tampon [derations, deneigees] + score TOI 2/6 face à 3/6 adverse
+        // gagnant — l'ancien critère « 2 < 3 » fabriquait un « declinees »
+        // tout vert sur une DÉFAITE). S'il est STRICTEMENT supérieur, un
+        // dernier mot non vu par le polling existe bien (constat
+        // « migrateur » : tampon 2, score TOI 3 → reconstitution légitime).
         preuveVictoire = true;
         log('🎯 Fin de manche sans ligne verte adverse : le dernier mot du joueur était la solution (reconstitution autorisée)'
           + (vScore.lignes.length ? ` — scores: ${JSON.stringify(vScore.lignes)}` : ''));
@@ -1651,6 +1673,30 @@
       source.attempts.push({ word: solution, result: Array(source.k).fill(1) });
       derniere = source.attempts[source.attempts.length - 1];
       log(`🎯 Victoire détectée : dernier mot « ${derniere.word} » reconstitué (tout vert)`);
+    }
+    // COHÉRENCE SCORES ↔ TAMPON (constat « valdingue » du classé tusmo.xyz) :
+    // le joueur gagne en 3 coups (velocites, vassalite, vallonnes), switch sur
+    // le plateau adverse en fin de match, et le lecteur y lit les DERNIERS
+    // mots adverse + la ligne verte de RÉVÉLATION de la solution (même
+    // artefact que « fourneaux ») → le tampon [valdingue, vallonnes] passe
+    // pour une manche du joueur et ÉCRASE la revue complète (« il m'a retiré
+    // un mot »). Le garde-fantôme ne l'attrape pas : un seul mot commun
+    // (recouvrement ≥ 2 exigé) et la revue antérieure était GAGNÉE. Or les
+    // scores « · 3/6 / · 5/6 » (mots JOUÉS, cf. « fourneaux ») ne contiennent
+    // AUCUNE valeur égale à la longueur du tampon : un plateau terminé par
+    // une ligne verte et dont la longueur ne correspond à AUCUN score ne
+    // peut pas être celui du joueur — une vraie fin de manche verte a
+    // toujours score = nombre de mots joués (reconstitution « migrateur »
+    // comprise : le boost aligne déjà le tampon sur le score avant ce test).
+    // On ignore cet écran SANS toucher à la revue enregistrée ; si le joueur
+    // revient sur son plateau, la relecture légitime se finalisera
+    // normalement (scores cohérents cette fois).
+    if (enDuel && vScore.lignes.length === 2
+      && derniere.result.length && derniere.result.every(r => r === 1)
+      && !vScore.lignes.includes(source.attempts.length)) {
+      log(`⚔ Scores ${JSON.stringify(vScore.lignes)} incompatibles avec le plateau lu (${source.attempts.length} mot(s), fin verte) : plateau adverse relu au switch de fin de match — écran ignoré, revue conservée`);
+      mancheBuf = null;
+      return;
     }
     // Fin SANS ligne verte chez le joueur (manche perdue : ligne verte de
     // l'adversaire, révélation DOM, récap…) : la preuve n'est pas sur le
