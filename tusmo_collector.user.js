@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Collector v8.2
 // @namespace    https://tusmo.fr/
-// @version      8.2.1-mobile-ui
+// @version      8.2.2-mobile-grid
 // @description  Collecteur + checker Tusmo : résout sans jamais perdre (arbre de décision précalculé, repli live, puis génération anti-blocage), enregistre les mots à trouver (tirages), sonde le dictionnaire du jeu en coups gratuits (mots acceptés) et tient la liste noire
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://*.tusmo.analogue-prod.com/*
@@ -107,6 +107,8 @@
   let lettreEnvoi = null;        // 1re lettre de la manche pour laquelle le mot en vol a été calculé
   let kEnvoi = 0;                // longueur de la manche pour laquelle le mot en vol a été calculé   // état popup au poll précédent (reprise à froid après fermeture)
   let feedbackCache = new Map();
+  let motVuEnSaisie = false;     // le mot en vol a été vu dans la ligne de saisie du plateau lu
+  let desyncConsecutifs = 0;     // abandons consécutifs « mot jamais vu en saisie » (garde anti-ban aveugle)
 
   // ==================== UTILS ====================
   const log = (...a) => { if (DEBUG) console.log('[TusmoSolver]', ...a); };
@@ -400,7 +402,10 @@
       return cells.filter(c => {
         if (!horsPopup(c)) return false;
         const r = c.getBoundingClientRect();
-        return r.width > 5 && r.top < window.innerHeight + 100 && r.bottom > -100;
+        // Fenêtre verticale large : sur mobile le nouveau plateau peut être
+        // SOUS la ligne de flottaison (il faut scroller) — le collectionner
+        // quand même, sinon on ne voit que l'ancien plateau terminé.
+        return r.width > 5 && r.top < window.innerHeight + 3000 && r.bottom > -100;
       });
     }
     // 2) Fallback générique : petits blocs quasi carrés contenant 0 à 2 caractères
@@ -411,7 +416,7 @@
       if (!horsPopup(el)) continue;
       const r = el.getBoundingClientRect();
       if (r.width < 18 || r.width > 100 || r.height < 18 || r.height > 100) continue;
-      if (r.top > window.innerHeight + 100 || r.bottom < -100) continue;
+      if (r.top > window.innerHeight + 3000 || r.bottom < -100) continue;
       if (Math.abs(r.width - r.height) > Math.max(14, r.width * 0.35)) continue;
       cand.push(el);
     }
@@ -473,19 +478,27 @@
   function pickPlayerBoard(boards) {
     let best = null, bestScore = -Infinity;
     for (const b of boards) {
-      let active = 0, played = 0, letters = 0;
+      let active = 0, played = 0, letters = 0, vides = 0;
       for (const row of b.rows) {
+        let contenu = false;
         for (const c of row) {
-          if ((c.el.textContent || '').trim()) letters++;
+          if ((c.el.textContent || '').trim()) { letters++; contenu = true; }
           const st = cellState(c.el);
-          if (st === -2) active++;
-          else if (st >= 0) played++;
+          if (st === -2) { active++; contenu = true; }
+          else if (st >= 0) { played++; contenu = true; }
         }
+        if (!contenu) vides++;
       }
-      // Le plateau du joueur : ligne de saisie active en priorité,
-      // sinon le plateau avec le plus de cases colorées / de lettres.
-      const score = active * 1000 + played * 10 + letters + b.rows.length;
-      log(`🧩 Plateau ${b.k}×${b.rows.length} → actif:${active} joué:${played} lettres:${letters}`);
+      // Le plateau du joueur : ligne de saisie active en priorité, puis le
+      // plateau avec de l'espace jouable (lignes vides), sinon le plus coloré.
+      // Un plateau TERMINÉ (tout coloré, rien à jouer) reste souvent visible
+      // à l'écran (mobile surtout : le nouveau plateau est dessous, hors
+      // écran) — il ne doit JAMAIS gagner, sinon le bot relit l'ANCIEN mot
+      // (ancienne 1re lettre) et soumet des candidats pour le mauvais mot.
+      const terminee = vides === 0 && active === 0 && played > 0;
+      const score = active * 10000 + vides * 100 + played * 10 + letters + b.rows.length
+        - (terminee ? 100000 : 0);
+      log(`🧩 Plateau ${b.k}×${b.rows.length} → actif:${active} joué:${played} lettres:${letters} vides:${vides}${terminee ? ' TERMINÉ' : ''}`);
       if (score > bestScore) { bestScore = score; best = b; }
     }
     return best;
@@ -1431,6 +1444,7 @@
           toastAvantEnvoi = 0;
           ligneStable = null;
           feedbackCache.clear();
+          motVuEnSaisie = false;
           arbreValide = true;
           sondesInfoJouees = 0;
           sondesInfoRefusees = 0;
@@ -1638,7 +1652,9 @@
         // Les lettres sont toujours dans la ligne de saisie → le mot n'est
         // PAS validé (il ne doit ni être traité comme tel, ni filtrer les
         // candidats) : on passe par le chemin refus/reproposition.
-        const encoreEnSaisie = grid.activeLine === lastSentWord;
+        const encoreEnSaisie = grid.activeLine === lastSentWord ||
+          (grid.activeLine && grid.activeLine.includes(lastSentWord));
+        if (encoreEnSaisie) motVuEnSaisie = true;
         if (!wordInAttempts || encoreEnSaisie) {
           // Le mot envoyé n'est pas (encore) validé. Détection du refus par
           // OBSERVATION de la grille, pas par un compteur d'Entrée (celui-ci
@@ -1662,8 +1678,15 @@
           // validation — ce dernier compteur est immunisé contre une lecture
           // de grille instable (signature qui oscille = compteur d'essais
           // réinitialisé en boucle = jamais de ban = reproposition infinie).
-          if (essaisSansEvolution >= SANS_EVOLUTION_MAX || toastsMot >= 2 || proposalCount >= REJECT_AFTER ||
-              (tempsEnvoiMot && Date.now() - tempsEnvoiMot > REFUS_DELAI_MAX)) {
+          // Bannissement exige une PREUVE : toast serveur (« mot inconnu »),
+          // ou signaux de grille figée SEULEMENT si le mot a été vu dans la
+          // ligne de saisie du plateau lu. Sans cette garde, une lecture du
+          // MAUVAIS plateau (mobile : ancien plateau terminé encore visible)
+          // ou une saisie ratée ressemblait à un refus → bannissement en masse
+          // de mots pourtant valides.
+          const signauxRefus = essaisSansEvolution >= SANS_EVOLUTION_MAX || proposalCount >= REJECT_AFTER ||
+              (tempsEnvoiMot && Date.now() - tempsEnvoiMot > REFUS_DELAI_MAX);
+          if (toastsMot >= 2 || (signauxRefus && motVuEnSaisie)) {
             bannirMot(lastSentWord);
             await clearCurrentLine();
             lastSentWord = null;
@@ -1677,6 +1700,28 @@
             // et le bot ne reproposait plus jamais rien (bloqué après chaque
             // bannissement).
             lastAttemptCount = -1;
+            desyncConsecutifs = 0;
+          } else if (signauxRefus && !motVuEnSaisie) {
+            // Signaux de refus mais le mot n'a JAMAIS été vu dans la ligne de
+            // saisie du plateau lu → on ne sait PAS où il a atterri (mauvais
+            // plateau relu, saisie avalee…). Aucun ban (donnée invérifiable) :
+            // on abandonne et on repart sur une lecture fraîche. Après 5
+            // abandons consécutifs, pause : mieux vaut s'arrêter que de
+            // bannir en aveugle des mots peut valides.
+            desyncConsecutifs++;
+            log(`⚠️ ${lastSentWord} jamais vu en saisie (plateau lu ≠ plateau joué ?) — abandon sans ban (${desyncConsecutifs}/5)`);
+            await clearCurrentLine();
+            lastSentWord = null;
+            proposalCount = 0;
+            essaisSansEvolution = 0;
+            signatureReference = null;
+            motEnTest = null;
+            motVuEnSaisie = false;
+            lastAttemptCount = -1;
+            if (desyncConsecutifs >= 5) {
+              autoPaused = true;
+              log('⏸️ PAUSE auto : saisie/lecture désynchronisée — vérifier la grille puis relancer.');
+            }
           } else {
             // On laisse le temps à la validation en scrutant la grille toutes
             // les 20 ms (au lieu d'attendre une durée fixe) : on repart dès
@@ -1816,6 +1861,7 @@
       toastAvantEnvoi = rejetsToast;
       ligneStable = null;
       attenteStabilisation = 0;
+      motVuEnSaisie = false;
       lastSentWord = nextGuess;
       lettreEnvoi = grid.startLetter;
       kEnvoi = grid.k;
