@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Collector v8.2
 // @namespace    https://tusmo.fr/
-// @version      8.2.2-mobile-grid
+// @version      8.2.5-recuperation-faux-bans
 // @description  Collecteur + checker Tusmo : résout sans jamais perdre (arbre de décision précalculé, repli live, puis génération anti-blocage), enregistre les mots à trouver (tirages), sonde le dictionnaire du jeu en coups gratuits (mots acceptés) et tient la liste noire
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://*.tusmo.analogue-prod.com/*
@@ -42,7 +42,16 @@
   const ARBRE_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/arbre_collecte.json';
   const FREQ_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/fr_freq_complet.txt';
   const FREQ_URL_REPLI = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/fr_freq.txt';
-  const MAX_PAIRS = 3000000;
+  // Détection mobile (tôt, car elle conditionne aussi les budgets de calcul) :
+  // écran tactile ou viewport étroit. Tout le comportement mobile est derrière
+  // ce drapeau — la version PC garde exactement le même comportement.
+  const MOBILE = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || window.innerWidth < 700;
+  // Budget de paires pool×restant pour le calcul live : sur téléphone, 3 M
+  // d'évaluations de feedback bloquent le fil principal plusieurs secondes
+  // (freeze perçu comme un crash) — surtout en 5 lettres où le restant est
+  // le plus gros (8043 solutions). 600 k reste rapide et largement suffisant
+  // pour la qualité de décision à ce stade de partie.
+  const MAX_PAIRS = MOBILE ? 600000 : 3000000;
   const EATT_BITS = 8;
   // Biais de fréquence DYNAMIQUE : le score (E, minimisé) d'un mot rare est
   // majoré jusqu'à (1 + biais) ×, celui du mot le plus fréquent encore possible
@@ -109,6 +118,13 @@
   let feedbackCache = new Map();
   let motVuEnSaisie = false;     // le mot en vol a été vu dans la ligne de saisie du plateau lu
   let desyncConsecutifs = 0;     // abandons consécutifs « mot jamais vu en saisie » (garde anti-ban aveugle)
+  // Plateau fidèle : identité (k, x0) du plateau où NOS soumissions atterrissent
+  // réellement. Sur mobile plusieurs plateaux coexistent (jeux affichés côte à
+  // côte / empilés) et le choix au score peut basculer d'un poll à l'autre vers
+  // un autre plateau → 1re lettre et longueur périmées → candidats du mauvais
+  // mot en boucle. Une fois verrouillé, ce plateau gagne le choix tant qu'il
+  // existe ; le verrou saute si le plateau disparaît ou en cas de désynchronisation.
+  let plateauFidele = null;
 
   // ==================== UTILS ====================
   const log = (...a) => { if (DEBUG) console.log('[TusmoSolver]', ...a); };
@@ -151,13 +167,16 @@
 
       // Dictionnaires de la stratégie eatt. En cas d'échec le solveur retombe
       // sur l'ancienne stratégie (heuristique + minimax).
+      // NB : contrairement à tousLesMots, la liste solutions GARDE les mots
+      // interdits locaux — un ban local ne prouve pas que le mot n'est pas le
+      // secret du jeu (faux bans observés), et l'oublier fabrique une fausse
+      // certitude (« un seul candidat » alors que le vrai était banni).
       try {
         const solTxt = await gmFetch(SOLUTIONS_URL);
         motsSolutions = solTxt.split(/\r?\n/)
           .map(w => w.trim().toLowerCase())
           .filter(Boolean)
           .filter(m => /^[a-z]+$/.test(m))
-          .filter(m => !motsInterdits.has(m))
           .sort();
         log(`📚 Candidats solutions: ${motsSolutions.length}`);
       } catch (e) {
@@ -496,8 +515,9 @@
       // écran) — il ne doit JAMAIS gagner, sinon le bot relit l'ANCIEN mot
       // (ancienne 1re lettre) et soumet des candidats pour le mauvais mot.
       const terminee = vides === 0 && active === 0 && played > 0;
-      const score = active * 10000 + vides * 100 + played * 10 + letters + b.rows.length
+      let score = active * 10000 + vides * 100 + played * 10 + letters + b.rows.length
         - (terminee ? 100000 : 0);
+      if (plateauFidele && b.k === plateauFidele.k && Math.abs(b.x0 - plateauFidele.x0) < 80) score += 1000000;
       log(`🧩 Plateau ${b.k}×${b.rows.length} → actif:${active} joué:${played} lettres:${letters} vides:${vides}${terminee ? ' TERMINÉ' : ''}`);
       if (score > bestScore) { bestScore = score; best = b; }
     }
@@ -561,7 +581,7 @@
       attempts.push({ word, result: states.map(s => (s === -1 ? 0 : s)) });
     }
 
-    return { k, startLetter, attempts, activeLine };
+    return { k, startLetter, attempts, activeLine, x0: board.x0 };
   }
 
   // Debug console : __TS_DEBUG() pour voir ce que le script détecte
@@ -1066,6 +1086,9 @@
       node = node.n[String(codeDeTentative(a))];
       if (!node || !node.w) return null;
     }
+    // Jamais rejouer un mot déjà soumis cette manche, ni un mot déjà validé
+    // (il n'a plus rien à apprendre — priorité aux mots non testés).
+    if (seenWords.has(node.w) || motsAcceptes.has(node.w)) return null;
     return pool.includes(node.w) ? node.w : null;
   }
 
@@ -1078,13 +1101,19 @@
       const cle = `${k}|${startLetter}|${attempts.map(a => a.word + codeDeTentative(a)).join(',')}`;
       if (cacheGuess.cle === cle && !motsInterdits.has(cacheGuess.mot)) return cacheGuess.mot;
       const attemptsLeft = MAX_ATTEMPTS - attempts.length;
-      const pool = motsCandidats.filter(m => m.length === k && m[0] === startLetter && !allExcluded.has(m));
-      if (!pool.length) return null;
       let remaining = motsSolutions.filter(m => m.length === k && m[0] === startLetter && !allExcluded.has(m));
       for (const a of attempts) {
         remaining = filtreParCode(remaining, a.word, codeDeTentative(a), k);
         if (!remaining.length) break;
       }
+      const restantSet = remaining.length ? new Set(remaining) : null;
+      // Un mot déjà ACCEPTÉ n'a plus rien à nous apprendre sur le dictionnaire
+      // (priorité aux mots non testés) — on ne le re-soumet que s'il reste un
+      // candidat solution viable (auquel cas c'est un vrai pari, pas un test).
+      let pool = motsCandidats.filter(m => m.length === k && m[0] === startLetter && !allExcluded.has(m) &&
+        (!motsAcceptes.has(m) || (restantSet && restantSet.has(m))));
+      if (!pool.length) pool = motsCandidats.filter(m => m.length === k && m[0] === startLetter && !allExcluded.has(m));
+      if (!pool.length) return null;
       // La vraie solution n'est pas dans le dictionnaire solutions (mot hors
       // liste) → repli sur l'ancien filtrage lettre à lettre.
       if (!remaining.length) {
@@ -1211,6 +1240,28 @@
     return sortie;
   }
 
+  // Récupération anti-faux-ban : quand plus AUCUN candidat n'existe (pool
+  // vidé par les filtres), le vrai mot a peut-être été banni À TORT (faux
+  // refus observés quand le script spammait trop vite pour le serveur).
+  // Reproposer les mots interdits/rejetés compatibles avec toutes les
+  // couleurs : si le ban était faux, le jeu accepte → victoire ET
+  // réhabilitation automatique (marquerAccepte) ; s'il était vrai, le refus
+  // ne coûte rien (< 1 s, aucun essai consommé). Les plus fréquents d'abord
+  // (le dictionnaire du jeu penche vers les mots fréquents). Exclus : les
+  // mots déjà soumis cette manche (pas de boucle sur un refus de la manche).
+  function sondeInterdits(grid) {
+    const { k, startLetter, attempts } = grid;
+    let restants = [...new Set([...motsInterdits, ...rejectedWords])]
+      .filter(m => m.length === k && m[0] === startLetter && !seenWords.has(m));
+    for (const a of attempts) {
+      restants = filtreParCode(restants, a.word, codeDeTentative(a), k);
+      if (!restants.length) return null;
+    }
+    if (!restants.length) return null;
+    if (FREQ) restants.sort((a, b) => (FREQ.get(a) ?? Infinity) - (FREQ.get(b) ?? Infinity));
+    return restants[0];
+  }
+
   // File de spam pour la manche courante : régénérée à chaque évolution de la
   // grille, élargie une fois (branche complète, capacité ×10) si épuisée.
   let etatSpam = { cle: null, file: [], idx: 0, largeur: 10, capacite: 400 };
@@ -1245,23 +1296,37 @@
   // refus VÉRIFIÉ). Les manches servent de banc d'essai : quand la solution
   // est CERTAINE (un seul candidat solutions restant) et qu'il reste ≥ 2
   // coups, on soumet à la place du coup gagnant des mots du corpus non encore
-  // testés (même 1re lettre, même longueur, les plus fréquents d'abord — le
-  // dictionnaire du jeu est un sous-ensemble probable des mots fréquents du
-  // corpus).
+  // testés (même 1re lettre, même longueur). Ordre : les MOINS probables
+  // d'abord — un refus coûte < 1 s et ne consomme AUCUN essai, donc balayer
+  // la queue rare carte d'abord la sortie de distribution du dictionnaire du
+  // jeu : chaque refus est un noir vérifié, la première acceptation marque la
+  // frontière, et les mots hors corpus de fréquences (pas de rang connu) ne
+  // passent qu'après toute la queue classée.
   // Garantie de ne jamais perdre : une sonde refusée ne consomme pas de coup,
   // une sonde acceptée en consomme un — on ne sonde donc que s'il reste ≥ 2
-  // coups, et le dernier coup reste toujours la solution. La solution survit
+  // coups, et le dernier coup reste toujours la solution.
+  // Plafond de traînée : 12 sondes REFUSÉES par manche maximum. Sans plafond,
+  // un dictionnaire de jeu restrictif (ou une lettre rare) transforme la
+  // manche en balayage sans fin : des centaines de refus × 4 soumissions,
+  // le mot certain n'arrive qu'au bout de longues minutes. 12 refus ≈ 1 min
+  // max, et la manche suivante repart avec une nouvelle lettre.
+  // La solution survit
   // au feedback de toute sonde acceptée (un mot est toujours compatible avec
   // son propre feedback) → le filtrage la conserve quoi qu'il arrive.
   let etatSonde = { cle: null, gagnant: null };
 
-  // Solution certaine : un seul candidat « solutions » survit aux feedbacks
-  // (sans repli lettre à lettre — si la solution est hors liste solutions, on
-  // n'a aucune certitude et on ne sonde pas).
+  // Solution certaine : un seul candidat « solutions » survit aux feedbacks.
+  // Les mots INTERDITS en local ne sont PAS éliminés ici : un faux ban local
+  // (spam, lag) ne doit jamais bloquer la victoire — soumettre un mot banni
+  // refusé pour de vrai ne coûte rien (aucun essai, aucun code), et accepté
+  // pour de vrai gagne la manche et réhabilite le mot. Seule exclusion : les
+  // mots déjà soumis cette manche (pas de boucle sur un refus). Si la
+  // solution est hors liste solutions, on n'a aucune certitude et on ne
+  // sonde pas.
   function gagnantCertain(grid) {
     if (!motsSolutions.length) return null;
     const { k, startLetter, attempts } = grid;
-    let remaining = motsSolutions.filter(m => m.length === k && m[0] === startLetter && !motsInterdits.has(m));
+    let remaining = motsSolutions.filter(m => m.length === k && m[0] === startLetter && !seenWords.has(m));
     for (const a of attempts) {
       remaining = filtreParCode(remaining, a.word, codeDeTentative(a), k);
       if (!remaining.length) return null;
@@ -1274,16 +1339,17 @@
   // interdits, rejetés, déjà soumis cette manche.
   function motSonde(grid, gagnant) {
     const { k, startLetter } = grid;
-    let meilleur = null, rangMeilleur = Infinity;
+    let meilleur = null, rangPire = -Infinity;
     for (const m of tousLesMots) {
       if (m.length !== k || m[0] !== startLetter) continue;
       if (m === gagnant || motsAcceptes.has(m) || motsInterdits.has(m) ||
           rejectedWords.has(m) || seenWords.has(m)) continue;
-      const r = FREQ ? (FREQ.get(m) ?? 1000000) : 0;
-      if (r < rangMeilleur) {
-        rangMeilleur = r;
+      // Rang élevé = mot rare ; hors corpus = -1 (testé en dernier, après
+      // toute la queue classée — ce sont des mots sans priorité connue).
+      const r = FREQ ? (FREQ.get(m) ?? -1) : 0;
+      if (r > rangPire) {
+        rangPire = r;
         meilleur = m;
-        if (r <= 1) break;
       }
     }
     return meilleur;
@@ -1294,14 +1360,39 @@
   // normal (arbre/table/eatt). Le cache par signature de grille évite de
   // recalculer le gagnant à chaque poll ; une sonde acceptée change la
   // signature → recompute (la solution y survit, cf. garantie plus haut).
+  let sondesJouees = 0;        // sondes checker acceptées cette manche
+  let sondesRefusees = 0;      // sondes checker refusées cette manche
+  let derniereSonde = null;
+  const MAX_SONDES_REFUSEES = 12;
+
   function choixSonde(grid) {
+    // Comptabiliser le sort de la sonde précédente (même mécanisme que les
+    // sondes d'info : acceptée = présente dans les tentatives, refusée =
+    // bannie/rejetée depuis).
+    if (derniereSonde) {
+      if (grid.attempts.some(a => a.word === derniereSonde)) sondesJouees++;
+      else if (motsInterdits.has(derniereSonde) || rejectedWords.has(derniereSonde)) sondesRefusees++;
+      derniereSonde = null;
+    }
     const cle = grid.k + '|' + grid.startLetter + '|' +
       grid.attempts.map(a => a.word + codeDeTentative(a)).join(',');
-    if (etatSonde.cle !== cle) etatSonde = { cle, gagnant: gagnantCertain(grid) };
+    // Le gagnant certain dépend aussi de seenWords (un refus du gagnant le
+    // retire) : ne pas se fier au cache si la grille n'a pas changé mais que
+    // le gagnant en cache a été soumis entre-temps.
+    if (etatSonde.cle !== cle ||
+        (etatSonde.gagnant && seenWords.has(etatSonde.gagnant))) {
+      etatSonde = { cle, gagnant: gagnantCertain(grid) };
+    }
     if (!etatSonde.gagnant) return null;
     const attemptsLeft = MAX_ATTEMPTS - grid.attempts.length;
     if (attemptsLeft < 2) return etatSonde.gagnant;   // dernier coup : on gagne
-    return motSonde(grid, etatSonde.gagnant) || etatSonde.gagnant;
+    // Plafonds : 12 refusées (traînée), 2 acceptées (chaque acceptation brûle
+    // un essai gratuit — avec un dictionnaire de jeu permissif, des sondes
+    // acceptées à répétition pouvaient consommer toute la manche).
+    if (sondesRefusees >= MAX_SONDES_REFUSEES || sondesJouees >= 2) return etatSonde.gagnant;
+    const sonde = motSonde(grid, etatSonde.gagnant);
+    if (sonde) { derniereSonde = sonde; return sonde; }
+    return etatSonde.gagnant;
   }
 
   // ==================== SONDES D'INFORMATION (coups 2-3) ====================
@@ -1357,8 +1448,11 @@
       if (!remaining.length) return [];
     }
     // Au-delà, même une découpe parfaite ne passe pas le test de garantie :
-    // inutile de payer le calcul.
-    if (remaining.length < 2 || remaining.length > 800) return [];
+    // inutile de payer le calcul. (Plafond réduit sur mobile : le coût est
+    // candidats × restant évaluations de feedback — rester sous ~1 M pour ne
+    // pas bloquer le fil principal du téléphone.)
+    const PLAFOND_RESTANT = MOBILE ? 400 : 800;
+    if (remaining.length < 2 || remaining.length > PLAFOND_RESTANT) return [];
     const remainingSet = new Set(remaining);
     const nClasses = 3 ** k;
     const classes = new Int32Array(nClasses);
@@ -1366,8 +1460,8 @@
     let vus = 0;
     for (const m of tousLesMots) {
       if (m.length !== k || m[0] !== startLetter) continue;
-      if (remainingSet.has(m) || motsInterdits.has(m) || rejectedWords.has(m) || seenWords.has(m)) continue;
-      if (++vus > 8000) break;
+      if (remainingSet.has(m) || motsInterdits.has(m) || rejectedWords.has(m) || seenWords.has(m) || motsAcceptes.has(m)) continue;
+      if (++vus > (MOBILE ? 3000 : 8000)) break;
       classes.fill(0);
       const mCodes = codeDe(m);
       for (const s of remaining) classes[feedbackCodeBinaire(mCodes, codeDe(s), k)]++;
@@ -1449,6 +1543,9 @@
           sondesInfoJouees = 0;
           sondesInfoRefusees = 0;
           derniereSondeInfo = null;
+          sondesJouees = 0;
+          sondesRefusees = 0;
+          derniereSonde = null;
           if (newWordDetected) {
               log(`🆕 Nouveau mot détecté: ${grid.k} lettres, départ "${grid.startLetter}"`);
           } else if (newRoundDetected) {
@@ -1627,6 +1724,14 @@
       // l'export ### ACCEPTES ### — et réhabilitation d'un éventuel faux bannissement.
       for (const a of grid.attempts) marquerAccepte(a.word);
 
+      // Verrou « plateau fidèle » : ce plateau est celui où NOS mots atterrissent
+      // (tentative validée ou ligne de saisie) — il doit gagner le choix tant
+      // qu'il existe, même si un autre plateau semble plus attractif au score.
+      if (lastSentWord && (grid.attempts.some(a => a.word === lastSentWord) ||
+          (grid.activeLine && grid.activeLine.includes(lastSentWord)))) {
+        plateauFidele = { k: grid.k, x0: grid.x0 };
+      }
+
       // ⚠️ D'ABORD le mot en attente — AVANT la détection de nouveau tour.
       // Avant, resetForNewWord tournait avant ce bloc : si le mot refusé était
       // sur la 1re ligne d'une manche (attempts = 0, lastAttemptCount = 0),
@@ -1718,6 +1823,9 @@
             motEnTest = null;
             motVuEnSaisie = false;
             lastAttemptCount = -1;
+            // L'identité du plateau lu est suspecte (nos mots n'y atterrissent
+            // pas) → relâcher le verrou pour permettre une re-sélection.
+            plateauFidele = null;
             if (desyncConsecutifs >= 5) {
               autoPaused = true;
               log('⏸️ PAUSE auto : saisie/lecture désynchronisée — vérifier la grille puis relancer.');
@@ -1824,6 +1932,16 @@
         lastAttemptCount = grid.attempts.length;
       }
 
+      // Manche déjà terminée (tout-vert présent, ou 6 essais) → ne RIEN soumettre :
+      // un mot calculé sur une manche finie atterrirait dans la manche suivante
+      // (refus — ou pire, accepté et corrupteur si la lettre imposée coïncide).
+      if (grid.attempts.length >= MAX_ATTEMPTS ||
+          grid.attempts.some(a => a.result.every(r => r === 1))) {
+        autoBusy = false;
+        autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 10 : 200);
+        return;
+      }
+
       let nextGuess = null;
       // Checker : sonde le dictionnaire avec les coups gratuits (solution
       // certaine), puis sondes d'information aux coups 2-3 (position confortable,
@@ -1832,9 +1950,15 @@
       if (!nextGuess && CHECKER) nextGuess = choixSondeInfo(grid);
       if (!nextGuess) nextGuess = getNextGuess(grid, seenWords);
       if (!nextGuess) {
-        // Manche insoluble en liste (solution hors dictionnaire) : mode spam —
-        // on soumet des mots générés compatibles avec toutes les couleurs, un
-        // refus ne coûte rien et le bannissement purge les ratés.
+        // Manche insoluble en liste (solution hors dictionnaire, ou pire :
+        // vraie solution éliminée par un faux ban local) : d'abord reproposer
+        // les bannis compatibles (réhabilitation gratuite, victoire si le ban
+        // était faux), sinon mode spam — mots générés compatibles avec toutes
+        // les couleurs, un refus ne coûte rien et le bannissement purge les
+        // ratés.
+        nextGuess = sondeInterdits(grid);
+      }
+      if (!nextGuess) {
         const motSpam = prochainSpam(grid);
         if (motSpam) {
           log('🧪 Mot généré (hors listes) : ' + motSpam);
@@ -1855,6 +1979,19 @@
         await clearCurrentLine();
         const g2 = readGrid();
         if (g2) grid = g2;
+      }
+
+      // Dernière vérification avant soumission : la manche peut avoir changé
+      // pendant le calcul du choix (nouveau mot apparu, essai validé,
+      // transition de fin de manche) — un mot calculé pour l'ancienne grille
+      // ne doit JAMAIS partir.
+      const gAvant = readGrid();
+      if (!gAvant || gAvant.k !== grid.k || gAvant.startLetter !== grid.startLetter ||
+          gAvant.attempts.length !== grid.attempts.length) {
+        log('⏳ Manche changée pendant le choix, soumission annulée');
+        autoBusy = false;
+        autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 5 : 100);
+        return;
       }
 
       seenWords.add(nextGuess);
@@ -1898,10 +2035,8 @@
     if (banBtn) banBtn.textContent = `🚫 ${motsInterdits.size} interdit(s)`;
   }
 
-  // Détection mobile (une fois pour toutes) : écran tactile ou viewport étroit.
-  // Tout le comportement mobile est derrière ce drapeau — la version PC garde
-  // exactement le même rendu et les mêmes interactions qu'avant.
-  const MOBILE = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || window.innerWidth < 700;
+  // (Détection mobile : voir MOBILE en tête de script — elle conditionne aussi
+  // les budgets de calcul.)
   const PANNEAU_REPLIE_KEY = 'tusmo_panneau_replie';
 
   function buildPanel() {
@@ -1915,7 +2050,7 @@
     }
 
     const title = document.createElement('div');
-    title.textContent = 'Tusmo Collector v8.2.1';
+    title.textContent = 'Tusmo Collector v8.2.5';
     title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move';
 
     const state = document.createElement('div');
@@ -2128,7 +2263,7 @@
       basculeBtn.onclick = () => { replie = !replie; appliquerRepli(); };
       title.textContent = '';
       const titreTxt = document.createElement('span');
-      titreTxt.textContent = 'Tusmo Collector v8.2.1';
+      titreTxt.textContent = 'Tusmo Collector v8.2.5';
       title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move;display:flex;align-items:center;justify-content:space-between;gap:10px';
       title.appendChild(titreTxt);
       title.appendChild(basculeBtn);
