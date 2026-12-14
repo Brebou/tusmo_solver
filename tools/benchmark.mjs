@@ -507,20 +507,35 @@ function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99, c
 // humaine » : borner la taille du pire sous-espace résiduel plutôt que
 // l'espérance de coups — un humain ne connait pas la liste des candidats et
 // doit savoir re-résoudre à la main chaque classe laissée ouverte. Mêmes
-// étages de sécurité que eatt (bestSafe, scindeur anti-impasse, bonus
-// candidat −1/N), seul le critère de rangement change.
+// étages de sécurité que eatt (bestSafe, scindeur anti-impasse), seul le
+// critère de rangement change.
+// Variante probabiliste du critère quadratique : au lieu des EFFECTIFS, on
+// somme les MASSES DE PROBABILITÉ π_s des solutions de chaque classe (prior de
+// fréquence, cf. eattWord mode priorProba et tools/fit_prior.py) et on
+// minimise Σ_c P_c², P_c = Σ_{s∈c} π_s. Même sémantique « pire sous-espace »
+// mais vu par la loi de tirage : une classe pleine de mots rares pesera peu.
+// maxLose reste en effectif BRUT (sémantique pire-cas de la garantie).
+// PAS de bonus candidat −π_m / −1/N ici (contrairement à eattWord) : sur
+// l'échelle du critère quadratique (~0.005–0.01 à l'ouverture) ce bonus est
+// 10–100× plus grand qu'en eatt et écrase le critère (l'ouvreur dégénère en
+// « candidat le plus fréquent avec découpe correcte »). Le retrait de la
+// classe de victoire suffit à récompenser les candidats probables : deviner x
+// retire π_x de la somme, et l'étage bestSafe garantit de finir sur un
+// candidat quand restants ≤ coups disponibles.
 function quadWord(pool, remaining, k, maxPairs, freq, attemptsLeft = 99, cfg = {}) {
   if (!remaining.length) return null;
   const garantie = cfg.guarantee !== false;
-  const candBonus = cfg.candBonus !== false;
+  const priorMix = cfg.priorProba ? (cfg.priorMix ?? 1) : 0;
+  const alphaProba = cfg.priorProba ? (cfg.priorAlpha ?? 1) : 0;
+  const modeProba = cfg.priorMode === 'counts' ? 'counts' : 'rank';
+  const mapProba = modeProba === 'counts' && cfg.countsMap ? cfg.countsMap : freq;
+  const useProba = cfg.priorProba && mapProba && priorMix > 0;
   const W = prefiltrer(pool, remaining, k, maxPairs);
   const nClasses = 3 ** k;
   const classes = new Int32Array(nClasses);
   const toutVert = nClasses - 1;
   const N = remaining.length;
   const invN2 = 1 / (N * N);
-  const candidats = new Set(remaining.map(x => x.w));
-  const tie = departageFreq(freq);
   const biais = biaisDeFreq(attemptsLeft, N);
   let rangBest = Infinity;
   if (freq && biais > 0) {
@@ -529,26 +544,68 @@ function quadWord(pool, remaining, k, maxPairs, freq, attemptsLeft = 99, cfg = {
       if (r !== undefined && r < rangBest) rangBest = r;
     }
   }
-  let best = null, bestS = Infinity, bestRank = Infinity;
+  // NB de conception : contrairement à eattWord, le critère quadratique est
+  // ici le critère PRIMAIRE dès l'ouverture. eattWord retombe sur son étage
+  // scindeur (min-max) quand aucun mot ne garantit maxLose ≤ coups restants
+  // − 1 — ce qui est TOUJOURS le cas à l'ouverture (N ≈ 3 000 ≫ 6) : un
+  // eatt live y joue en réalité le scindeur min-max. Ici on ne garde du
+  // scindeur qu'un garde-fou anti-blocage (le meilleur quad ne découpe
+  // RIEN — grappe de quasi-doublons), sinon le meilleur quad gagne.
+  let best = null, bestS = Infinity, bestRank = Infinity, bestLose = 0;
   let bestSafe = null, bestSafeS = Infinity, bestSafeRank = Infinity;
   let bestScindeur = null, bestScindeurLose = Infinity, bestScindeurS = Infinity, bestScindeurRank = Infinity;
-  // Bande de quasi-égalité sur le score normalisé (échelle [0,1]) : plus
-  // serrée que l'EPS de eatt (échelle O(1)..O(10)) — au-delà, on sacrifierait
-  // trop d'information au départage par fréquence.
-  const EPS = 0.002;
+  // Tampon réutilisé entre guesses (zéro allocation dans la boucle chaude).
+  const probaP = new Float64Array(nClasses);
+  // Précalcul par mise à jour de remaining : π_s indexé par position.
+  let pi = null;
+  if (useProba) {
+    let somme = 0;
+    for (const s of remaining) somme += poidsPrior(mapProba, s.w, alphaProba, modeProba);
+    if (somme > 0) {
+      pi = new Float64Array(remaining.length);
+      for (let i = 0; i < remaining.length; i++) {
+        const w = poidsPrior(mapProba, remaining[i].w, alphaProba, modeProba);
+        pi[i] = (1 - priorMix) / N + priorMix * (w / somme);
+      }
+    }
+  }
+  // Bande de quasi-égalité RELATIVE (0.5 % du meilleur score courant) : les
+  // scores quad vivent sur des échelles bien plus petites que E de eatt
+  // (Σ (Nc/N)² ≈ 0.005–0.01 à l'ouverture, Σ Pc² de même), une bande absolue
+  // y noierait le critère sous le départage fréquence. 0.5 % calque la bande
+  // relative de eatt (EPS 0.01 sur E ≈ 2.7 à l'ouverture).
+  const EPSREL = 0.005;
+  const epsDe = s => Math.max(1e-12, EPSREL * Math.abs(s));
   for (const m of W) {
     classes.fill(0);
     const mCodes = m.codes;
-    for (const s of remaining) classes[feedbackCode(mCodes, s.codes, k)]++;
-    let Q = 0, maxLose = 0;
-    for (let c = 0; c < nClasses; c++) {
-      const cnt = classes[c];
-      if (!cnt || c === toutVert) continue;
-      Q += cnt * cnt;
-      if (cnt > maxLose) maxLose = cnt;
+    let S, maxLose = 0;
+    if (pi) {
+      const P = probaP;
+      P.fill(0);
+      for (let i = 0; i < remaining.length; i++) {
+        const code = feedbackCode(mCodes, remaining[i].codes, k);
+        classes[code]++;
+        P[code] += pi[i];
+      }
+      S = 0;
+      for (let c = 0; c < nClasses; c++) {
+        const cnt = classes[c];
+        if (!cnt || c === toutVert) continue;
+        S += P[c] * P[c];
+        if (cnt > maxLose) maxLose = cnt;
+      }
+    } else {
+      for (const s of remaining) classes[feedbackCode(mCodes, s.codes, k)]++;
+      let Q = 0;
+      for (let c = 0; c < nClasses; c++) {
+        const cnt = classes[c];
+        if (!cnt || c === toutVert) continue;
+        Q += cnt * cnt;
+        if (cnt > maxLose) maxLose = cnt;
+      }
+      S = Q * invN2;
     }
-    let S = Q * invN2;
-    if (candBonus && candidats.has(m.w)) S -= 1 / N;
     const garanti = !garantie || maxLose <= attemptsLeft - 1;
     const rank = freq ? (freq.get(m.w) ?? 1000000) : 0;
     let Saj = S;
@@ -557,23 +614,23 @@ function quadWord(pool, remaining, k, maxPairs, freq, attemptsLeft = 99, cfg = {
       Saj = S * (1 + biais * (1 - ratio));
     }
     if (garanti) {
-      if (bestSafe === null || Saj < bestSafeS - EPS) {
+      if (bestSafe === null || Saj < bestSafeS - epsDe(bestSafeS)) {
         bestSafeS = Saj; bestSafeRank = rank; bestSafe = m;
-      } else if (Saj < bestSafeS + EPS && rank < bestSafeRank) {
+      } else if (Saj < bestSafeS + epsDe(bestSafeS) && rank < bestSafeRank) {
         bestSafeS = Math.min(bestSafeS, Saj); bestSafeRank = rank; bestSafe = m;
       }
     }
-    if (maxLose < bestScindeurLose || (maxLose === bestScindeurLose && (Saj < bestScindeurS - EPS || (Saj < bestScindeurS + EPS && rank < bestScindeurRank)))) {
+    if (maxLose < bestScindeurLose || (maxLose === bestScindeurLose && (Saj < bestScindeurS - epsDe(bestScindeurS) || (Saj < bestScindeurS + epsDe(bestScindeurS) && rank < bestScindeurRank)))) {
       bestScindeurLose = maxLose; bestScindeurS = Saj; bestScindeurRank = rank; bestScindeur = m;
     }
-    if (best === null || Saj < bestS - EPS) {
-      bestS = Saj; bestRank = rank; best = m;
-    } else if (Saj < bestS + EPS && rank < bestRank) {
-      bestS = Math.min(bestS, Saj); bestRank = rank; best = m;
+    if (best === null || Saj < bestS - epsDe(bestS)) {
+      bestS = Saj; bestRank = rank; best = m; bestLose = maxLose;
+    } else if (Saj < bestS + epsDe(bestS) && rank < bestRank) {
+      bestS = Math.min(bestS, Saj); bestRank = rank; best = m; bestLose = maxLose;
     }
   }
   if (garantie && bestSafe !== null) return bestSafe;
-  if (garantie && bestScindeur !== null) return bestScindeur;
+  if (bestLose >= remaining.length - 1 && bestScindeur !== null && bestScindeurLose < bestLose) return bestScindeur;
   return best;
 }
 
@@ -610,6 +667,47 @@ function motDeClasse(table, k, lettre, code, pool) {
 }
 
 const STRATEGIES = {
+  'quad1-proba': {
+    // Coup 1 : critère quadratique sur les MASSES DE PROBABILITÉ (prior de
+    // fréquence). Coups 2+ : eatt probabiliste live (l'algorithme de base de
+    // la famille proba, cf. eatt-proba / openers1-proba).
+    cfg: { priorProba: true },
+    pick: ({ pool, remaining, attempts, attemptsLeft, k, maxPairs, bits, freq, algoCfg, priorAlpha, priorMix, priorMode, countsMap }) => {
+      const cfgP = { ...algoCfg, priorAlpha, priorMix, priorMode, countsMap };
+      if (attempts.length === 0) return quadGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, cfgP);
+      return eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, cfgP);
+    },
+  },
+  'quad-proba': {
+    // Critère quadratique probabiliste à CHAQUE coup.
+    cfg: { priorProba: true },
+    pick: ({ pool, remaining, attemptsLeft, k, maxPairs, freq, algoCfg, priorAlpha, priorMix, priorMode, countsMap }) =>
+      quadGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, { ...algoCfg, priorAlpha, priorMix, priorMode, countsMap }),
+  },
+  'minmax1-eatt': {
+    // Coup 1 : scindeur min-max exact (l'étage vers lequel eattWord live
+    // retombe à l'ouverture) — isole ce que valait l'« opener » mesuré avant
+    // la correction des étages de quadWord. Coups 2+ : eatt live.
+    cfg: {},
+    pick: ({ pool, remaining, attempts, attemptsLeft, k, maxPairs, bits, freq, algoCfg }) => {
+      if (attempts.length === 0) {
+        if (remaining.length === 1) return remaining[0];
+        return exactMinimax(prefiltrer(pool, remaining, k, maxPairs), remaining, k) || heuristicWord(pool, remaining, k);
+      }
+      return eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, algoCfg);
+    },
+  },
+  'minmax1-proba': {
+    // Coup 1 : min-max exact. Coups 2+ : eatt probabiliste live.
+    cfg: { priorProba: true },
+    pick: ({ pool, remaining, attempts, attemptsLeft, k, maxPairs, bits, freq, algoCfg, priorAlpha, priorMix, priorMode, countsMap }) => {
+      if (attempts.length === 0) {
+        if (remaining.length === 1) return remaining[0];
+        return exactMinimax(prefiltrer(pool, remaining, k, maxPairs), remaining, k) || heuristicWord(pool, remaining, k);
+      }
+      return eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, { ...algoCfg, priorAlpha, priorMix, priorMode, countsMap });
+    },
+  },
   'quad1-eatt': {
     // Coup 1 : critère quadratique (opener « perspective humaine »). Coups 2+ :
     // eatt live (la table de classes des ouvreurs dépend de w1, invalide ici).
@@ -781,14 +879,14 @@ function eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, cf
 // normalisée (2^−H₂), entropie de Shannon, nombre de classes non vides.
 // Calculé APRÈS le choix (une passe O(|remaining|)) — coût négligeable devant
 // la décision elle-même (|W'|×|S| paires).
-function metriquesPartition(choix, remaining, k) {
+function metriquesPartition(choix, remaining, k, poids) {
   const nClasses = 3 ** k;
   const classes = new Int32Array(nClasses);
   const mCodes = choix.codes;
   for (const s of remaining) classes[feedbackCode(mCodes, s.codes, k)]++;
   const toutVert = nClasses - 1;
   const N = remaining.length;
-  let maxClass = 0, quad = 0, nCl = 0, H = 0;
+  let maxClass = 0, quad = 0, nCl = 0, H = 0, pmax = 0, quadP = 0;
   for (let c = 0; c < nClasses; c++) {
     const cnt = classes[c];
     if (!cnt) continue;
@@ -800,7 +898,17 @@ function metriquesPartition(choix, remaining, k) {
     const p = cnt / N;
     H -= p * Math.log2(p);
   }
-  return { N, maxClass, quadN: quad / (N * N), H, nCl };
+  if (poids) {
+    // Vue probabiliste : masse P_c = Σ π_s par classe (hors victoire).
+    const masses = new Float64Array(nClasses);
+    for (const s of remaining) masses[feedbackCode(mCodes, s.codes, k)] += (poids.get(s.w) ?? 0);
+    for (let c = 0; c < nClasses; c++) {
+      if (!classes[c] || c === toutVert) continue;
+      if (masses[c] > pmax) pmax = masses[c];
+      quadP += masses[c] * masses[c];
+    }
+  }
+  return { N, maxClass, quadN: quad / (N * N), H, nCl, pmax, quadP };
 }
 
 // ==================== SIMULATION D'UNE PARTIE ====================
@@ -815,7 +923,18 @@ function simuler(itemSolution, pool, cand, k, pickFn, opts) {
     const choix = pickFn({ pool, cand, remaining, attempts, attemptsLeft: MAX_ATTEMPTS - attempts.length, k, lettre: itemSolution.w[0], dernierCode, ...opts });
     decisions.push(performance.now() - t0);
     if (!choix) return { win: false, attempts: t, decisions, coups: attempts.map(a => a.w), metriques, raison: 'blocage' };
-    metriques.push({ t, ...metriquesPartition(choix, remaining, k) });
+    let poids = null;
+    if (opts.countsMap && (opts.priorMix ?? 0) > 0) {
+      const N = remaining.length;
+      let somme = 0;
+      const brut = remaining.map(s => poidsPrior(opts.countsMap, s.w, opts.priorAlpha ?? 1, opts.priorMode === 'counts' ? 'counts' : 'rank'));
+      for (const b of brut) somme += b;
+      if (somme > 0) {
+        poids = new Map();
+        for (let i = 0; i < remaining.length; i++) poids.set(remaining[i].w, (1 - opts.priorMix) / N + opts.priorMix * (brut[i] / somme));
+      }
+    }
+    metriques.push({ t, ...metriquesPartition(choix, remaining, k, poids) });
     if (choix.w === itemSolution.w) {
       metriques[metriques.length - 1].postN = 0;
       return { win: true, attempts: t, decisions, coups: attempts.map(a => a.w), metriques, raison: null };
@@ -1007,6 +1126,9 @@ async function main() {
         quadNmoy: moy(x => x.quadN),
         HMoy: moy(x => x.H),
         classesMoy: moy(x => x.nCl),
+        pmaxMoy: moy(x => x.pmax || 0),
+        pmaxP90: percentile(arr.map(x => x.pmax || 0), 90),
+        quadPmoy: moy(x => x.quadP || 0),
         partPostN10: arr.filter(x => (x.postN ?? 0) <= 10).length / n,
         partPostN50: arr.filter(x => (x.postN ?? 0) <= 50).length / n,
         partPostN200: arr.filter(x => (x.postN ?? 0) <= 200).length / n,

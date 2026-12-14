@@ -470,77 +470,179 @@ mot hors dictionnaire. File élargie une fois (branche complète, ×10) si
   stabilisation 250 → 120 ms ; budget d'attente validation 20×20 → 26×15 ms
   (sortie plus fine) ; inter-poll popup 50 → 20 ms ; inter-manches 15 → 5 ms.
 
-## Critère quadratique Σ Nc² — opener « perspective humaine » (mesuré)
+## Critère quadratique (Σ Nc², Σ Pc²) — benchmark « perspective humaine » (mesuré, corrigé)
 
 Hypothèse testée : pour un humain qui apprend (il ne connait pas la liste des
 candidats, il mémorisera surtout le PREMIER mot), minimiser la somme quadratique
-des tailles de sous-partitions Σ_c Nc² (classes hors victoire — gagner est
-gratuit) borne le pire sous-espace résiduel mieux que l'espérance de coups
-EATT, quitte à payer un peu d'espérance. Formulation équivalente : Σ (Nc/N)² =
-2^(−H₂) — minimiser la somme quadratique = maximiser l'entropie de Rényi
-d'ordre 2 (probabilité de collision), alors que EATT maximise une entropie de
-Shannon « lissée » par f(N) = 1 + log2(N)/bits.
+des sous-partitions borne le pire sous-espace résiduel mieux que l'espérance de
+coups EATT, quitte à payer un peu d'espérance. Deux critères :
 
-Implémentation (`tools/benchmark.mjs`) : `quadWord` reprend toute la
-scaffolding d'`eattWord` (préfiltre 3M, étage bestSafe maxLose ≤ coups
-restants − 1, scindeur anti-impasse, bonus candidat −1/N, départage fréquence
-dans une bande EPS = 0.002 sur le score normalisé) — seul le critère de
-rangement change. Deux variantes :
+- **effectifs bruts** : Σ_c Nc² sur les classes hors victoire (gagner est
+  gratuit), normalisé Σ (Nc/N)² = 2^(−H₂) — minimiser la somme quadratique =
+  maximiser l'entropie de Rényi d'ordre 2 (probabilité de collision), là où
+  EATT maximise une entropie de Shannon « lissée » par f(N) = 1 + log2(N)/bits ;
+- **masses de probabilité** (variante `proba`) : Σ_c Pc² avec
+  Pc = Σ_{s∈c} π_s (prior de fréquence, cf. section suivante). Même sémantique
+  « pire sous-espace », mais vue par la loi de tirage : une classe pleine de
+  mots rares pèse peu.
 
-- `quad1-eatt` : critère quadratique au coup 1 uniquement, puis eatt live
-  (les entrées de 2ᵉ coup de la table d'ouvreurs dépendent de w1, invalides ici) ;
-- `quad-eatt` : critère quadratique à CHAQUE coup.
+Implémentation (`tools/benchmark.mjs`, `quadWord`) : préfiltre 3M paires,
+bande de quasi-égalité RELATIVE EPSREL = 0.005 (les scores quad vivent sur des
+échelles ~0.005–0.01, une bande absolue y noierait le critère sous le
+départage fréquence), départage fréquence (biais 0.032). Variantes testées :
+`quad1-eatt` / `quad1-proba` (critère quad au coup 1, eatt ensuite) et
+`quad-eatt` / `quad-proba` (critère quad à CHAQUE coup), plus `minmax1-*`
+(min-max exact au coup 1) pour isoler le comportement réel de l'ancien code.
 
-Banc : 766 tirages réels 6–9 lettres (échantillon stridé 1/3 de
-`data/tirages_collectes.txt`, 2 583 lignes), bits 12, biais fréquence 0.032.
+### Corriger les étages de `quadWord` (découverte importante)
+
+La première version mesurée (2.648 / 2.915, chiffres INVALIDES) avait trois
+défauts, découverts en confrontant les openers joués à ceux du min-max exact :
+
+1. **Détournement d'étage** : `eattWord` (et le premier `quadWord`) retombe sur
+   son étage scindeur (min-max) quand aucun mot ne garantit maxLose ≤ coups
+   restants − 1 — ce qui est TOUJOURS le cas à l'ouverture (N ≈ 3 000 ≫ 6).
+   Conséquence : un eatt LIVE à l'ouverture joue en réalité min-max, et
+   l'« opener quad » mesuré alors était un opener min-max déguisé (mêmes mots :
+   `coranisat` / `cariste` / `derations`). Correction : le critère quad est le
+   critère PRIMAIRE ; `bestSafe` est conservé ; le scindeur ne sert que de
+   garde-fou anti-blocage (le meilleur quad ne découpe rien : grappe de
+   quasi-doublons, `bestLose ≥ restants − 1`).
+2. **Bande EPS absolue** : 0.002 sur une échelle de score ~0.005–0.01 laissait
+   le départage fréquence décider de presque tout → bande relative 0.5 % du
+   meilleur score courant.
+3. **Bonus candidat** : le −π_m (homologue du −1/N d'eatt) est 10–100× plus
+   grand relativement au critère quad qu'à E → l'ouvreur dégénérait en
+   « candidat le plus fréquent avec découpe correcte ». Supprimé : le retrait
+   de la classe de victoire suffit à récompenser les candidats probables
+   (deviner x retire π_x de la somme), et `bestSafe` garantit de finir sur un
+   candidat quand restants ≤ coups disponibles.
+
+### Tableau corrigé — 8 algorithmes, 766 tirages réels 6–9 lettres
+
+(échantillon stridé 1/3 de `data/tirages_collectes.txt`, 2 583 tirages ;
+bits 12, biais fréquence 0.032, prior counts α=0.30 λ=0.965 sur
+`data/fr_freq_complet.txt`)
 
 ```
-algo               victoires  coups.moy  ≤2      ≤3      méd.déc   p95.déc
-openers1-eatt      766/766    2.581      45.8 %  96.0 %  0.026 ms  53 ms
-openers1only-eatt  766/766    2.585      46.5 %  94.9 %  0.045 ms  64 ms
-quad1-eatt         766/766    2.648      43.1 %  92.4 %  14.0 ms   534 ms
-quad-eatt          766/766    2.915      25.2 %  84.3 %  5.3 ms    461 ms
+algo               coups.moy  ≤2      ≤3      4+   déc.méd    p95
+openers1-eatt      2.581      45.8 %  96.0 %  31   0.027 ms   72 ms
+openers1-proba     2.590      46.2 %  95.0 %  38   0.031 ms   98 ms
+minmax1-eatt       2.650      43.1 %  92.3 %  59   12.2 ms    275 ms
+minmax1-proba      2.653      43.3 %  92.0 %  61   13.5 ms    202 ms
+quad1-eatt         2.590      47.1 %  94.0 %  46   17.0 ms    541 ms
+quad1-proba        2.607      46.5 %  93.5 %  50   17.5 ms    514 ms
+quad-eatt          2.685      35.5 %  95.8 %  32   8.1 ms     548 ms
+quad-proba         2.574      46.7 %  95.7 %  33   11.4 ms    530 ms
 ```
 
-Apparié (mêmes tirages) : quad1 bat openers1 sur 148 parties, perd sur 103
-(Δ total +51 coups) ; quad-eatt perd net (Δ +256 coups, 120 parties à 4+ coups
-contre 31).
+Openers joués (top 3) : production `coltinees`/`cantres`/`decornais` ;
+min-max `coranisat`/`cariste`/`derations` ; quad-eatt
+`courtines`/`cariste`/`decintras` ; **quad-proba `centiares`/`canuler`/`decornais`**.
 
-### Ce que dit la métrique « humaine » (profil des partitions par coup)
+### Métriques « perspective humaine » au coup 1 (766 parties, pool moyen 2 748)
 
-Après le coup 1 (766 parties, pool moyen 2 748 candidats) :
+`maxC` = pire classe en EFFECTIFS (ce qu'un humain doit re-résoudre s'il tombe
+dedans) ; `Pmax` = pire classe en MASSE DE PROBABILITÉ (chance de tomber
+dedans × difficulté).
 
 ```
-opener            maxClasse moy  p90   max   restants moy  p90  ≤10 restants
-openers1-eatt     55.8           102   105   12.3          30   68 %
-quad              43.7           69    89    14.3          37   57 %
+algo             maxC moy   p90   max  |  Pmax moy  Pmax p90 | restants ≤10
+openers1-eatt    55.8       102   105  |  0.0354    0.0785   | 68 %
+minmax1-eatt     43.7        69    89  |  0.0404    0.0783   | 58 %
+quad1-eatt       49.3        77   113  |  0.0390    0.0860   | 61 %
+quad1-proba      60.3       105   147  |  0.0304    0.0559   | 64 %
 ```
 
-Après le coup 2 et au-delà, les quatre algorithmes convergent (maxClasse
-moyenne 2.0–2.2, restants ≤ 3 en médiane) : le sous-espace résiduel n'est plus
-le goulot, n'importe quel bon scindeur l'éponge.
+Après le coup 2 et au-delà, tous convergent (maxClasse moyenne 2.0–2.2,
+restants ≤ 3 en médiane) : le sous-espace résiduel n'est plus le goulot.
 
-Face-à-face des openers, par (longueur, lettre) sur les 104 paires jouables :
-26 openers identiques, le quad réduit la pire classe sur 59 paires (jusqu'à
-−37 mots : 8c `coltines` pire classe 102 → `cairotes` 65), l'EATT garde la
-pire classe plus petite sur 19 seulement.
+Comparaisons appariées (mêmes tirages ; Δ = écart total de coups) :
+
+- quad1-eatt vs openers1-eatt : mieux 100 / pire 98, Δ +7 (équivalent) ;
+- minmax1-eatt vs openers1-eatt : mieux 150 / pire 104, mais Δ +53 — le min-max
+  pur PAIE son pire cas en espérance (plus de parties à 4+ : 59 vs 31) ;
+- quad-proba vs quad1-proba : mieux 18 / pire 38, Δ −25 (le quad chaque coup
+  rapporte face au mixte) ;
+- quad-eatt vs quad1-eatt : Δ +73 (le quad sur effectifs chaque coup coûte).
 
 ### Verdict
 
-- **Le critère quadratique est un bon OPENER pédagogique** : −22 % de pire
-  sous-espace en moyenne (−32 % au p90), pour +0.067 coup en espérance
-  (+2.6 %). Exactement le compromis prédit : l'ouvreur entropique découpe
-  mieux EN MOYENNE (restants p90 30 vs 37), l'ouvreur quadratique découpe
-  mieux EN PIRE CAS.
-- **À chaque coup, c'est dominé** : après une bonne ouverture les pools sont
-  trop petits pour que borner le pire cas serve à quoi que ce soit, et le
-  quad under-gamble (il préfère scinder que deviner un candidat, le bonus −1/N
-  pesant moins que dans EATT) → +0.33 coup et ≤2 en chute de 46 % à 25 %.
-- **Coût pratique** : l'ouverture quad est un calcul live (~130 ms médiane,
-  p95 534 ms) — pour le solveur/revoyeur il faudrait précalculer une table
-  d'ouvreurs quadratique (même format que `data/ouvreurs.json`), le reste de
-  la partie étant inchangé.
-- Piste si adoption revoyeur : table d'ouvreurs `quad` en coup 1 + eatt
-  ensuite, et graduer les verdicts sur le profil de partition (taille de la
-  classe dans laquelle le joueur vient de tomber) plutôt que sur la seule
-  espérance.
+- **quad-proba (Σ Pc² à chaque coup) est le meilleur algorithme du banc** :
+  meilleure espérance (2.574 vs 2.581 en production), meilleur taux ≤2 (46.7 %),
+  peu de parties à 4+ (33), ET le meilleur profil de masse de probabilité
+  (Pmax 0.0304/0.0559 vs 0.0354/0.0785 en production, −22 %/−29 %).
+- **La variante probabiliste est LA bonne formulation du critère quad** : la
+  version sur effectifs bruts (quad-eatt 2.685) under-gamble et domine mal ;
+  la version min-max sur effectifs (minmax1 2.650) optimise le mauvais pire cas
+  (effectifs au lieu de probabilités). Minimiser la masse de probabilité du
+  pire sous-espace aligne le critère avec ce qu'un humain risque réellement.
+- Le compromis quad-proba : pire classe en EFFECTIFS plus grande (60.3/147 vs
+  55.8/105) — elle accepte des classes contenant beaucoup de mots rares, que
+  le prior juge improbables. Pour un humain qui veut borner la TAILLE de ce
+  qu'il doit dénumérer, quad1-eatt (2.590, maxC 49.3) reste l'alternative
+  « pire cas de dénombrement ».
+- **Coût pratique** : quad live coûte ~11–17 ms médiane, p95 ~530 ms (vs
+  0.03 ms pour la table d'ouvreurs). Si adoption revoyeur/solveur : précalculer
+  une table d'ouvreurs quad-proba (même format que `data/ouvreurs.json`),
+  l'eatt live restant suffisant ensuite.
+- Piste graduation des verdicts revoyeur : noter la partie sur le profil de
+  partition (masse de la classe dans laquelle le joueur vient de tomber) plutôt
+  que sur la seule espérance.
+
+## Sources du prior de fréquence — counts bruts vs rangs vs tirages (validation croisée)
+
+Objectif : ne plus reconstruire les probabilités depuis des RANGS (le rang
+écrase les vraies probabilités — top étalé, queue orders de grandeur sous la
+médiane) mais utiliser des COUNTS BRUTS, et déterminer la meilleure source.
+
+Modèle : P(s) = (1−λ)/N + λ·w_s/Σw, w_s = count_s^α
+(`tools/fit_prior.py [counts.txt] [--cv]`). Trois sources de counts :
+
+- `data/fr_freq_complet.txt` : corpus de LIVRES, counts bruts (657 479 formes,
+  `etre 803855172`) — couvre 53.2 % des 356 152 candidats 6–9, 96.4 % des
+  tirages réels uniques ;
+- OpenSubtitles 2018 fr (`hermitdave/FrequencyWords`, `fr_full.txt`, counts
+  bruts filtrés alpha : 612 940 formes) — couvre 36.8 % des candidats, 82.9 %
+  des tirages. Fichier NON committé (strictement dominé) ; reconstitution :
+  `git sparse clone hermitdave/FrequencyWords` puis filtrer
+  `^[a-zàâäçéèêëîïôöùûüœ]+$` ;
+- `data/fr_freq.txt` : rangs OpenSubtitles 50k (ANCIEN format, supplanté).
+
+Fusion empirique testée : counts_livres + κ·K·occurrences(tirages train),
+K = Σ counts_livres / nb tirages train.
+
+### Validation croisée (fit sur tirages[0::2], logL sur tirages[1::2], 1 308 each)
+
+```
+source                          α*     λ*     logL train  logL held-out
+uniforme pur                    –      0      −16695      −16695
+livres (fr_freq_complet)        0.30   0.965  −15117      −15041  ← MEILLEUR
+OpenSubtitles 2018              0.25   0.775  −15585      −15516
+livres + 0.1·K·empirique        0.65   0.995  −11779      −16146
+livres + 1·K·empirique          0.80   0.995  −10371      −17819
+livres + 10·K·empirique         0.95   0.985  −9758       −20115
+empirique pur (tirages train)   0.05   0.975  −9668       −21275
+```
+
+(Les valeurs κ plus grandes montaient à logL train −10240 etc. : sweep
+CONTAMINÉ — fusion construite sur TOUS les tirages y compris held-out,
+mémorisation pure. Chiffres invalides, remplacés par le sweep honnête ci-dessus.)
+
+### Conclusion
+
+- **Le boost empirique ne généralise PAS** : 2 705 occurrences de tirages →
+  2 583 uniques (moitié train : 1 292 occurrences → 1 292 uniques, ZÉRO
+  répétition). Nourrir le prior avec les tirages observés revient à les
+  mémoriser : le logL train s'améliore monotone avec κ (−15117 → −9668) tandis
+  que le held-out se dégrade monotone (−15041 → −21275). Overfitting prouvé.
+- **Les vraies probabilités Tusmo viendront de la campagne de collecte de
+  masse** (collector v7.7), mais seulement quand les tirages commenceront à SE
+  RÉPÉTER (dizaines de milliers de tirages collectés). D'ici là, pas de gain à
+  fusionner les tirages dans le prior.
+- **Le prior adopté reste le corpus de livres en counts bruts** (α=0.30,
+  λ=0.965) : il bat OpenSubtitles en held-out ET couvre mieux les candidats.
+  Le format counts (et non rangs) est déjà en production (phase I-ter).
+- Garde-fou : garder λ ≤ 0.99 en pratique — λ=1.0 (cap du fit) donnerait
+  probabilité NULLE à tout mot non couvert par le corpus, donc un logL infini
+  sur le premier tirage hors corpus.
