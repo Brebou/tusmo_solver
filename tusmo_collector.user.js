@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Tusmo Collector v6.9
 // @namespace    https://tusmo.fr/
-// @version      7.6-collect
-// @description  Collecteur de solutions Tusmo : résout vite sans jamais perdre, enregistre chaque mot trouvé (mode infini) pour le banc d'essai
+// @version      7.7-collect
+// @description  Collecteur de solutions Tusmo : résout vite sans jamais perdre (arbre de décision précalculé, repli live, puis génération anti-blocage), enregistre chaque mot trouvé (mode infini) pour le banc d'essai
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
 // @match        *://*.tusmo.xyz/*
@@ -33,6 +33,11 @@
   const urlListe = () => WORDS_URL_ETENDU;
   const SOLUTIONS_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/mots_solutions_etendu.txt';
   const OUVREURS_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/ouvreurs.json';
+  // Arbre de décision précalculé (tools/arbre_collecte.mjs → data/arbre_collecte.json) :
+  // tant que le chemin de feedbacks reste dans l'arbre, le choix du mot est une
+  // descente d'arbre à coût nul — aucun calcul live. Sans arbre (chargement
+  // raté), repli transparent sur la table d'ouverture puis le calcul live.
+  const ARBRE_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/arbre_collecte.json';
   const FREQ_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/fr_freq_complet.txt';
   const FREQ_URL_REPLI = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/fr_freq.txt';
   const MAX_PAIRS = 3000000;
@@ -51,10 +56,11 @@
   let DELAY_MIN = 200;
   let DELAY_MAX = 800;
   // Bannissement : un mot est compté "proposé" à CHAQUE appui sur Entrée.
-  // Rejeté plus de 4 fois de suite (5 propositions sans jamais apparaître)
-  // → Tusmo le refuse → liste noire locale (persistée dans le navigateur,
-  // consultable/purgeable via les boutons du panneau).
-  const REJECT_AFTER = 5;
+  // Rejeté 4 fois de suite (4 propositions sans jamais apparaître — seuil
+  // abaissé de 5 pour la collecte de masse : un refus coûte des Entrées, pas
+  // de coup) → Tusmo le refuse → liste noire locale (persistée dans le
+  // navigateur, consultable/purgeable via les boutons du panneau).
+  const REJECT_AFTER = 4;
   // Repli robuste : 4 propositions successives SANS AUCUNE évolution de la
   // grille (tentatives + ligne de saisie) = le mot est refusé par le jeu.
   const SANS_EVOLUTION_MAX = 4;
@@ -67,6 +73,7 @@
   let motsSolutions = [];         // candidats "solutions" (jamais de verbe conjugué)
   let codesMots = new Map();      // mot -> Uint8Array (lettres codées 0..25)
   let TABLE_OUVREURS = null;      // openers précalculés (data/ouvreurs.json)
+  let TABLE_ARBRE = null;         // arbre de décision précalculé (data/arbre_collecte.json)
   let FREQ = null;                // rang de fréquence (départage des quasi ex æquo)
   let motsInterdits = new Set();  // mots refusés par Tusmo, persistés entre les sessions
   let autoBusy = false;
@@ -146,6 +153,12 @@
       TABLE_OUVREURS = null;
       try { TABLE_OUVREURS = JSON.parse(await gmFetch(OUVREURS_URL)); }
       catch (e) { log('⚠️ Ouvreurs précalculés indisponibles:', e); }
+      TABLE_ARBRE = null;
+      try {
+        TABLE_ARBRE = JSON.parse(await gmFetch(ARBRE_URL));
+        log('🌳 Arbre de décision chargé: ' + Object.keys(TABLE_ARBRE).length + ' (k,lettre)');
+      }
+      catch (e) { log('⚠️ Arbre de décision indisponible, repli table ouvreurs + live:', e); }
       FREQ = null;
       try {
         FREQ = new Map();
@@ -883,6 +896,13 @@
     const EPS = 0.01;
     let best = null, bestE = Infinity, bestRang = Infinity;
     let bestSafe = null, bestSafeE = Infinity, bestSafeRang = Infinity;
+    // Repli anti-impasse (cf. solveur v7.6, grappes type derade/derage) : si
+    // aucun coup garanti n'existe, jouer le meilleur scindeur (pire cas
+    // minimal) au lieu du meilleur E — sinon une grappe de quasi-doublons
+    // enferme dans une classe trop grande pour les coups restants. À pire cas
+    // égal, préférence pour un CANDIDAT : joué et perdu, il s'élimine
+    // lui-même (option d'épuisement jusqu'au dernier coup).
+    let bestScindeur = null, bestScindeurLose = Infinity, bestScindeurE = Infinity, bestScindeurRang = Infinity, bestScindeurCand = false;
     for (const m of W) {
       classes.fill(0);
       const g = codeDe(m);
@@ -909,10 +929,19 @@
         if (bestSafe === null || Eaj < bestSafeE - EPS) { bestSafeE = Eaj; bestSafeRang = r; bestSafe = m; }
         else if (Eaj < bestSafeE + EPS && r < bestSafeRang) { bestSafeE = Math.min(bestSafeE, Eaj); bestSafeRang = r; bestSafe = m; }
       }
+      const estCand = candidats.has(m);
+      if (maxLose < bestScindeurLose ||
+          (maxLose === bestScindeurLose && estCand && !bestScindeurCand) ||
+          (maxLose === bestScindeurLose && estCand === bestScindeurCand &&
+           (Eaj < bestScindeurE - EPS || (Eaj < bestScindeurE + EPS && r < bestScindeurRang)))) {
+        bestScindeurLose = maxLose; bestScindeurE = Eaj; bestScindeurRang = r; bestScindeur = m; bestScindeurCand = estCand;
+      }
       if (best === null || Eaj < bestE - EPS) { bestE = Eaj; bestRang = r; best = m; }
       else if (Eaj < bestE + EPS && r < bestRang) { bestE = Math.min(bestE, Eaj); bestRang = r; best = m; }
     }
-    return bestSafe !== null ? bestSafe : best;
+    if (bestSafe !== null) return bestSafe;
+    if (bestScindeur !== null) return bestScindeur;
+    return best;
   }
 
   // Fin de partie garantie : si candidats ≤ coups disponibles, ne jouer que des
@@ -937,6 +966,24 @@
     if (!TABLE_OUVREURS) return null;
     const paire = TABLE_OUVREURS[`${k}${lettre}`];
     return (paire && paire[String(code)]) || null;
+  }
+
+  // Descente de l'arbre de décision : chaque tentative consommée descend d'un
+  // niveau (clé = code de feedback base 3 de la tentative, même convention que
+  // la génération). Le mot du nœud courant est le coup à jouer — coût nul.
+  // Retourne null si le chemin sort de l'arbre (classe rare/non précalculée) ou
+  // si le mot stocké est banni/absent du pool : la décision repasse alors en
+  // live (table d'ouverture puis eatt), qui reste rapide à ce stade de partie.
+  function motDeArbre(k, lettre, attempts, pool) {
+    if (!TABLE_ARBRE) return null;
+    let node = TABLE_ARBRE[`${k}${lettre}`];
+    if (!node || !node.w) return null;
+    for (const a of attempts) {
+      if (!node.n) return null;
+      node = node.n[String(codeDeTentative(a))];
+      if (!node || !node.w) return null;
+    }
+    return pool.includes(node.w) ? node.w : null;
   }
 
   // ==================== CORE SOLVER LOGIC ====================
@@ -974,6 +1021,8 @@
   //           rapide). Ensuite : eatt avec garantie de victoire, bascule
   //           surrogat/candidat dynamique selon l'état de la partie.
   function choisirMot(pool, remaining, attempts, attemptsLeft, k, startLetter) {
+      const wArbre = motDeArbre(k, startLetter, attempts, pool);
+      if (wArbre) return wArbre;
       if (attempts.length === 0) {
           const w1 = motDeTable(k, startLetter);
           if (w1 && pool.includes(w1)) return w1;
@@ -987,6 +1036,119 @@
       // Repli si le dictionnaire solutions n'a pas pu être chargé
       if (remaining.length > attemptsLeft && attemptsLeft > 0) return exactMinimax(pool, remaining, k);
       return heuristicWord(remaining, remaining, k);
+  }
+
+  // ==================== ANTI-BLOCAGE : GÉNÉRATION DE MOTS ====================
+  // Si plus AUCUN mot des listes ne colle aux contraintes (la vraie solution
+  // est hors dictionnaire : manche insoluble en liste), on génère des mots
+  // compatibles avec TOUTES les couleurs observées (vertes fixées, jaunes
+  // présents ailleurs, absentes éliminées) et on les soumet un à un. Tusmo ne
+  // punit pas un mot refusé : il l'écarte — le mécanisme de bannissement
+  // existant purge les ratés tout seul. Ordre : lettres les plus fréquentes
+  // d'abord, pour trouver le mot manquant en quelques propositions.
+  // Fréquences des lettres du français (texte courant, % classiques) — même
+  // table que le reviewer : éliminer un E pèse ~400× plus qu'un X.
+  const FREQ_LETTRES = [8.13, 0.93, 3.38, 3.67, 16.06, 1.06, 0.97, 0.86, 7.56, 0.51, 0.29, 5.52,
+    2.96, 7.36, 5.29, 2.92, 1.35, 6.68, 8.08, 7.22, 5.96, 1.31, 0.05, 0.04, 3.06, 0.39];
+
+  function contraintesGrille(grid) {
+    const k = grid.k;
+    const verte = Array(k).fill(null);
+    const poss = Array.from({ length: k }, () => new Set(A));
+    // Deux passes par tentative : d'abord les jaunes (lettre PRÉSENTE, au moins
+    // une occurrence), puis les absentes — une lettre grise quelque part mais
+    // jaune ailleurs (cas de doublons) n'est PAS absente, elle a juste un quota.
+    const jaunesGlobal = new Set(), absentesGlobal = new Set();
+    for (const a of grid.attempts) {
+      for (let j = 0; j < k; j++) {
+        if (a.result[j] === 1) verte[j] = a.word[j];
+        else if (a.result[j] === 2) jaunesGlobal.add(a.word[j]);
+      }
+    }
+    for (const a of grid.attempts) {
+      for (let j = 0; j < k; j++) {
+        if (a.result[j] === 0 && !jaunesGlobal.has(a.word[j])) absentesGlobal.add(a.word[j]);
+      }
+    }
+    for (const a of grid.attempts) {
+      for (let j = 0; j < k; j++) {
+        if (verte[j]) { poss[j] = new Set([verte[j]]); continue; }
+        if (a.result[j] === 2) poss[j].delete(a.word[j]);
+        else if (a.result[j] === 0) poss[j].delete(a.word[j]);
+      }
+    }
+    for (let j = 0; j < k; j++) {
+      if (verte[j]) continue;
+      for (const c of absentesGlobal) poss[j].delete(c);
+    }
+    // Une lettre jaune puis VERTE plus tard (ou l'inverse) a son quota couvert
+    // par le vert : l'exiger à nouveau écarterait des mots valides.
+    const verteSet = new Set(verte.filter(Boolean));
+    const requises = [...jaunesGlobal].filter(c => !verteSet.has(c));
+    if (!verte[0] && grid.startLetter) verte[0] = grid.startLetter;
+    return { k, verte, poss, requises };
+  }
+
+  function genererMots(grid, largeur, capacite) {
+    const { k, verte, poss, requises } = contraintesGrille(grid);
+    const libres = [];
+    for (let j = 0; j < k; j++) if (!verte[j]) libres.push(j);
+    if (!libres.length) return [];
+    const opts = new Map();
+    for (const j of libres) {
+      const lettres = [...poss[j]].sort((a, b) => FREQ_LETTRES[IDX[b]] - FREQ_LETTRES[IDX[a]]);
+      const requisesIci = new Set(requises.filter(c => lettres.includes(c)));
+      const tri = [...requisesIci, ...lettres.filter(c => !requisesIci.has(c))]
+        .slice(0, Math.max(largeur, requisesIci.size));
+      opts.set(j, tri);
+    }
+    const sortie = [];
+    const mot = Array(k).fill(null);
+    for (let j = 0; j < k; j++) if (verte[j]) mot[j] = verte[j];
+    const reste = [...requises];
+    (function dfs(i) {
+      if (sortie.length >= capacite) return;
+      if (i >= libres.length) { if (!reste.length) sortie.push(mot.join('')); return; }
+      if (reste.length > libres.length - i) return;
+      const j = libres[i];
+      for (const c of opts.get(j)) {
+        const pos = reste.indexOf(c);
+        if (pos >= 0) {
+          reste.splice(pos, 1);
+          mot[j] = c; dfs(i + 1); mot[j] = null;
+          reste.splice(pos, 0, c);
+        } else {
+          mot[j] = c; dfs(i + 1); mot[j] = null;
+        }
+        if (sortie.length >= capacite) return;
+      }
+    })(0);
+    return sortie;
+  }
+
+  // File de spam pour la manche courante : régénérée à chaque évolution de la
+  // grille, élargie une fois (branche complète, capacité ×10) si épuisée.
+  let etatSpam = { cle: null, file: [], idx: 0, largeur: 10, capacite: 400 };
+
+  function prochainSpam(grid) {
+    const cle = `${grid.k}|${grid.startLetter}|${grid.attempts.map(a => a.word + a.result.join('')).join(',')}`;
+    if (etatSpam.cle !== cle) {
+      etatSpam = { cle, file: genererMots(grid, 10, 400), idx: 0, largeur: 10, capacite: 400 };
+      log(`🧪 Aucun candidat des listes — génération anti-blocage : ${etatSpam.file.length} mots compatibles`);
+    }
+    while (etatSpam.idx < etatSpam.file.length) {
+      const mot = etatSpam.file[etatSpam.idx++];
+      if (motsInterdits.has(mot) || rejectedWords.has(mot) || seenWords.has(mot)) continue;
+      return mot;
+    }
+    if (etatSpam.largeur < 26) {
+      etatSpam.largeur = 26; etatSpam.capacite = 4000;
+      etatSpam.file = genererMots(grid, etatSpam.largeur, etatSpam.capacite);
+      etatSpam.idx = 0;
+      log(`🧪 Génération élargie : ${etatSpam.file.length} mots compatibles`);
+      return prochainSpam(grid);
+    }
+    return null;
   }
 
   function solverState(grid, excludedWords = new Set()) {
@@ -1068,7 +1230,7 @@
   const BOTING = {
     betweenKeys: () => 1,
     beforeEnter: () => 1,
-    betweenRounds: () => 15,
+    betweenRounds: () => 5,
     initialPause: () => 1
   };
 
@@ -1084,6 +1246,15 @@
   function typeWord(word) {
     const timing = getCurrentTiming();
     return async () => {
+      if (MODE === 'boting') {
+        // Boting : tous les keydown sont dispatchés d'affilée (les événements
+        // sont traités de façon synchrone par la page) — un mot part en ~1
+        // frame au lieu de k × timeout clampé.
+        for (const l of word.toUpperCase()) pressKey(l);
+        await new Promise(r => setTimeout(r, 0));
+        pressKey('Enter');
+        return;
+      }
       for (const l of word.toUpperCase()) {
         pressKey(l);
         await new Promise(r => setTimeout(r, timing.betweenKeys()));
@@ -1095,6 +1266,11 @@
 
   async function clearCurrentLine() {
     const timing = getCurrentTiming();
+    if (MODE === 'boting') {
+      for (let i = 0; i < 15; i++) pressKey('Backspace');
+      await new Promise(r => setTimeout(r, 10));
+      return;
+    }
     for (let i = 0; i < 15; i++) {
       pressKey('Backspace');
       await new Promise(r => setTimeout(r, timing.betweenKeys()));
@@ -1174,7 +1350,7 @@
       }
       if (popup) {
         autoBusy = false;
-        autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 50 : 200);
+        autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 20 : 200);
         return;
       }
 
@@ -1257,10 +1433,10 @@
             // il est lent (une reproposition prématurée gaspillerait un coup).
             // Toast déjà vu pour ce mot = refus certain : inutile d'attendre
             // la validation, on repropose tout de suite.
-            const BUDGET = toastsMot >= 1 ? 1 : (MODE === 'boting' ? 20 : 40);  // 20 ms × N = 400 / 800 ms
+            const BUDGET = toastsMot >= 1 ? 1 : (MODE === 'boting' ? 26 : 40);  // 15 ms × N = 390 / 800 ms
             let g2 = null;
             for (let i = 0; i < BUDGET; i++) {
-              await new Promise(r => setTimeout(r, 20));
+              await new Promise(r => setTimeout(r, MODE === 'boting' ? 15 : 20));
               g2 = readGrid();
               const tour = !g2 || g2.startLetter === null ||
                 g2.startLetter !== grid.startLetter || g2.k !== grid.k ||
@@ -1314,7 +1490,7 @@
         if (ligne !== ligneStable && attenteStabilisation < 8) {
           ligneStable = ligne;
           attenteStabilisation++;
-          await new Promise(r => setTimeout(r, MODE === 'boting' ? 250 : 500));
+          await new Promise(r => setTimeout(r, MODE === 'boting' ? 120 : 500));
           autoBusy = false;
           autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 5 : 100);
           return;
@@ -1350,7 +1526,17 @@
         lastAttemptCount = grid.attempts.length;
       }
 
-      const nextGuess = getNextGuess(grid, seenWords);
+      let nextGuess = getNextGuess(grid, seenWords);
+      if (!nextGuess) {
+        // Manche insoluble en liste (solution hors dictionnaire) : mode spam —
+        // on soumet des mots générés compatibles avec toutes les couleurs, un
+        // refus ne coûte rien et le bannissement purge les ratés.
+        const motSpam = prochainSpam(grid);
+        if (motSpam) {
+          log('🧪 Mot généré (hors listes) : ' + motSpam);
+          nextGuess = motSpam;
+        }
+      }
       if (!nextGuess) {
         log('❌ Plus de mots valides, attente d\'une mise à jour...');
         autoBusy = false;

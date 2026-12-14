@@ -417,3 +417,55 @@ table reste meilleure (2.840 vs 2.900) — risque accepté car le fit MLE rejett
 fortement l'uniformité (688 nats). Endgame inchangé (le mode counts en fin de
 partie reste neutre : 2.640). **Le gain est ≈ 0.019 coup/manche, soit ~35
 coups économisés sur 1 841 manches.**
+
+## Collecte de masse — arbre de décision précalculé + anti-blocage (collector v7.7)
+
+Objectif : maximiser le débit de collecte (mots réels pour calibrer pool et
+distribution, cf. les sections prior/ERE plus haut). Trois leviers :
+
+### 1. Arbre de décision (`tools/arbre_collecte.mjs` → `data/arbre_collecte.json`)
+
+Pour chaque (longueur, lettre), précalcul récursif du mot à jouer pour les
+chemins de feedback les plus probables, sur 3 niveaux : ouverture (entropie max,
+départage fréquence), puis nœuds eatt (E[coups] + bonus candidat, garantie de
+victoire, fin de partie = candidat le plus fréquent). Particularités collecte :
+
+- **Départage fréquence absolu** (MARGE_FREQ = 0.2 coup) : à qualité
+  d'information quasi égale, le mot le PLUS FRÉQUENT gagne — une part notable
+  des mots de l'étendu est refusée par le serveur, jouer fréquent maximise la
+  probabilité d'acceptation et évite les cycles refus/bannissement. Marge
+  élargie (0.45) contre les mots totalement inconnus de fr_freq.
+- **Anti-impasse candidat** : dernier coup = forcément un candidat (un
+  surrogate ne peut jamais gagner) ; à pire cas égal le scindeur candidat est
+  préféré (option d'épuisement). Corrige la seule perte observée sur 3 000
+  parties de vérification (raver vs rager, 2 candidats pour 1 coup).
+- Déploiement limité (classes top-40 par nœud, nœuds de classe ≤ 25 mots non
+  déployés — la décision live y est déjà quasi instantanée) : 10 244 nœuds,
+  227 Ko, 2 min de génération.
+
+Vérification (`tools/verifier_arbre.mjs`, 3 000 tirages aléatoires) : 2 999
+victoires (99.97 %), 2.892 coups moyens, **54.9 % des décisions réglées par
+simple descente d'arbre** (100 % des ouvertures, 50.6 % des 2ᵉ coups), le reste
+en live sur des pools déjà petits.
+
+### 2. Anti-blocage (fini les attentes infinies)
+
+Chaîne de repli complète dans le collecteur :
+
+1. arbre → 2. table d'ouverture → 3. eatt live (+ garantie, anti-impasse) →
+4. filtrage lettre à lettre sur l'étendu complet → 5. **génération** : mots
+compatibles avec TOUTES les couleurs observées (vertes fixées, jaunes présents
+ailleurs — gestion des doublons par quota, absentes éliminées), lettres les
+plus fréquentes d'abord, soumis un à un. Un refus ne coûte rien : le
+bannissement existant purge les ratés, la manche se poursuit jusqu'à trouver le
+mot hors dictionnaire. File élargie une fois (branche complète, ×10) si
+épuisée.
+
+### 3. Vitesse
+
+- REJECT_AFTER 5 → 4 (bannissement plus rapide des mots refusés).
+- Mode boting : frappe SYNCHRONE (tous les keydown dispatchés d'affilée — les
+  événements sont traités de façon synchrone par la page) : un mot part en
+  ~1 frame au lieu de k × timeout clampé à 4 ms ; backspaces groupés ;
+  stabilisation 250 → 120 ms ; budget d'attente validation 20×20 → 26×15 ms
+  (sortie plus fine) ; inter-poll popup 50 → 20 ms ; inter-manches 15 → 5 ms.
