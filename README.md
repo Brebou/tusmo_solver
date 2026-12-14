@@ -55,11 +55,20 @@ retire ensuite des 4 listes.
 
 Le checker (collecteur v8) fait l'inverse en coups gratuits : tant que la solution est
 certaine (un seul candidat restant) et qu'il reste ≥ 2 essais, le bot soumet à la place du
-coup gagnant les mots du corpus non encore testés (même 1re lettre, même longueur, les plus
-fréquents d'abord). Tout mot affiché dans la grille — sonde ou recherche — est un mot
+coup gagnant les mots du corpus non encore testés (même 1re lettre, même longueur, les moins
+probables d'abord : un refus coûte < 1 s et ne consomme pas d'essai — la queue rare carte
+en premier la sortie de distribution du dictionnaire du jeu ; 291 891 des 466 710 mots de la
+liste étendue n'ont pas de rang de fréquence et passent en dernier). Plafonds par manche :
+12 sondes refusées, 2 acceptées (une acceptation brûle un essai gratuit). Tout mot affiché dans la grille — sonde ou recherche — est un mot
 accepté par le dictionnaire du jeu : il alimente `### ACCEPTES ###` → `data/mots_acceptes.txt`
 (dépendance future : bonus de probabilité pour les mots validés). Un mot déjà accepté ne
-peut plus jamais être banni ; un refus de sonde est un refus vérifié. Une cadence minimale
+peut plus jamais être banni ; un refus de sonde est un refus vérifié.
+Récupération anti-faux-bans : un mot banni localement n'est pas retiré de la liste des
+solutions (un ban local ne prouve pas que le mot n'est pas le secret du jeu) — s'il reste
+l'unique candidat, il est rejoué ; accepté, il est automatiquement réhabilité et retiré des
+interdits. Les mots déjà acceptés ne sont jamais re-soumis comme sondes ni comme tests
+(arbre, sondes d'info, solveur live), sauf s'ils restent des candidats solution viables.
+Une cadence minimale
 de 20 ms entre deux soumissions évite les faux refus dus au spam.
 
 Depuis la v8.1, le checker exploite aussi les coups 2-3 des manches vite résolues : si la
