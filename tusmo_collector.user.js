@@ -1,9 +1,10 @@
 // ==UserScript==
 // @name         Tusmo Collector v8.2
 // @namespace    https://tusmo.fr/
-// @version      8.2-mobile-ui
+// @version      8.2.1-mobile-ui
 // @description  Collecteur + checker Tusmo : résout sans jamais perdre (arbre de décision précalculé, repli live, puis génération anti-blocage), enregistre les mots à trouver (tirages), sonde le dictionnaire du jeu en coups gratuits (mots acceptés) et tient la liste noire
 // @match        *://tusmo.analogue-prod.com/*
+// @match        *://*.tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
 // @match        *://*.tusmo.xyz/*
 // @match        *://tusmo.fr/*
@@ -1868,7 +1869,7 @@
     }
 
     const title = document.createElement('div');
-    title.textContent = 'Tusmo Collector v8.2';
+    title.textContent = 'Tusmo Collector v8.2.1';
     title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move';
 
     const state = document.createElement('div');
@@ -2081,7 +2082,7 @@
       basculeBtn.onclick = () => { replie = !replie; appliquerRepli(); };
       title.textContent = '';
       const titreTxt = document.createElement('span');
-      titreTxt.textContent = 'Tusmo Collector v8.2';
+      titreTxt.textContent = 'Tusmo Collector v8.2.1';
       title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move;display:flex;align-items:center;justify-content:space-between;gap:10px';
       title.appendChild(titreTxt);
       title.appendChild(basculeBtn);
@@ -2157,12 +2158,31 @@
     el.textContent = txt;
   }
 
+  // Bandeau d'erreur de dernier recours : si quoi que ce soit échoue au
+  // démarrage, quelque chose de VISIBLE s'affiche quand même (sinon un crash
+  // silencieux est indiscernable d'une injection ratée du userscript).
+  function afficherBandeauErreur(e) {
+    try {
+      const cible = document.body || document.documentElement;
+      const b = document.createElement('div');
+      b.textContent = '⚠️ Tusmo Collector : erreur au démarrage — ' + (e && e.message ? e.message : e);
+      b.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483647;background:#c0392b;color:#fff;padding:8px 10px;font:12px/1.4 monospace';
+      cible.appendChild(b);
+    } catch (e2) { try { console.error('[TusmoSolver] init:', e); } catch (e3) {} }
+  }
+
   // ==================== INIT ====================
   async function init() {
-    buildPanel();
-    refresh();
-    await chargerMots();
-    refresh();
+    try {
+      // Certains gestionnaires de userscripts mobiles déclenchent document-idle
+      // alors que <body> n'est pas encore là — attendre, sinon appendChild échoue.
+      if (!document.body) {
+        await new Promise(r => document.addEventListener('DOMContentLoaded', r, { once: true }));
+      }
+      buildPanel();
+      refresh();
+      await chargerMots();
+      refresh();
     let timer = null;
     new MutationObserver(() => {
       clearTimeout(timer);
@@ -2190,8 +2210,13 @@
       }
     }).observe(document.body, { childList: true, subtree: true });
     log('Prêt. Mode:', MODE, '| Mots:', tousLesMots.length);
+    } catch (e) {
+      log('❌ Erreur init:', e);
+      afficherBandeauErreur(e);
+    }
   }
 
-  if (document.readyState !== 'loading') init();
-  else window.addEventListener('DOMContentLoaded', init);
+  const demarrer = () => { init().catch(e => { log('❌ Erreur init:', e); afficherBandeauErreur(e); }); };
+  if (document.readyState !== 'loading') demarrer();
+  else window.addEventListener('DOMContentLoaded', demarrer);
 })();
