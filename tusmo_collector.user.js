@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Collector v8.2
 // @namespace    https://tusmo.fr/
-// @version      8.2.2-mobile-grid
+// @version      8.2.3-mobile-probe
 // @description  Collecteur + checker Tusmo : résout sans jamais perdre (arbre de décision précalculé, repli live, puis génération anti-blocage), enregistre les mots à trouver (tirages), sonde le dictionnaire du jeu en coups gratuits (mots acceptés) et tient la liste noire
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://*.tusmo.analogue-prod.com/*
@@ -42,7 +42,16 @@
   const ARBRE_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/arbre_collecte.json';
   const FREQ_URL = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/fr_freq_complet.txt';
   const FREQ_URL_REPLI = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/fr_freq.txt';
-  const MAX_PAIRS = 3000000;
+  // Détection mobile (tôt, car elle conditionne aussi les budgets de calcul) :
+  // écran tactile ou viewport étroit. Tout le comportement mobile est derrière
+  // ce drapeau — la version PC garde exactement le même comportement.
+  const MOBILE = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || window.innerWidth < 700;
+  // Budget de paires pool×restant pour le calcul live : sur téléphone, 3 M
+  // d'évaluations de feedback bloquent le fil principal plusieurs secondes
+  // (freeze perçu comme un crash) — surtout en 5 lettres où le restant est
+  // le plus gros (8043 solutions). 600 k reste rapide et largement suffisant
+  // pour la qualité de décision à ce stade de partie.
+  const MAX_PAIRS = MOBILE ? 600000 : 3000000;
   const EATT_BITS = 8;
   // Biais de fréquence DYNAMIQUE : le score (E, minimisé) d'un mot rare est
   // majoré jusqu'à (1 + biais) ×, celui du mot le plus fréquent encore possible
@@ -109,6 +118,13 @@
   let feedbackCache = new Map();
   let motVuEnSaisie = false;     // le mot en vol a été vu dans la ligne de saisie du plateau lu
   let desyncConsecutifs = 0;     // abandons consécutifs « mot jamais vu en saisie » (garde anti-ban aveugle)
+  // Plateau fidèle : identité (k, x0) du plateau où NOS soumissions atterrissent
+  // réellement. Sur mobile plusieurs plateaux coexistent (jeux affichés côte à
+  // côte / empilés) et le choix au score peut basculer d'un poll à l'autre vers
+  // un autre plateau → 1re lettre et longueur périmées → candidats du mauvais
+  // mot en boucle. Une fois verrouillé, ce plateau gagne le choix tant qu'il
+  // existe ; le verrou saute si le plateau disparaît ou en cas de désynchronisation.
+  let plateauFidele = null;
 
   // ==================== UTILS ====================
   const log = (...a) => { if (DEBUG) console.log('[TusmoSolver]', ...a); };
@@ -496,8 +512,9 @@
       // écran) — il ne doit JAMAIS gagner, sinon le bot relit l'ANCIEN mot
       // (ancienne 1re lettre) et soumet des candidats pour le mauvais mot.
       const terminee = vides === 0 && active === 0 && played > 0;
-      const score = active * 10000 + vides * 100 + played * 10 + letters + b.rows.length
+      let score = active * 10000 + vides * 100 + played * 10 + letters + b.rows.length
         - (terminee ? 100000 : 0);
+      if (plateauFidele && b.k === plateauFidele.k && Math.abs(b.x0 - plateauFidele.x0) < 80) score += 1000000;
       log(`🧩 Plateau ${b.k}×${b.rows.length} → actif:${active} joué:${played} lettres:${letters} vides:${vides}${terminee ? ' TERMINÉ' : ''}`);
       if (score > bestScore) { bestScore = score; best = b; }
     }
@@ -561,7 +578,7 @@
       attempts.push({ word, result: states.map(s => (s === -1 ? 0 : s)) });
     }
 
-    return { k, startLetter, attempts, activeLine };
+    return { k, startLetter, attempts, activeLine, x0: board.x0 };
   }
 
   // Debug console : __TS_DEBUG() pour voir ce que le script détecte
@@ -1357,8 +1374,11 @@
       if (!remaining.length) return [];
     }
     // Au-delà, même une découpe parfaite ne passe pas le test de garantie :
-    // inutile de payer le calcul.
-    if (remaining.length < 2 || remaining.length > 800) return [];
+    // inutile de payer le calcul. (Plafond réduit sur mobile : le coût est
+    // candidats × restant évaluations de feedback — rester sous ~1 M pour ne
+    // pas bloquer le fil principal du téléphone.)
+    const PLAFOND_RESTANT = MOBILE ? 400 : 800;
+    if (remaining.length < 2 || remaining.length > PLAFOND_RESTANT) return [];
     const remainingSet = new Set(remaining);
     const nClasses = 3 ** k;
     const classes = new Int32Array(nClasses);
@@ -1367,7 +1387,7 @@
     for (const m of tousLesMots) {
       if (m.length !== k || m[0] !== startLetter) continue;
       if (remainingSet.has(m) || motsInterdits.has(m) || rejectedWords.has(m) || seenWords.has(m)) continue;
-      if (++vus > 8000) break;
+      if (++vus > (MOBILE ? 3000 : 8000)) break;
       classes.fill(0);
       const mCodes = codeDe(m);
       for (const s of remaining) classes[feedbackCodeBinaire(mCodes, codeDe(s), k)]++;
@@ -1627,6 +1647,14 @@
       // l'export ### ACCEPTES ### — et réhabilitation d'un éventuel faux bannissement.
       for (const a of grid.attempts) marquerAccepte(a.word);
 
+      // Verrou « plateau fidèle » : ce plateau est celui où NOS mots atterrissent
+      // (tentative validée ou ligne de saisie) — il doit gagner le choix tant
+      // qu'il existe, même si un autre plateau semble plus attractif au score.
+      if (lastSentWord && (grid.attempts.some(a => a.word === lastSentWord) ||
+          (grid.activeLine && grid.activeLine.includes(lastSentWord)))) {
+        plateauFidele = { k: grid.k, x0: grid.x0 };
+      }
+
       // ⚠️ D'ABORD le mot en attente — AVANT la détection de nouveau tour.
       // Avant, resetForNewWord tournait avant ce bloc : si le mot refusé était
       // sur la 1re ligne d'une manche (attempts = 0, lastAttemptCount = 0),
@@ -1718,6 +1746,9 @@
             motEnTest = null;
             motVuEnSaisie = false;
             lastAttemptCount = -1;
+            // L'identité du plateau lu est suspecte (nos mots n'y atterrissent
+            // pas) → relâcher le verrou pour permettre une re-sélection.
+            plateauFidele = null;
             if (desyncConsecutifs >= 5) {
               autoPaused = true;
               log('⏸️ PAUSE auto : saisie/lecture désynchronisée — vérifier la grille puis relancer.');
@@ -1898,10 +1929,8 @@
     if (banBtn) banBtn.textContent = `🚫 ${motsInterdits.size} interdit(s)`;
   }
 
-  // Détection mobile (une fois pour toutes) : écran tactile ou viewport étroit.
-  // Tout le comportement mobile est derrière ce drapeau — la version PC garde
-  // exactement le même rendu et les mêmes interactions qu'avant.
-  const MOBILE = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || window.innerWidth < 700;
+  // (Détection mobile : voir MOBILE en tête de script — elle conditionne aussi
+  // les budgets de calcul.)
   const PANNEAU_REPLIE_KEY = 'tusmo_panneau_replie';
 
   function buildPanel() {
