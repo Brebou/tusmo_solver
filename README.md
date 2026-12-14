@@ -14,6 +14,7 @@ Solveur et bot pour le jeu Tusmo (tusmo.fr / tusmo.xyz).
 | `data/mots_tusmo_coeur.txt` | 318 893 | Haute confiance : mots validés contre le dictionnaire réel de tusmo.xyz + mots vérifiés en jeu collectés par le collecteur (zéro mot connu comme refusé). Idéal pour suggérer des mots jouables à un humain. |
 | `data/mots_tusmo_etendu.txt` | 466 710 | Rappel maximal : fusion de toutes les sources (dépôt, cœur, SUTOM, ODS, ODS6) privée des mots connus comme refusés par le jeu et de la liste noire. Aucun mot potentiellement valide n'est perdu ; les rares faux positifs sont bannis en jeu par le solveur. |
 | `data/mots_noirs.txt` | — | Liste noire : mots refusés par le jeu (5 propositions sans validation). Alimentée manuellement (export local du collecteur), purgée des listes par `collecter_tirages.py --purger`. |
+| `data/mots_acceptes.txt` | — | Mots acceptés par le dictionnaire du jeu (toute soumission affichée dans la grille, sondes du checker comprises) — distinct des tirages : le jeu accepte plus qu'il ne tire (ex. verbes conjugués). Alimenté par la section `### ACCEPTES ###` du collage combiné. |
 | `mots_fr.txt` | 318 883 | Liste historique, identique au cœur à 2 mots près. |
 | `mots_fr_filtres.txt` | 274 268 | Liste historique filtrée. |
 | `mots_fr_merged.txt` | 422 666 | Superset historique (contient 156 mots refusés par tusmo.xyz). |
@@ -41,6 +42,7 @@ python3 tools/etendre_dictionnaire.py                    # extension de l'étend
 python3 tools/filtrer_conjugaisons.py                    # régénère les listes solutions
 python3 tools/curer_dictionnaire.py --interdits bans.txt # + mots interdits additionnels
 python3 tools/collecter_tirages.py --purger              # retire les mots de data/mots_noirs.txt des 4 listes
+python3 tools/collecter_tirages.py --acceptes            # mots acceptés (export checker)
 ```
 
 La boucle d'amélioration : les mots bannis en jeu par le solveur (clé `tusmo_mots_interdits`,
@@ -50,3 +52,12 @@ Le collecteur bannit de son côté les mots refusés : détection par observatio
 grille ratées ne réinitialisent plus rien), bannis localement (même clé, purgeable via le
 bouton ♻ Reset qui vide aussi les tirages collectés) ; `collecter_tirages.py --purger` les
 retire ensuite des 4 listes.
+
+Le checker (collecteur v8) fait l'inverse en coups gratuits : tant que la solution est
+certaine (un seul candidat restant) et qu'il reste ≥ 2 essais, le bot soumet à la place du
+coup gagnant les mots du corpus non encore testés (même 1re lettre, même longueur, les plus
+fréquents d'abord). Tout mot affiché dans la grille — sonde ou recherche — est un mot
+accepté par le dictionnaire du jeu : il alimente `### ACCEPTES ###` → `data/mots_acceptes.txt`
+(dépendance future : bonus de probabilité pour les mots validés). Un mot déjà accepté ne
+peut plus jamais être banni ; un refus de sonde est un refus vérifié. Une cadence minimale
+de 20 ms entre deux soumissions évite les faux refus dus au spam.
