@@ -7,13 +7,9 @@ accents), dédoublonnés et fusionnés avec le fichier existant.
 
 - Mode par défaut  : ajoute les tirages à data/tirages_collectes.txt
 - Mode --noirs     : ajoute les mots refusés à data/mots_noirs.txt
-- Mode --acceptes  : ajoute les mots acceptés à data/mots_acceptes.txt
-- Collage combiné  : un texte contenant des sections « ### TIRAGES ### »,
-  « ### NOIRS ### » et « ### ACCEPTES ### » (bouton 📋 du bot) est routé
-  automatiquement, quel que soit le mode. Tirages = mots effectivement à
-  trouver (tout vert) ; acceptés = mots admis par le dictionnaire du jeu
-  (toute soumission affichée dans la grille, sondes du checker comprises) —
-  le jeu accepte plus qu'il ne tire (ex. verbes conjugués).
+- Collage combiné  : un texte contenant des sections « ### TIRAGES ### » et
+  « ### NOIRS ### » (bouton 📋 du bot) est routé automatiquement, quel que
+  soit le mode.
 - Mode --purger    : retire TOUS les mots de la liste noire des 4 listes du
   dépôt (coeur, etendu + les 2 listes de solutions dérivées) — à faire après
   une sync du collector, puis à commit/push pour que tout le monde en profite.
@@ -23,7 +19,6 @@ Usage :
   python3 tools/collecter_tirages.py fichier.txt
   cat mots.txt | python3 tools/collecter_tirages.py -
   python3 tools/collecter_tirages.py --noirs          # mots refusés
-  python3 tools/collecter_tirages.py --acceptes       # mots acceptés
   python3 tools/collecter_tirages.py --purger         # purge les listes
 """
 
@@ -35,7 +30,6 @@ from pathlib import Path
 RACINE = Path(__file__).resolve().parent.parent
 FICHIER = RACINE / "data" / "tirages_collectes.txt"
 FICHIER_NOIRS = RACINE / "data" / "mots_noirs.txt"
-FICHIER_ACCEPTES = RACINE / "data" / "mots_acceptes.txt"
 LISTES = [
     RACINE / "data" / "mots_tusmo_coeur.txt",
     RACINE / "data" / "mots_tusmo_etendu.txt",
@@ -73,12 +67,8 @@ def collecter_noirs(texte: str) -> None:
     fusionner(FICHIER_NOIRS, extraire_mots(texte), "mots refusés")
 
 
-def collecter_acceptes(texte: str) -> None:
-    fusionner(FICHIER_ACCEPTES, extraire_mots(texte), "mots acceptés")
-
-
 MOTIF_SECTION = re.compile(
-    r"^#{2,}\s*(TIRAGES|NOIRS|ACCEPTES)\s*#{2,}\s*$", re.MULTILINE | re.IGNORECASE
+    r"^#{2,}\s*(TIRAGES|NOIRS)\s*#{2,}\s*$", re.MULTILINE | re.IGNORECASE
 )
 
 
@@ -91,10 +81,10 @@ def collecter_combine(texte: str) -> bool:
     """
     if not MOTIF_SECTION.search(texte):
         return False
-    parties = {"TIRAGES": [], "NOIRS": [], "ACCEPTES": []}
+    parties = {"TIRAGES": [], "NOIRS": []}
     courant = None
     for ligne in texte.splitlines():
-        m = re.match(r"^\s*#{2,}\s*(TIRAGES|NOIRS|ACCEPTES)\s*#{2,}\s*$", ligne, re.IGNORECASE)
+        m = re.match(r"^\s*#{2,}\s*(TIRAGES|NOIRS)\s*#{2,}\s*$", ligne, re.IGNORECASE)
         if m:
             courant = m.group(1).upper()
             continue
@@ -104,8 +94,6 @@ def collecter_combine(texte: str) -> bool:
         collecter("\n".join(parties["TIRAGES"]))
     if parties["NOIRS"]:
         collecter_noirs("\n".join(parties["NOIRS"]))
-    if parties["ACCEPTES"]:
-        collecter_acceptes("\n".join(parties["ACCEPTES"]))
     return True
 
 
@@ -140,8 +128,7 @@ def main() -> int:
     if "--purger" in args:
         return purger_noirs()
     mode_noirs = "--noirs" in args
-    mode_acceptes = "--acceptes" in args
-    args = [a for a in args if a != "--noirs" and a != "--acceptes"]
+    args = [a for a in args if a != "--noirs"]
     if args and args[0] != "-":
         texte = Path(args[0]).read_text(encoding="utf-8")
     else:
@@ -151,8 +138,6 @@ def main() -> int:
         return 0
     if mode_noirs:
         collecter_noirs(texte)
-    elif mode_acceptes:
-        collecter_acceptes(texte)
     else:
         collecter(texte)
     return 0

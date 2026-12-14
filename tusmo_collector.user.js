@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Tusmo Collector v8.0
+// @name         Tusmo Collector v6.9
 // @namespace    https://tusmo.fr/
-// @version      8.0-collect-check
-// @description  Collecteur + checker Tusmo : résout sans jamais perdre (arbre de décision précalculé, repli live, puis génération anti-blocage), enregistre les mots à trouver (tirages), sonde le dictionnaire du jeu en coups gratuits (mots acceptés) et tient la liste noire
+// @version      7.7-collect
+// @description  Collecteur de solutions Tusmo : résout vite sans jamais perdre (arbre de décision précalculé, repli live, puis génération anti-blocage), enregistre chaque mot trouvé (mode infini) pour le banc d'essai
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
 // @match        *://*.tusmo.xyz/*
@@ -66,11 +66,6 @@
   const SANS_EVOLUTION_MAX = 4;
   // Clé de persistance de la liste des mots interdits
   const FORBIDDEN_KEY = 'tusmo_mots_interdits';
-  // Clé de persistance des mots acceptés par le jeu (checker : sondes + recherche)
-  const ACCEPTES_KEY = 'tusmo_mots_acceptes';
-  // Checker : sonder le dictionnaire du jeu avec les coups gratuits (solution
-  // certaine + ≥ 2 coups restants). Toggle ☑ du panneau.
-  let CHECKER = true;
 
   // ==================== GLOBAL STATE ====================
   let tousLesMots = [];
@@ -81,7 +76,6 @@
   let TABLE_ARBRE = null;         // arbre de décision précalculé (data/arbre_collecte.json)
   let FREQ = null;                // rang de fréquence (départage des quasi ex æquo)
   let motsInterdits = new Set();  // mots refusés par Tusmo, persistés entre les sessions
-  let motsAcceptes = new Set();   // mots acceptés par le dictionnaire du jeu (sondes comprises)
   let autoBusy = false;
   let autoPaused = false;
   let lastAttemptCount = -1;
@@ -129,10 +123,6 @@
       // Charger d'abord les mots interdits : ils sont retirés de la liste au loading
       motsInterdits = chargerInterdits();
       if (motsInterdits.size) log(`🚫 ${motsInterdits.size} mot(s) interdit(s) chargé(s)`);
-      // Puis les mots acceptés (checker) : ils ne sont PAS retirés des listes,
-      // ils orientent les sondes (un mot accepté n'a plus besoin d'être testé).
-      motsAcceptes = chargerAcceptes();
-      if (motsAcceptes.size) log(`✅ ${motsAcceptes.size} mot(s) accepté(s) chargé(s)`);
 
       const txt = await gmFetch(urlListe());
       tousLesMots = txt.split(/\r?\n/)
@@ -212,65 +202,10 @@
     }
   }
 
-  // ---- Liste persistante des mots acceptés par le jeu (checker) ----
-  function chargerAcceptes() {
-    try {
-      let raw = null;
-      if (typeof GM_getValue === 'function') raw = GM_getValue(ACCEPTES_KEY, null);
-      if (raw === null || raw === undefined) raw = localStorage.getItem(ACCEPTES_KEY);
-      const arr = JSON.parse(raw || '[]');
-      return new Set(arr.map(w => (w || '').toLowerCase()).filter(Boolean));
-    } catch (e) {
-      log('⚠️ Impossible de lire les mots acceptés:', e);
-      return new Set();
-    }
-  }
-
-  // Sauvegarde throttlée : les sondes peuvent ajouter des centaines de mots à
-  // la minute — sérialiser 10⁵ mots à chaque acceptation serait O(n²).
-  let sauvegardeAcceptesTimer = null;
-  function sauvegarderAcceptes() {
-    if (sauvegardeAcceptesTimer) return;
-    sauvegardeAcceptesTimer = setTimeout(() => {
-      sauvegardeAcceptesTimer = null;
-      try {
-        const arr = JSON.stringify([...motsAcceptes]);
-        if (typeof GM_setValue === 'function') GM_setValue(ACCEPTES_KEY, arr);
-        localStorage.setItem(ACCEPTES_KEY, arr);
-      } catch (e) {
-        log('⚠️ Impossible de sauvegarder les mots acceptés:', e);
-      }
-    }, 2000);
-  }
-
-  // Le jeu a affiché le mot dans la grille = il est dans son dictionnaire.
-  // Vérité serveur : réhabilite un mot banni par erreur (faux noirs observés).
-  function marquerAccepte(word) {
-    if (!word) return;
-    const w = word.toLowerCase();
-    if (!motsAcceptes.has(w)) {
-      motsAcceptes.add(w);
-      sauvegarderAcceptes();
-      updateSolBtn();
-    }
-    if (motsInterdits.delete(w) || rejectedWords.delete(w)) {
-      sauvegarderInterdits();
-      log(`♻️ ${w} accepté par le jeu alors qu'il était banni → réhabilité`);
-    }
-  }
-
   // Bannir un mot refusé par Tusmo : persisté, retiré immédiatement des listes
   function bannirMot(word) {
     if (!word) return;
     const w = word.toLowerCase();
-    // Contradiction : le jeu a déjà accepté ce mot (sonde ou recherche) — un
-    // « refus » ultérieur est un artefact (lag, spam) → jamais de ban, on
-    // l'écarte juste localement pour cette manche.
-    if (motsAcceptes.has(w)) {
-      log(`⛔ ${w} déjà accepté par le jeu → bannissement ignoré (faux refus)`);
-      rejectedWords.add(w);
-      return;
-    }
     if (!motsInterdits.has(w)) {
       motsInterdits.add(w);
       sauvegarderInterdits();
@@ -1216,74 +1151,6 @@
     return null;
   }
 
-  // ==================== CHECKER : SONDES DE DICTIONNAIRE ====================
-  // Le dictionnaire du jeu (mots ACCEPTÉS) est bien plus grand que la liste des
-  // mots À TROUVER : un verbe conjugué se soumet mais n'est presque jamais
-  // tiré. Toute tentative affichée dans la grille (sonde ou mot de recherche)
-  // est donc un mot accepté → ensemble « acceptés » (### ACCEPTES ###) ; un
-  // mot refusé 4× va en liste noire comme avant (pour une sonde, c'est un
-  // refus VÉRIFIÉ). Les manches servent de banc d'essai : quand la solution
-  // est CERTAINE (un seul candidat solutions restant) et qu'il reste ≥ 2
-  // coups, on soumet à la place du coup gagnant des mots du corpus non encore
-  // testés (même 1re lettre, même longueur, les plus fréquents d'abord — le
-  // dictionnaire du jeu est un sous-ensemble probable des mots fréquents du
-  // corpus).
-  // Garantie de ne jamais perdre : une sonde refusée ne consomme pas de coup,
-  // une sonde acceptée en consomme un — on ne sonde donc que s'il reste ≥ 2
-  // coups, et le dernier coup reste toujours la solution. La solution survit
-  // au feedback de toute sonde acceptée (un mot est toujours compatible avec
-  // son propre feedback) → le filtrage la conserve quoi qu'il arrive.
-  let etatSonde = { cle: null, gagnant: null };
-
-  // Solution certaine : un seul candidat « solutions » survit aux feedbacks
-  // (sans repli lettre à lettre — si la solution est hors liste solutions, on
-  // n'a aucune certitude et on ne sonde pas).
-  function gagnantCertain(grid) {
-    if (!motsSolutions.length) return null;
-    const { k, startLetter, attempts } = grid;
-    let remaining = motsSolutions.filter(m => m.length === k && m[0] === startLetter && !motsInterdits.has(m));
-    for (const a of attempts) {
-      remaining = filtreParCode(remaining, a.word, codeDeTentative(a), k);
-      if (!remaining.length) return null;
-    }
-    return remaining.length === 1 ? remaining[0] : null;
-  }
-
-  // Meilleure sonde : mot du corpus non testé, même 1re lettre et même
-  // longueur, le plus fréquent d'abord. Exclus : gagnant, déjà acceptés,
-  // interdits, rejetés, déjà soumis cette manche.
-  function motSonde(grid, gagnant) {
-    const { k, startLetter } = grid;
-    let meilleur = null, rangMeilleur = Infinity;
-    for (const m of tousLesMots) {
-      if (m.length !== k || m[0] !== startLetter) continue;
-      if (m === gagnant || motsAcceptes.has(m) || motsInterdits.has(m) ||
-          rejectedWords.has(m) || seenWords.has(m)) continue;
-      const r = FREQ ? (FREQ.get(m) ?? 1000000) : 0;
-      if (r < rangMeilleur) {
-        rangMeilleur = r;
-        meilleur = m;
-        if (r <= 1) break;
-      }
-    }
-    return meilleur;
-  }
-
-  // Choix checker : sonde si la solution est certaine et qu'il reste ≥ 2
-  // coups, sinon la solution elle-même. null = solution non certaine → flux
-  // normal (arbre/table/eatt). Le cache par signature de grille évite de
-  // recalculer le gagnant à chaque poll ; une sonde acceptée change la
-  // signature → recompute (la solution y survit, cf. garantie plus haut).
-  function choixSonde(grid) {
-    const cle = grid.k + '|' + grid.startLetter + '|' +
-      grid.attempts.map(a => a.word + codeDeTentative(a)).join(',');
-    if (etatSonde.cle !== cle) etatSonde = { cle, gagnant: gagnantCertain(grid) };
-    if (!etatSonde.gagnant) return null;
-    const attemptsLeft = MAX_ATTEMPTS - grid.attempts.length;
-    if (attemptsLeft < 2) return etatSonde.gagnant;   // dernier coup : on gagne
-    return motSonde(grid, etatSonde.gagnant) || etatSonde.gagnant;
-  }
-
   function solverState(grid, excludedWords = new Set()) {
     const { k, startLetter } = grid;
     const allExcluded = new Set([...excludedWords, ...rejectedWords]);
@@ -1376,20 +1243,6 @@
     document.body.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true }));
   }
 
-  // Cadence anti-spam : le serveur a besoin de quelques dizaines de ms pour
-  // enregistrer une soumission — deux Entrées trop rapprochées peuvent faire
-  // passer un mot valide pour refusé (origine probable des faux noirs). On
-  // impose un délai minimal entre deux soumissions, tous chemins confondus
-  // (recherche, sondes, repropositions).
-  const DELAI_MIN_ENVOIS = 20;
-  let tempsDerniereSoumission = 0;
-  async function attendreDelaiEnvoi() {
-    const ecoule = Date.now() - tempsDerniereSoumission;
-    if (tempsDerniereSoumission > 0 && ecoule < DELAI_MIN_ENVOIS) {
-      await new Promise(r => setTimeout(r, DELAI_MIN_ENVOIS - ecoule));
-    }
-  }
-
   function typeWord(word) {
     const timing = getCurrentTiming();
     return async () => {
@@ -1400,7 +1253,6 @@
         for (const l of word.toUpperCase()) pressKey(l);
         await new Promise(r => setTimeout(r, 0));
         pressKey('Enter');
-        tempsDerniereSoumission = Date.now();
         return;
       }
       for (const l of word.toUpperCase()) {
@@ -1409,7 +1261,6 @@
       }
       await new Promise(r => setTimeout(r, timing.beforeEnter()));
       pressKey('Enter');
-      tempsDerniereSoumission = Date.now();
     };
   }
 
@@ -1509,11 +1360,6 @@
         autoPlayTimeout = setTimeout(autoPlayStep, MODE === 'boting' ? 5 : 100);
         return;
       }
-
-      // Toute tentative affichée dans la grille = mot accepté par le dictionnaire
-      // du jeu (sondes du checker comprises). Vérité serveur, enregistrée pour
-      // l'export ### ACCEPTES ### — et réhabilitation d'un éventuel faux bannissement.
-      for (const a of grid.attempts) marquerAccepte(a.word);
 
       // ⚠️ D'ABORD le mot en attente — AVANT la détection de nouveau tour.
       // Avant, resetForNewWord tournait avant ce bloc : si le mot refusé était
@@ -1618,7 +1464,6 @@
             } else {
               log(`↩️ Reproposition de ${lastSentWord} (${proposalCount + 1}/${REJECT_AFTER})`);
               await clearCurrentLine();
-              await attendreDelaiEnvoi();
               await typeWord(lastSentWord)();
               proposalCount++;  // Entrée pressée → une proposition de plus
             }
@@ -1681,11 +1526,7 @@
         lastAttemptCount = grid.attempts.length;
       }
 
-      let nextGuess = null;
-      // Checker : sonde le dictionnaire avec les coups gratuits (null tant que
-      // la solution n'est pas certaine → flux normal ci-dessous).
-      if (CHECKER) nextGuess = choixSonde(grid);
-      if (!nextGuess) nextGuess = getNextGuess(grid, seenWords);
+      let nextGuess = getNextGuess(grid, seenWords);
       if (!nextGuess) {
         // Manche insoluble en liste (solution hors dictionnaire) : mode spam —
         // on soumet des mots générés compatibles avec toutes les couleurs, un
@@ -1720,7 +1561,6 @@
       lettreEnvoi = grid.startLetter;
       kEnvoi = grid.k;
       log(`✅ Je joue: ${nextGuess} (proposition 1/${REJECT_AFTER})`);
-      await attendreDelaiEnvoi();
       tempsEnvoiMot = Date.now();
       await typeWord(nextGuess)();
       proposalCount = 1;  // Entrée pressée → 1re proposition
@@ -1739,13 +1579,13 @@
   let autoBtn, pauseBtn, banBtn, solBtn;
 
   function updateSolBtn() {
-    if (solBtn) solBtn.textContent = `📋 ${solutionsEnregistrees().length} · ✅ ${motsAcceptes.size} · 🚫 ${motsInterdits.size}`;
+    if (solBtn) solBtn.textContent = `📋 ${solutionsEnregistrees().length} · 🚫 ${motsInterdits.size}`;
   }
 
   // Ligne d'état de la collecte, affichée en tête du panneau.
   function etatCollecte() {
     const n = solutionsEnregistrees().length;
-    return `📋 ${n} tirage(s) · ✅ ${motsAcceptes.size} accepté(s) · 🚫 ${motsInterdits.size} interdit(s) (local)`;
+    return `📋 ${n} collecté(s) · 🚫 ${motsInterdits.size} interdit(s) (local)`;
   }
 
   function updateBanBtn() {
@@ -1757,7 +1597,7 @@
     panel.style.cssText = `position:fixed;top:10px;right:10px;z-index:99999;background:#1e1e2e;color:#fff;padding:10px 14px;border-radius:10px;font:13px/1.5 monospace;max-width:350px;box-shadow:0 4px 14px rgba(0,0,0,.4)`;
 
     const title = document.createElement('div');
-    title.textContent = 'Tusmo Collector v8.0';
+    title.textContent = 'Tusmo Collector v7.6';
     title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move';
 
     const state = document.createElement('div');
@@ -1821,22 +1661,16 @@
     }, '#c0392b');
     btnRow1.appendChild(banBtn);
 
-    // Export combiné : un seul collage avec les tirages (mots à trouver), les
-    // mots acceptés par le jeu (sondes comprises) et la liste noire, routés
-    // automatiquement par tools/collecter_tirages.py / le notebook.
-    solBtn = mkBtn(`📋 ${solutionsEnregistrees().length} · ✅ ${motsAcceptes.size} · 🚫 ${motsInterdits.size}`, () => {
+    // Export combiné : un seul collage avec les tirages ET la liste noire,
+    // routés automatiquement par tools/collecter_tirages.py / le notebook.
+    solBtn = mkBtn(`📋 ${solutionsEnregistrees().length} · 🚫 ${motsInterdits.size}`, () => {
       const tirages = solutionsEnregistrees();
       const noirs = [...motsInterdits];
-      const acceptes = [...motsAcceptes];
-      if (!tirages.length && !noirs.length && !acceptes.length) return;
-      let texte = '';
-      if (tirages.length) texte += '### TIRAGES ###\n' + tirages.join('\n') + '\n';
-      if (noirs.length) texte += '### NOIRS ###\n' + noirs.join('\n') + '\n';
-      if (acceptes.length) texte += '### ACCEPTES ###\n' + acceptes.join('\n') + '\n';
-      texte = texte.replace(/\n$/, '');
+      if (!tirages.length && !noirs.length) return;
+      const texte = '### TIRAGES ###\n' + tirages.join('\n') + '\n### NOIRS ###\n' + noirs.join('\n');
       if (typeof GM_setClipboard === 'function') GM_setClipboard(texte);
       else navigator.clipboard.writeText(texte);
-      log(`📋 ${tirages.length} tirage(s) · ✅ ${acceptes.length} accepté(s) · 🚫 ${noirs.length} interdit(s) copiés`);
+      log(`📋 ${tirages.length} tirage(s) + 🚫 ${noirs.length} interdit(s) copiés`);
     }, '#2e9e4f');
     btnRow1.appendChild(solBtn);
 
@@ -1845,26 +1679,19 @@
     const resetBtn = mkBtn('♻ Reset', () => {
       const nSol = solutionsEnregistrees().length;
       const nNoirs = motsInterdits.size;
-      const nAcc = motsAcceptes.size;
-      if (!nSol && !nNoirs && !nAcc) return;
+      if (!nSol && !nNoirs) return;
       const apercuNoirs = [...motsInterdits].slice(0, 10).join(', ') + (nNoirs > 10 ? '…' : '');
       if (confirm(
         'Vider les listes locales ?\n\n' +
         `• ${nSol} tirage(s) collecté(s)\n` +
-        `• ${nAcc} mot(s) accepté(s) (sondes)\n` +
         `• ${nNoirs} mot(s) interdit(s) (liste noire)\n${apercuNoirs}\n\n` +
         'Cette action est définitive (les listes du dépôt ne sont pas touchées).'
       )) {
         localStorage.removeItem(SOLUTIONS_KEY);
-        if (typeof GM_setValue === 'function') {
-          GM_setValue(FORBIDDEN_KEY, null);
-          GM_setValue(ACCEPTES_KEY, null);
-        }
+        if (typeof GM_setValue === 'function') GM_setValue(FORBIDDEN_KEY, null);
         localStorage.removeItem(FORBIDDEN_KEY);
-        localStorage.removeItem(ACCEPTES_KEY);
         motsInterdits.clear();
         rejectedWords.clear();
-        motsAcceptes.clear();
         updateSolBtn();
         updateBanBtn();
         chargerMots().then(refresh);
@@ -1917,15 +1744,6 @@
     btnRow2.appendChild(modeBtn);
     btnRow2.appendChild(autoBtn);
     btnRow2.appendChild(pauseBtn);
-
-    // Checker : sondes de dictionnaire avec les coups gratuits (solution
-    // certaine + ≥ 2 coups restants) → alimente l'ensemble « acceptés ».
-    const checkBtn = mkBtn(`☑ Sondes: ${CHECKER ? 'ON' : 'OFF'}`, () => {
-      CHECKER = !CHECKER;
-      checkBtn.textContent = `☑ Sondes: ${CHECKER ? 'ON' : 'OFF'}`;
-      log(`☑ Sondes de dictionnaire ${CHECKER ? 'activées' : 'désactivées'}`);
-    }, '#16a085');
-    btnRow2.appendChild(checkBtn);
 
     panel.appendChild(title);
     panel.appendChild(state);
