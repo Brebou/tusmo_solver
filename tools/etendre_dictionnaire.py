@@ -14,10 +14,22 @@ toutes les sources, moins les mots connus comme refusés :
   - shartiniquais/Tusmo-Solver  mots.txt (ODS)
   - SwiTool/TusmoSolver         ods6.txt
   - mots_fr_merged.txt          (superset historique du dépôt)
+  - LP-D/MOTUS corpus_fr.txt    (dictionnaire du jeu extrait en partie —
+                                 vérité terrain de ce qui est typable)
+  - LP-D/MOTUS known_valid_words.json (mots validés serveur)
+  - LP-D/MOTUS revealed_solutions.jsonl (solutions réelles observées)
+  - data/tirages_collectes.txt  (nos tirages réels — mots validés par le jeu)
 
 moins :
   - LP-D/MOTUS known_invalid_words.json (mots refusés, vérifiés serveur)
   - data/mots_noirs.txt (liste noire du collecteur, mots refusés en jeu)
+
+SAUF preuve contraire : un mot présent dans le dictionnaire du jeu extrait
+(corpus_fr.txt), dans les solutions révélées ou dans nos tirages réels est
+typable PAR DÉFINITION — 2 036 des 2 042 « refusés serveur » LP-D sont dans
+le corpus du jeu (faux refus : spam/lag, cf. liste noire du collecteur). Ces
+refus contradictoires sont ignorés : proposer un mot refusé coûte quelques
+secondes, rater une solution possible coûte la manche.
 
 Les formes finies sont retirées des listes SOLUTION à part, par
 filtrer_conjugaisons.py (à lancer juste après).
@@ -61,6 +73,18 @@ SOURCES = {
         "https://raw.githubusercontent.com/SwiTool/TusmoSolver/main/ods6.txt",
         "ODS6",
     ),
+    "corpus_jeu": (
+        "https://raw.githubusercontent.com/LP-D/MOTUS/main/data/corpus_fr.txt",
+        "dictionnaire du jeu tusmo.xyz extrait en partie (vérité terrain)",
+    ),
+    "valides_jeu": (
+        "https://raw.githubusercontent.com/LP-D/MOTUS/main/data/known_valid_words.json",
+        "mots validés serveur tusmo.xyz",
+    ),
+    "solutions_revelees": (
+        "https://raw.githubusercontent.com/LP-D/MOTUS/main/data/revealed_solutions.jsonl",
+        "solutions réelles observées tusmo.xyz",
+    ),
 }
 
 ASCII = re.compile(r"^[a-z]+$")
@@ -77,6 +101,26 @@ def charger_liste_texte(chemin: Path) -> set:
         for m in chemin.read_text(encoding="utf-8").splitlines()
         if m.strip() and "-" not in m
     }
+
+
+def charger_source(chemin: Path) -> set:
+    if chemin.suffix == ".json":
+        return {
+            sans_diacritiques(w.strip())
+            for w in json.loads(chemin.read_text(encoding="utf-8"))
+            if isinstance(w, str) and w.strip()
+        }
+    if chemin.suffix == ".jsonl":
+        mots = set()
+        for ligne in chemin.read_text(encoding="utf-8").splitlines():
+            try:
+                mot = json.loads(ligne).get("answer", "")
+            except Exception:
+                continue
+            if mot.strip():
+                mots.add(sans_diacritiques(mot.strip()))
+        return mots
+    return charger_liste_texte(chemin)
 
 
 def telecharger(nom: str, url: str, cache: Path) -> Path:
@@ -108,9 +152,15 @@ def main() -> int:
 
     brut = {}
     for nom, (url, _) in SOURCES.items():
-        brut[nom] = propre(charger_liste_texte(telecharger(nom, url, cache)))
+        brut[nom] = propre(charger_source(telecharger(nom, url, cache)))
     if (RACINE / "mots_fr_merged.txt").exists():
         brut["merged"] = propre(charger_liste_texte(RACINE / "mots_fr_merged.txt"))
+
+    tirages = [
+        w.strip().lower()
+        for w in (RACINE / "data" / "tirages_collectes.txt").read_text(encoding="utf-8").splitlines()
+        if w.strip()
+    ]
 
     interdits = brut["interdits_tusmo"]
     noirs = RACINE / "data" / "mots_noirs.txt"
@@ -118,11 +168,23 @@ def main() -> int:
         supp = propre(charger_liste_texte(noirs))
         interdits |= supp
         if supp:
-            print(f"Liste noire du collecteur : {len(supp)} mot(s) retiré(s)")
+            print(f"Liste noire du collecteur : {len(supp)} mot(s) candidat(s) au retrait")
+
+    # Vérité terrain : dictionnaire du jeu extrait, solutions révélées et nos
+    # tirages réels prouvent qu'un mot est typable. Un « refus » contradictoire
+    # est un faux refus (spam/lag) : on ne soustrait que les refusés HORS jeu.
+    preuves = brut["corpus_jeu"] | brut["solutions_revelees"] | set(tirages)
+    proteges = interdits & preuves
+    if proteges:
+        print(f"Faux refus ignorés (mots présents dans le jeu/tirages) : {len(proteges)}")
+    interdits -= preuves
 
     fusion = set(etendu_avant) | set(coeur)
     for nom, mots in brut.items():
         fusion |= mots
+    # Tirages réels : mots validés par le jeu comme solutions — toujours
+    # typables, ils doivent survivre même si aucune source ne les contient.
+    fusion |= set(tirages)
     etendu_apres = fusion - interdits
 
     delta = etendu_apres - etendu_avant
@@ -130,19 +192,30 @@ def main() -> int:
     provenance = Counter()
     for w in delta:
         clés = "aucune"
+        if w in brut["corpus_jeu"]:
+            clés = "JEU"
         if w in brut["ods6"]:
-            clés = "O6"
+            clés = (clés + "+O6") if clés != "aucune" else "O6"
         if w in brut["ods"]:
-            clés = "ODS" + ("+O6" if "O6" in clés else "")
+            clés = (clés + "+ODS") if clés != "aucune" else "ODS"
         if w in brut["sutom"]:
             clés += "+S"
         provenance[clés] += 1
 
-    tirages = [
-        w.strip()
-        for w in (RACINE / "data" / "tirages_collectes.txt").read_text(encoding="utf-8").splitlines()
-        if w.strip()
-    ]
+    for nom_garde, ensemble in (
+        ("mots du dictionnaire du jeu", brut["corpus_jeu"]),
+        ("mots validés serveur", brut["valides_jeu"]),
+        ("solutions révélées", brut["solutions_revelees"]),
+    ):
+        absents = sorted(w for w in ensemble if w not in etendu_apres)
+        if absents:
+            print(
+                f"❌ GARDE-FOU : {nom_garde} absents de la nouvelle étendu "
+                f"({len(absents)}) : {absents[:20]}",
+                file=sys.stderr,
+            )
+            return 1
+
     manquants = [t for t in tirages if t not in etendu_apres]
     if manquants:
         print(f"❌ GARDE-FOU : tirages réels absents de la nouvelle étendu : {manquants}", file=sys.stderr)
