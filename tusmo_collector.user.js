@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Collector v8.0
 // @namespace    https://tusmo.fr/
-// @version      8.0-collect-check
+// @version      8.1-collect-check
 // @description  Collecteur + checker Tusmo : résout sans jamais perdre (arbre de décision précalculé, repli live, puis génération anti-blocage), enregistre les mots à trouver (tirages), sonde le dictionnaire du jeu en coups gratuits (mots acceptés) et tient la liste noire
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -1086,7 +1086,9 @@
   //           rapide). Ensuite : eatt avec garantie de victoire, bascule
   //           surrogat/candidat dynamique selon l'état de la partie.
   function choisirMot(pool, remaining, attempts, attemptsLeft, k, startLetter) {
-      const wArbre = motDeArbre(k, startLetter, attempts, pool);
+      // L'arbre suppose que les tentatives sont SES propres mots : dès qu'une
+      // sonde (checker ou info) est dans la manche, descente interdite.
+      const wArbre = arbreValide ? motDeArbre(k, startLetter, attempts, pool) : null;
       if (wArbre) return wArbre;
       if (attempts.length === 0) {
           const w1 = motDeTable(k, startLetter);
@@ -1284,6 +1286,93 @@
     return motSonde(grid, etatSonde.gagnant) || etatSonde.gagnant;
   }
 
+  // ==================== SONDES D'INFORMATION (coups 2-3) ====================
+  // Le solveur trouve souvent la solution en 2-4 coups : la manche se termine
+  // avant d'avoir exploité les 6 essais. Tant que la position est CONFORTEABLE,
+  // on joue aux coups 2 et 3 des mots NON candidats (absents du restant — ils
+  // ne PEUVENT PAS être la solution, donc jamais de fin de manche prématurée)
+  // qui découpent le restant : une sonde acceptée consomme un essai mais donne
+  // du feedback ; une sonde refusée ne consomme RIEN. Garantie intacte : on ne
+  // sonde que si la pire classe après acceptation reste ≤ coups restants − 1
+  // (victoire assurée même au pire feedback) — les positions « délicates »
+  // (restant trop gros) ne déclenchent pas de sonde et suivent le flux normal.
+  // Sélection : découpe min-max d'abord (tolérance +1), puis mots non encore
+  // testés, puis les moins fréquents (les sondes-certaines du checker couvrent
+  // déjà le haut du classement ; celles-ci balayent le milieu de distribution).
+  // Plafonds par manche : 2 acceptées (« two words »), 4 refusées (temps).
+  let etatInfoSonde = { cle: null, file: [], idx: 0 };
+  let arbreValide = true;        // faux dès qu'un mot hors parcours d'arbre est joué
+  let sondesInfoJouees = 0;      // acceptées cette manche
+  let sondesInfoRefusees = 0;    // refusées cette manche
+  let derniereSondeInfo = null;
+
+  function choixSondeInfo(grid) {
+    // Comptabiliser le sort de la sonde précédente : acceptée = présente dans
+    // les tentatives ; refusée = bannie/rejetée depuis.
+    if (derniereSondeInfo) {
+      if (grid.attempts.some(a => a.word === derniereSondeInfo)) sondesInfoJouees++;
+      else if (motsInterdits.has(derniereSondeInfo) || rejectedWords.has(derniereSondeInfo)) sondesInfoRefusees++;
+      derniereSondeInfo = null;
+    }
+    if (sondesInfoJouees >= 2 || sondesInfoRefusees >= 4) return null;
+    const cle = grid.k + '|' + grid.startLetter + '|' +
+      grid.attempts.map(a => a.word + codeDeTentative(a)).join(',');
+    if (etatInfoSonde.cle !== cle) etatInfoSonde = { cle, file: construireSondeInfo(grid), idx: 0 };
+    while (etatInfoSonde.idx < etatInfoSonde.file.length) {
+      const m = etatInfoSonde.file[etatInfoSonde.idx++];
+      if (motsInterdits.has(m) || rejectedWords.has(m) || seenWords.has(m)) continue;
+      arbreValide = false;   // le parcours d'arbre suppose ses propres mots
+      derniereSondeInfo = m;
+      return m;
+    }
+    return null;
+  }
+
+  function construireSondeInfo(grid) {
+    const { k, startLetter, attempts } = grid;
+    const attemptsLeft = MAX_ATTEMPTS - attempts.length;
+    // Après l'ouverture uniquement, et il faut garder de la marge pour finir.
+    if (attempts.length < 1 || attemptsLeft < 3 || !motsSolutions.length) return [];
+    let remaining = motsSolutions.filter(m => m.length === k && m[0] === startLetter && !motsInterdits.has(m));
+    for (const a of attempts) {
+      remaining = filtreParCode(remaining, a.word, codeDeTentative(a), k);
+      if (!remaining.length) return [];
+    }
+    // Au-delà, même une découpe parfaite ne passe pas le test de garantie :
+    // inutile de payer le calcul.
+    if (remaining.length < 2 || remaining.length > 800) return [];
+    const remainingSet = new Set(remaining);
+    const nClasses = 3 ** k;
+    const classes = new Int32Array(nClasses);
+    const safe = [];
+    let vus = 0;
+    for (const m of tousLesMots) {
+      if (m.length !== k || m[0] !== startLetter) continue;
+      if (remainingSet.has(m) || motsInterdits.has(m) || rejectedWords.has(m) || seenWords.has(m)) continue;
+      if (++vus > 8000) break;
+      classes.fill(0);
+      const mCodes = codeDe(m);
+      for (const s of remaining) classes[feedbackCodeBinaire(mCodes, codeDe(s), k)]++;
+      let maxLose = 0;
+      for (let c = 0; c < nClasses; c++) if (classes[c] > maxLose) maxLose = classes[c];
+      if (maxLose <= attemptsLeft - 1) safe.push([m, maxLose]);
+    }
+    if (!safe.length) return [];
+    let min = Infinity;
+    for (const [, L] of safe) if (L < min) min = L;
+    const rangDe = (m) => FREQ ? (FREQ.get(m) ?? 0) : 0;   // 0 = hors corpus
+    const elus = safe.filter(([, L]) => L <= min + 1);
+    elus.sort((a, b) => {
+      const ua = motsAcceptes.has(a[0]) ? 1 : 0, ub = motsAcceptes.has(b[0]) ? 1 : 0;
+      if (ua !== ub) return ua - ub;                       // non testés d'abord
+      const ra = rangDe(a[0]), rb = rangDe(b[0]);
+      if ((ra > 0) !== (rb > 0)) return ra > 0 ? -1 : 1;   // corpus classé d'abord
+      if (ra !== rb) return rb - ra;                       // rares d'abord
+      return a[0] < b[0] ? -1 : 1;
+    });
+    return elus.map(x => x[0]);
+  }
+
   function solverState(grid, excludedWords = new Set()) {
     const { k, startLetter } = grid;
     const allExcluded = new Set([...excludedWords, ...rejectedWords]);
@@ -1337,6 +1426,10 @@
           toastAvantEnvoi = 0;
           ligneStable = null;
           feedbackCache.clear();
+          arbreValide = true;
+          sondesInfoJouees = 0;
+          sondesInfoRefusees = 0;
+          derniereSondeInfo = null;
           if (newWordDetected) {
               log(`🆕 Nouveau mot détecté: ${grid.k} lettres, départ "${grid.startLetter}"`);
           } else if (newRoundDetected) {
@@ -1682,9 +1775,11 @@
       }
 
       let nextGuess = null;
-      // Checker : sonde le dictionnaire avec les coups gratuits (null tant que
-      // la solution n'est pas certaine → flux normal ci-dessous).
+      // Checker : sonde le dictionnaire avec les coups gratuits (solution
+      // certaine), puis sondes d'information aux coups 2-3 (position confortable,
+      // mots non candidats — pas de fin de manche prématurée). null → flux normal.
       if (CHECKER) nextGuess = choixSonde(grid);
+      if (!nextGuess && CHECKER) nextGuess = choixSondeInfo(grid);
       if (!nextGuess) nextGuess = getNextGuess(grid, seenWords);
       if (!nextGuess) {
         // Manche insoluble en liste (solution hors dictionnaire) : mode spam —
@@ -1757,7 +1852,7 @@
     panel.style.cssText = `position:fixed;top:10px;right:10px;z-index:99999;background:#1e1e2e;color:#fff;padding:10px 14px;border-radius:10px;font:13px/1.5 monospace;max-width:350px;box-shadow:0 4px 14px rgba(0,0,0,.4)`;
 
     const title = document.createElement('div');
-    title.textContent = 'Tusmo Collector v8.0';
+    title.textContent = 'Tusmo Collector v8.1';
     title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move';
 
     const state = document.createElement('div');

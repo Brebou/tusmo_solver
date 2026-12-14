@@ -61,3 +61,10 @@ accepté par le dictionnaire du jeu : il alimente `### ACCEPTES ###` → `data/m
 (dépendance future : bonus de probabilité pour les mots validés). Un mot déjà accepté ne
 peut plus jamais être banni ; un refus de sonde est un refus vérifié. Une cadence minimale
 de 20 ms entre deux soumissions évite les faux refus dus au spam.
+
+Depuis la v8.1, le checker exploite aussi les coups 2-3 des manches vite résolues : si la
+position reste gagnable (pire classe ≤ coups restants − 1 après acceptation de la sonde),
+le bot joue des mots NON candidats qui découpent le restant — jamais de fin de manche
+prématurée. Sélection : découpe min-max (+1 de tolérance), puis mots non testés, puis les
+moins fréquents ; 2 sondes acceptées / 4 refusées max par manche. Priorités : 1) ne jamais
+perdre, 2) extraire un maximum d'information (validés, tirages, bannis).
