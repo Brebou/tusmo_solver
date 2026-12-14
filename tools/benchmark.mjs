@@ -19,7 +19,7 @@
 //   --n N                          nombre de mots à résoudre (défaut 200)
 //   --solutions FICHIER            rejoue exactement ces mots (1 mot/ligne)
 //   --algos a,b,c                  heuristic, current, current-safe, entropy-all,
-//                                  eatt, openers2-eatt
+//                                  eatt, openers1-eatt, quad1-eatt, quad-eatt
 //   --k N --letter X               restreint à une longueur / lettre de départ
 //   --max-pairs N                  budget |W|×|S| par décision (défaut 3 000 000)
 //   --bits N                       bits d'information supposés par coup pour le
@@ -500,6 +500,91 @@ function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99, c
   return best;
 }
 
+// Critère quadratique : minimiser Σ_c N_c² sur les classes de feedback HORS
+// victoire (gagner est gratuit, aucune classe à résoudre derrière). Normalisé,
+// Σ (N_c/N)² = 2^(−H₂) : minimiser la somme quadratique = maximiser l'entropie
+// de Rényi d'ordre 2 (probabilité de collision). Motivation « perspective
+// humaine » : borner la taille du pire sous-espace résiduel plutôt que
+// l'espérance de coups — un humain ne connait pas la liste des candidats et
+// doit savoir re-résoudre à la main chaque classe laissée ouverte. Mêmes
+// étages de sécurité que eatt (bestSafe, scindeur anti-impasse, bonus
+// candidat −1/N), seul le critère de rangement change.
+function quadWord(pool, remaining, k, maxPairs, freq, attemptsLeft = 99, cfg = {}) {
+  if (!remaining.length) return null;
+  const garantie = cfg.guarantee !== false;
+  const candBonus = cfg.candBonus !== false;
+  const W = prefiltrer(pool, remaining, k, maxPairs);
+  const nClasses = 3 ** k;
+  const classes = new Int32Array(nClasses);
+  const toutVert = nClasses - 1;
+  const N = remaining.length;
+  const invN2 = 1 / (N * N);
+  const candidats = new Set(remaining.map(x => x.w));
+  const tie = departageFreq(freq);
+  const biais = biaisDeFreq(attemptsLeft, N);
+  let rangBest = Infinity;
+  if (freq && biais > 0) {
+    for (const s of remaining) {
+      const r = freq.get(s.w);
+      if (r !== undefined && r < rangBest) rangBest = r;
+    }
+  }
+  let best = null, bestS = Infinity, bestRank = Infinity;
+  let bestSafe = null, bestSafeS = Infinity, bestSafeRank = Infinity;
+  let bestScindeur = null, bestScindeurLose = Infinity, bestScindeurS = Infinity, bestScindeurRank = Infinity;
+  // Bande de quasi-égalité sur le score normalisé (échelle [0,1]) : plus
+  // serrée que l'EPS de eatt (échelle O(1)..O(10)) — au-delà, on sacrifierait
+  // trop d'information au départage par fréquence.
+  const EPS = 0.002;
+  for (const m of W) {
+    classes.fill(0);
+    const mCodes = m.codes;
+    for (const s of remaining) classes[feedbackCode(mCodes, s.codes, k)]++;
+    let Q = 0, maxLose = 0;
+    for (let c = 0; c < nClasses; c++) {
+      const cnt = classes[c];
+      if (!cnt || c === toutVert) continue;
+      Q += cnt * cnt;
+      if (cnt > maxLose) maxLose = cnt;
+    }
+    let S = Q * invN2;
+    if (candBonus && candidats.has(m.w)) S -= 1 / N;
+    const garanti = !garantie || maxLose <= attemptsLeft - 1;
+    const rank = freq ? (freq.get(m.w) ?? 1000000) : 0;
+    let Saj = S;
+    if (rangBest !== Infinity) {
+      const ratio = rank <= rangBest ? 1 : rangBest / rank;
+      Saj = S * (1 + biais * (1 - ratio));
+    }
+    if (garanti) {
+      if (bestSafe === null || Saj < bestSafeS - EPS) {
+        bestSafeS = Saj; bestSafeRank = rank; bestSafe = m;
+      } else if (Saj < bestSafeS + EPS && rank < bestSafeRank) {
+        bestSafeS = Math.min(bestSafeS, Saj); bestSafeRank = rank; bestSafe = m;
+      }
+    }
+    if (maxLose < bestScindeurLose || (maxLose === bestScindeurLose && (Saj < bestScindeurS - EPS || (Saj < bestScindeurS + EPS && rank < bestScindeurRank)))) {
+      bestScindeurLose = maxLose; bestScindeurS = Saj; bestScindeurRank = rank; bestScindeur = m;
+    }
+    if (best === null || Saj < bestS - EPS) {
+      bestS = Saj; bestRank = rank; best = m;
+    } else if (Saj < bestS + EPS && rank < bestRank) {
+      bestS = Math.min(bestS, Saj); bestRank = rank; best = m;
+    }
+  }
+  if (garantie && bestSafe !== null) return bestSafe;
+  if (garantie && bestScindeur !== null) return bestScindeur;
+  return best;
+}
+
+function quadGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, cfg) {
+  if (remaining.length <= attemptsLeft) {
+    if (remaining.length === 1) return remaining[0];
+    return quadWord(remaining, remaining, k, maxPairs, freq, attemptsLeft, cfg);
+  }
+  return quadWord(pool, remaining, k, maxPairs, freq, attemptsLeft, cfg);
+}
+
 // Ouvreurs précalculés (tools/openers.mjs) : le 1er et 2e mot sont des
 // surrogatesmaximisant l'information conjointe, coût de décision nul.
 function chargerOuvreurs(cheminArg) {
@@ -525,6 +610,21 @@ function motDeClasse(table, k, lettre, code, pool) {
 }
 
 const STRATEGIES = {
+  'quad1-eatt': {
+    // Coup 1 : critère quadratique (opener « perspective humaine »). Coups 2+ :
+    // eatt live (la table de classes des ouvreurs dépend de w1, invalide ici).
+    cfg: {},
+    pick: ({ pool, remaining, attempts, attemptsLeft, k, maxPairs, bits, freq, algoCfg }) => {
+      if (attempts.length === 0) return quadGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, algoCfg);
+      return eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, algoCfg);
+    },
+  },
+  'quad-eatt': {
+    // Critère quadratique à CHAQUE coup (mêmes étages de sécurité que eatt).
+    cfg: {},
+    pick: ({ pool, remaining, attemptsLeft, k, maxPairs, freq, algoCfg }) =>
+      quadGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, algoCfg),
+  },
   heuristic: {
     pick: ({ pool, remaining, k }) => heuristicWord(pool, remaining, k),
   },
@@ -675,25 +775,59 @@ function eattGarantie(pool, remaining, k, attemptsLeft, maxPairs, bits, freq, cf
   return eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft, cfg);
 }
 
+// ==================== MÉTRIQUES PERSPECTIVE HUMAINE ====================
+// Profil de la partition induite par un guess sur le pool restant : taille du
+// sous-espace, plus grande classe de feedback hors victoire, somme quadratique
+// normalisée (2^−H₂), entropie de Shannon, nombre de classes non vides.
+// Calculé APRÈS le choix (une passe O(|remaining|)) — coût négligeable devant
+// la décision elle-même (|W'|×|S| paires).
+function metriquesPartition(choix, remaining, k) {
+  const nClasses = 3 ** k;
+  const classes = new Int32Array(nClasses);
+  const mCodes = choix.codes;
+  for (const s of remaining) classes[feedbackCode(mCodes, s.codes, k)]++;
+  const toutVert = nClasses - 1;
+  const N = remaining.length;
+  let maxClass = 0, quad = 0, nCl = 0, H = 0;
+  for (let c = 0; c < nClasses; c++) {
+    const cnt = classes[c];
+    if (!cnt) continue;
+    nCl++;
+    if (c !== toutVert) {
+      if (cnt > maxClass) maxClass = cnt;
+      quad += cnt * cnt;
+    }
+    const p = cnt / N;
+    H -= p * Math.log2(p);
+  }
+  return { N, maxClass, quadN: quad / (N * N), H, nCl };
+}
+
 // ==================== SIMULATION D'UNE PARTIE ====================
 function simuler(itemSolution, pool, cand, k, pickFn, opts) {
   let remaining = cand;
   let dernierCode = null;
   const attempts = [];
   const decisions = [];
+  const metriques = [];
   for (let t = 1; t <= MAX_ATTEMPTS; t++) {
     const t0 = performance.now();
     const choix = pickFn({ pool, cand, remaining, attempts, attemptsLeft: MAX_ATTEMPTS - attempts.length, k, lettre: itemSolution.w[0], dernierCode, ...opts });
     decisions.push(performance.now() - t0);
-    if (!choix) return { win: false, attempts: t, decisions, coups: attempts.map(a => a.w), raison: 'blocage' };
-    if (choix.w === itemSolution.w) return { win: true, attempts: t, decisions, coups: attempts.map(a => a.w), raison: null };
+    if (!choix) return { win: false, attempts: t, decisions, coups: attempts.map(a => a.w), metriques, raison: 'blocage' };
+    metriques.push({ t, ...metriquesPartition(choix, remaining, k) });
+    if (choix.w === itemSolution.w) {
+      metriques[metriques.length - 1].postN = 0;
+      return { win: true, attempts: t, decisions, coups: attempts.map(a => a.w), metriques, raison: null };
+    }
     const code = feedbackCode(choix.codes, itemSolution.codes, k);
     remaining = filtre(remaining, choix, code, k);
+    metriques[metriques.length - 1].postN = remaining.length;
     dernierCode = code;
     attempts.push({ w: choix.w, code });
-    if (!remaining.length) return { win: false, attempts: t, decisions, coups: attempts.map(a => a.w), raison: 'hors_liste' };
+    if (!remaining.length) return { win: false, attempts: t, decisions, coups: attempts.map(a => a.w), metriques, raison: 'hors_liste' };
   }
-  return { win: false, attempts: MAX_ATTEMPTS, decisions, coups: attempts.map(a => a.w), raison: 'echec' };
+  return { win: false, attempts: MAX_ATTEMPTS, decisions, coups: attempts.map(a => a.w), metriques, raison: 'echec' };
 }
 
 // ==================== BATCH ====================
@@ -845,6 +979,39 @@ async function main() {
     rapport.resultats[algo] = ligne;
     // Détail par partie (comparaisons appariées entre algorithmes).
     ligne.partiesDetail = parties.map(p => ({ win: p.win, n: p.attempts, coups: p.coups }));
+    // Métriques « perspective humaine » agrégées par coup : taille du sous-espace
+    // avant/après le coup (N / postN), plus grande classe de feedback, somme
+    // quadratique normalisée, entropie, nombre de classes.
+    const parCoup = {};
+    for (const p of parties) {
+      for (const m of p.metriques || []) (parCoup[m.t] = parCoup[m.t] || []).push(m);
+    }
+    ligne.metriquesParCoup = {};
+    for (const t of Object.keys(parCoup).map(Number).sort((a, b) => a - b)) {
+      const arr = parCoup[t];
+      const n = arr.length;
+      const moy = f => arr.reduce((a, x) => a + f(x), 0) / n;
+      const maxC = arr.map(x => x.maxClass).sort((a, b) => a - b);
+      const postNs = arr.map(x => x.postN ?? 0).sort((a, b) => a - b);
+      ligne.metriquesParCoup[t] = {
+        n,
+        Nmoy: moy(x => x.N),
+        Np90: percentile(arr.map(x => x.N), 90),
+        Nmax: Math.max(...arr.map(x => x.N)),
+        postNmoy: moy(x => x.postN ?? 0),
+        postNp90: percentile(postNs, 90),
+        postNmax: postNs[postNs.length - 1],
+        maxClassMoy: moy(x => x.maxClass),
+        maxClassP90: percentile(maxC, 90),
+        maxClassMax: maxC[maxC.length - 1],
+        quadNmoy: moy(x => x.quadN),
+        HMoy: moy(x => x.H),
+        classesMoy: moy(x => x.nCl),
+        partPostN10: arr.filter(x => (x.postN ?? 0) <= 10).length / n,
+        partPostN50: arr.filter(x => (x.postN ?? 0) <= 50).length / n,
+        partPostN200: arr.filter(x => (x.postN ?? 0) <= 200).length / n,
+      };
+    }
     lignesTableau.push({
       algo,
       vict: `${wins.length}/${parties.length}`,
@@ -874,6 +1041,43 @@ async function main() {
   console.log(cles.map((c, i) => fmt(entetes[i], c)).join('  '));
   console.log(sep);
   for (const l of lignesTableau) console.log(cles.map(c => fmt(l[c], c)).join('  '));
+
+  // Table « perspective humaine » : après chaque coup, quel sous-espace reste-
+  // t-il à résoudre ? maxClass = plus grande classe de feedback hors victoire
+  // (le pire sous-espace qu'un humain devra re-traiter à la main), postN =
+  // candidats restants, quadN = Σ (N_c/N)² = 2^−H₂ (probabilité de collision),
+  // H = entropie de Shannon de la partition.
+  const entetesM = ['algo', 'coup', 'n', 'N moy', 'N p90', 'postN moy', 'postN p90', 'maxC moy', 'maxC p90', 'maxC max', 'quadN', 'H', '≤10', '≤50', '≤200'];
+  const lignesM = [];
+  for (const algo of algoNoms) {
+    const mpc = rapport.resultats[algo].metriquesParCoup || {};
+    for (const t of Object.keys(mpc)) {
+      if (Number(t) > 4) continue;
+      const m = mpc[t];
+      lignesM.push({
+        algo, coup: t, n: String(m.n),
+        nm: m.Nmoy.toFixed(1), np: m.Np90.toFixed(0),
+        pm: m.postNmoy.toFixed(1), pp: m.postNp90.toFixed(0),
+        mm: m.maxClassMoy.toFixed(1), mp: m.maxClassP90.toFixed(0), mx: String(m.maxClassMax),
+        q: m.quadNmoy.toFixed(4), h: m.HMoy.toFixed(2),
+        s10: (100 * m.partPostN10).toFixed(0) + '%',
+        s50: (100 * m.partPostN50).toFixed(0) + '%',
+        s200: (100 * m.partPostN200).toFixed(0) + '%',
+      });
+    }
+  }
+  if (lignesM.length) {
+    console.log('\nPerspective humaine — sous-espaces résiduels par coup (postN = candidats restants après le coup ; ≤k = % des coups laissant ≤k candidats)');
+    const clesM = ['algo', 'coup', 'n', 'nm', 'np', 'pm', 'pp', 'mm', 'mp', 'mx', 'q', 'h', 's10', 's50', 's200'];
+    const droitesM = new Set(['coup', 'n', 'nm', 'np', 'pm', 'pp', 'mm', 'mp', 'mx', 'q', 'h', 's10', 's50', 's200']);
+    const largeurM = {};
+    clesM.forEach((c, i) => { largeurM[c] = Math.max(entetesM[i].length, ...lignesM.map(l => String(l[c]).length)); });
+    const fmtM = (txt, c) => droitesM.has(c) ? String(txt).padStart(largeurM[c]) : String(txt).padEnd(largeurM[c]);
+    console.log(clesM.map((c, i) => fmtM(entetesM[i], c)).join('  '));
+    console.log(clesM.map(c => '-'.repeat(largeurM[c])).join('  '));
+    for (const l of lignesM) console.log(clesM.map(c => fmtM(l[c], c)).join('  '));
+  }
+
   console.log(`\nTemps total du banc : ${(tGlobal / 1000).toFixed(1)}s`);
 
   if (args.out) {

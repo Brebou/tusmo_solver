@@ -469,3 +469,78 @@ mot hors dictionnaire. File élargie une fois (branche complète, ×10) si
   ~1 frame au lieu de k × timeout clampé à 4 ms ; backspaces groupés ;
   stabilisation 250 → 120 ms ; budget d'attente validation 20×20 → 26×15 ms
   (sortie plus fine) ; inter-poll popup 50 → 20 ms ; inter-manches 15 → 5 ms.
+
+## Critère quadratique Σ Nc² — opener « perspective humaine » (mesuré)
+
+Hypothèse testée : pour un humain qui apprend (il ne connait pas la liste des
+candidats, il mémorisera surtout le PREMIER mot), minimiser la somme quadratique
+des tailles de sous-partitions Σ_c Nc² (classes hors victoire — gagner est
+gratuit) borne le pire sous-espace résiduel mieux que l'espérance de coups
+EATT, quitte à payer un peu d'espérance. Formulation équivalente : Σ (Nc/N)² =
+2^(−H₂) — minimiser la somme quadratique = maximiser l'entropie de Rényi
+d'ordre 2 (probabilité de collision), alors que EATT maximise une entropie de
+Shannon « lissée » par f(N) = 1 + log2(N)/bits.
+
+Implémentation (`tools/benchmark.mjs`) : `quadWord` reprend toute la
+scaffolding d'`eattWord` (préfiltre 3M, étage bestSafe maxLose ≤ coups
+restants − 1, scindeur anti-impasse, bonus candidat −1/N, départage fréquence
+dans une bande EPS = 0.002 sur le score normalisé) — seul le critère de
+rangement change. Deux variantes :
+
+- `quad1-eatt` : critère quadratique au coup 1 uniquement, puis eatt live
+  (les entrées de 2ᵉ coup de la table d'ouvreurs dépendent de w1, invalides ici) ;
+- `quad-eatt` : critère quadratique à CHAQUE coup.
+
+Banc : 766 tirages réels 6–9 lettres (échantillon stridé 1/3 de
+`data/tirages_collectes.txt`, 2 583 lignes), bits 12, biais fréquence 0.032.
+
+```
+algo               victoires  coups.moy  ≤2      ≤3      méd.déc   p95.déc
+openers1-eatt      766/766    2.581      45.8 %  96.0 %  0.026 ms  53 ms
+openers1only-eatt  766/766    2.585      46.5 %  94.9 %  0.045 ms  64 ms
+quad1-eatt         766/766    2.648      43.1 %  92.4 %  14.0 ms   534 ms
+quad-eatt          766/766    2.915      25.2 %  84.3 %  5.3 ms    461 ms
+```
+
+Apparié (mêmes tirages) : quad1 bat openers1 sur 148 parties, perd sur 103
+(Δ total +51 coups) ; quad-eatt perd net (Δ +256 coups, 120 parties à 4+ coups
+contre 31).
+
+### Ce que dit la métrique « humaine » (profil des partitions par coup)
+
+Après le coup 1 (766 parties, pool moyen 2 748 candidats) :
+
+```
+opener            maxClasse moy  p90   max   restants moy  p90  ≤10 restants
+openers1-eatt     55.8           102   105   12.3          30   68 %
+quad              43.7           69    89    14.3          37   57 %
+```
+
+Après le coup 2 et au-delà, les quatre algorithmes convergent (maxClasse
+moyenne 2.0–2.2, restants ≤ 3 en médiane) : le sous-espace résiduel n'est plus
+le goulot, n'importe quel bon scindeur l'éponge.
+
+Face-à-face des openers, par (longueur, lettre) sur les 104 paires jouables :
+26 openers identiques, le quad réduit la pire classe sur 59 paires (jusqu'à
+−37 mots : 8c `coltines` pire classe 102 → `cairotes` 65), l'EATT garde la
+pire classe plus petite sur 19 seulement.
+
+### Verdict
+
+- **Le critère quadratique est un bon OPENER pédagogique** : −22 % de pire
+  sous-espace en moyenne (−32 % au p90), pour +0.067 coup en espérance
+  (+2.6 %). Exactement le compromis prédit : l'ouvreur entropique découpe
+  mieux EN MOYENNE (restants p90 30 vs 37), l'ouvreur quadratique découpe
+  mieux EN PIRE CAS.
+- **À chaque coup, c'est dominé** : après une bonne ouverture les pools sont
+  trop petits pour que borner le pire cas serve à quoi que ce soit, et le
+  quad under-gamble (il préfère scinder que deviner un candidat, le bonus −1/N
+  pesant moins que dans EATT) → +0.33 coup et ≤2 en chute de 46 % à 25 %.
+- **Coût pratique** : l'ouverture quad est un calcul live (~130 ms médiane,
+  p95 534 ms) — pour le solveur/revoyeur il faudrait précalculer une table
+  d'ouvreurs quadratique (même format que `data/ouvreurs.json`), le reste de
+  la partie étant inchangé.
+- Piste si adoption revoyeur : table d'ouvreurs `quad` en coup 1 + eatt
+  ensuite, et graduer les verdicts sur le profil de partition (taille de la
+  classe dans laquelle le joueur vient de tomber) plutôt que sur la seule
+  espérance.
