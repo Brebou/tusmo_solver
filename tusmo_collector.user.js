@@ -1,11 +1,12 @@
 // ==UserScript==
-// @name         Tusmo Collector v8.0
+// @name         Tusmo Collector v8.2
 // @namespace    https://tusmo.fr/
-// @version      8.1-collect-check
+// @version      8.2-mobile-ui
 // @description  Collecteur + checker Tusmo : résout sans jamais perdre (arbre de décision précalculé, repli live, puis génération anti-blocage), enregistre les mots à trouver (tirages), sonde le dictionnaire du jeu en coups gratuits (mots acceptés) et tient la liste noire
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
 // @match        *://*.tusmo.xyz/*
+// @match        *://tusmo.fr/*
 // @match        *://www.tusmo.fr/*
 // @match        *://*.tusmo.fr/*
 // @run-at       document-idle
@@ -371,7 +372,10 @@
     // petit bandeau qui matchait le sélecteur et faisait basculer
     // popupOuverte() à chaque refus → « Popup fermée » → compteurs remis à
     // zéro → reproposition du même mot en boucle infinie.
-    if (r.height < 100 || r.width * r.height < 40000) return false;
+    // Le seuil de surface est détendu sur petit écran (mobile) : min(40000,
+    // 5 % du viewport) — sur desktop 5 % du viewport dépasse 40000 donc rien
+    // ne change, sur un téléphone une modale bloquante peut être plus petite.
+    if (r.height < 100 || r.width * r.height < Math.min(40000, window.innerWidth * window.innerHeight * 0.05)) return false;
     let cs;
     try { cs = getComputedStyle(el); } catch (e) { return false; }
     return cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') > 0.05;
@@ -1847,12 +1851,24 @@
     if (banBtn) banBtn.textContent = `🚫 ${motsInterdits.size} interdit(s)`;
   }
 
+  // Détection mobile (une fois pour toutes) : écran tactile ou viewport étroit.
+  // Tout le comportement mobile est derrière ce drapeau — la version PC garde
+  // exactement le même rendu et les mêmes interactions qu'avant.
+  const MOBILE = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || window.innerWidth < 700;
+  const PANNEAU_REPLIE_KEY = 'tusmo_panneau_replie';
+
   function buildPanel() {
     const panel = document.createElement('div');
     panel.style.cssText = `position:fixed;top:10px;right:10px;z-index:99999;background:#1e1e2e;color:#fff;padding:10px 14px;border-radius:10px;font:13px/1.5 monospace;max-width:350px;box-shadow:0 4px 14px rgba(0,0,0,.4)`;
+    if (MOBILE) {
+      // Mobile : le panneau 350 px en haut à droite couvre quasiment tout un
+      // écran de téléphone et bloque la grille. Il devient un panneau bas,
+      // pleine largeur, hauteur limitée et défilable.
+      panel.style.cssText = `position:fixed;left:8px;right:8px;bottom:8px;top:auto;z-index:99999;background:#1e1e2e;color:#fff;padding:10px 12px;border-radius:10px;font:13px/1.5 monospace;max-width:none;max-height:45vh;overflow-y:auto;-webkit-overflow-scrolling:touch;box-shadow:0 4px 14px rgba(0,0,0,.4)`;
+    }
 
     const title = document.createElement('div');
-    title.textContent = 'Tusmo Collector v8.1';
+    title.textContent = 'Tusmo Collector v8.2';
     title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move';
 
     const state = document.createElement('div');
@@ -1860,18 +1876,18 @@
     state.style.cssText = 'white-space:pre-wrap;opacity:.95';
 
     const btnRow1 = document.createElement('div');
-    btnRow1.style.cssText = 'display:flex;gap:6px;margin-top:8px';
+    btnRow1.style.cssText = 'display:flex;gap:6px;margin-top:8px' + (MOBILE ? ';flex-wrap:wrap' : '');
 
     const btnRow2 = document.createElement('div');
-    btnRow2.style.cssText = 'display:flex;gap:6px;margin-top:6px';
+    btnRow2.style.cssText = 'display:flex;gap:6px;margin-top:6px' + (MOBILE ? ';flex-wrap:wrap' : '');
 
     const delayRow = document.createElement('div');
-    delayRow.style.cssText = 'display:flex;gap:6px;margin-top:6px;align-items:center';
+    delayRow.style.cssText = 'display:flex;gap:6px;margin-top:6px;align-items:center' + (MOBILE ? ';flex-wrap:wrap' : '');
 
     const mkBtn = (label, fn, bg = '#5b6cff') => {
       const b = document.createElement('button');
       b.textContent = label;
-      b.style.cssText = `flex:1;padding:4px 6px;border:0;border-radius:6px;background:${bg};color:#fff;cursor:pointer;font-size:12px`;
+      b.style.cssText = `flex:1;padding:${MOBILE ? '9px 10px' : '4px 6px'};border:0;border-radius:6px;background:${bg};color:#fff;cursor:pointer;font-size:${MOBILE ? '13px' : '12px'};min-height:${MOBILE ? '38px' : '0'}`;
       b.onclick = fn;
       return b;
     };
@@ -2028,6 +2044,68 @@
     panel.appendChild(btnRow2);
     panel.appendChild(delayRow);
     document.body.appendChild(panel);
+
+    // ---- Mobile : repli du panneau en pastille + glisser tactile ----
+    // La pastille repliée laisse la grille entièrement utilisable ; un appui
+    // sur le bouton de la barre de titre rouvre le panneau. L'état replié est
+    // mémorisé. Côté PC : aucun changement (aucun bouton ajouté, style intact).
+    if (MOBILE) {
+      panel.id = 'ts-panel';
+      title.classList.add('ts-titre');
+      const styleTag = document.createElement('style');
+      styleTag.textContent = '#ts-panel.replie > div:not(.ts-titre){display:none!important}';
+      document.head.appendChild(styleTag);
+
+      let replie = true;
+      try { replie = localStorage.getItem(PANNEAU_REPLIE_KEY) !== '0'; } catch (e) {}
+
+      const basculeBtn = document.createElement('button');
+      basculeBtn.style.cssText = 'flex:none;padding:4px 14px;min-height:34px;border:0;border-radius:6px;background:#3a3f5c;color:#fff;font-size:14px;cursor:pointer';
+      const appliquerRepli = () => {
+        panel.classList.toggle('replie', replie);
+        basculeBtn.textContent = replie ? '▲' : '▼';
+        if (replie) {
+          panel.style.maxHeight = 'none';
+          panel.style.overflowY = 'visible';
+          panel.style.right = 'auto';
+          panel.style.width = 'auto';
+        } else {
+          panel.style.maxHeight = '45vh';
+          panel.style.overflowY = 'auto';
+          panel.style.right = '8px';
+          panel.style.width = 'auto';
+          panel.scrollTop = 0;
+        }
+        try { localStorage.setItem(PANNEAU_REPLIE_KEY, replie ? '1' : '0'); } catch (e) {}
+      };
+      basculeBtn.onclick = () => { replie = !replie; appliquerRepli(); };
+      title.textContent = '';
+      const titreTxt = document.createElement('span');
+      titreTxt.textContent = 'Tusmo Collector v8.2';
+      title.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:move;display:flex;align-items:center;justify-content:space-between;gap:10px';
+      title.appendChild(titreTxt);
+      title.appendChild(basculeBtn);
+      appliquerRepli();
+
+      // Glisser de la pastille repliée au doigt (le glisser du panneau ouvert
+      // resterait en conflit avec le défilement tactile).
+      let touchDrag = null;
+      title.addEventListener('touchstart', e => {
+        if (!replie) return;
+        const t = e.touches[0];
+        touchDrag = { x: t.clientX, y: t.clientY, l: panel.offsetLeft, t: panel.offsetTop };
+      }, { passive: true });
+      title.addEventListener('touchmove', e => {
+        if (!touchDrag) return;
+        e.preventDefault();
+        const t = e.touches[0];
+        panel.style.left = Math.max(0, Math.min(window.innerWidth - 60, touchDrag.l + t.clientX - touchDrag.x)) + 'px';
+        panel.style.top = Math.max(0, Math.min(window.innerHeight - 50, touchDrag.t + t.clientY - touchDrag.y)) + 'px';
+        panel.style.right = 'auto';
+        panel.style.bottom = 'auto';
+      }, { passive: false });
+      title.addEventListener('touchend', () => { touchDrag = null; });
+    }
 
     let drag = null;
     title.addEventListener('mousedown', e => {
