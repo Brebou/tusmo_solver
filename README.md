@@ -11,9 +11,9 @@ Solveur et bot pour le jeu Tusmo (tusmo.fr / tusmo.xyz).
 
 | Fichier | Mots | Rôle |
 |---|---|---|
-| `data/mots_tusmo_coeur.txt` | 318 893 | Haute confiance : mots validés contre le dictionnaire réel de tusmo.xyz + mots vérifiés en jeu collectés par le collecteur (zéro mot connu comme refusé). Idéal pour suggérer des mots jouables à un humain. |
-| `data/mots_tusmo_etendu.txt` | 466 710 | Rappel maximal : fusion de toutes les sources (dépôt, cœur, SUTOM, ODS, ODS6) privée des mots connus comme refusés par le jeu et de la liste noire. Aucun mot potentiellement valide n'est perdu ; les rares faux positifs sont bannis en jeu par le solveur. |
-| `data/mots_noirs.txt` | — | Liste noire : mots refusés par le jeu (5 propositions sans validation). Alimentée manuellement (export local du collecteur), purgée des listes par `collecter_tirages.py --purger`. |
+| `data/mots_tusmo_coeur.txt` | 318 976 | Haute confiance : mots validés contre le dictionnaire réel de tusmo.xyz + mots vérifiés en jeu collectés par le collecteur (zéro mot connu comme refusé). Idéal pour suggérer des mots jouables à un humain. |
+| `data/mots_tusmo_etendu.txt` | 563 462 | Rappel maximal : fusion de toutes les sources (dépôt, cœur, SUTOM, ODS, ODS6, dictionnaire du jeu extrait par [LP-D/MOTUS](https://github.com/LP-D/MOTUS), mots validés serveur, solutions révélées, tirages collectés) privée des seuls mots refusés **hors** dictionnaire du jeu. Couverture vérifiée : 0 mot du dictionnaire du jeu extrait manquant. |
+| `data/mots_noirs.txt` | 56 | Liste noire : mots refusés par le jeu (4 propositions sans validation), assainie des mots que le dictionnaire du jeu extrait contient (faux refus spam/lag). Alimentée manuellement (export local du collecteur), purgée des listes par `collecter_tirages.py --purger`. |
 | `data/mots_acceptes.txt` | — | Mots acceptés par le dictionnaire du jeu (toute soumission affichée dans la grille, sondes du checker comprises) — distinct des tirages : le jeu accepte plus qu'il ne tire (ex. verbes conjugués). Alimenté par la section `### ACCEPTES ###` du collage combiné. |
 | `mots_fr.txt` | 318 883 | Liste historique, identique au cœur à 2 mots près. |
 | `mots_fr_filtres.txt` | 274 268 | Liste historique filtrée. |
@@ -30,9 +30,19 @@ La curation s'appuie donc sur du recoupement de sources (voir
   **aucun** des 2 042 mots refusés documentés par
   [LP-D/MOTUS](https://github.com/LP-D/MOTUS) (`known_invalid_words.json`, vérifiés côté
   serveur sur tusmo.xyz), contre 207 pour la liste Scrabble ODS et 156 pour `mots_fr_merged.txt`.
-- **Étendu** : fusion de toutes les sources (cœur, `mots_fr_merged.txt`, SUTOM, ODS, ODS6),
-  moins les mots refusés connus et la liste noire. Cette extension couvre les mots acceptés
-  par le jeu mais absents de toutes les listes d'origine (cliquée, gobage, futons…).
+- **Étendu** : fusion de toutes les sources (cœur, `mots_fr_merged.txt`, SUTOM, ODS, ODS6,
+  **dictionnaire du jeu extrait** `corpus_fr.txt` de [LP-D/MOTUS](https://github.com/LP-D/MOTUS) —
+  vérité terrain de ce qui est typable, mots validés serveur, solutions révélées, tirages
+  collectés). Ne sont soustraits que les mots refusés **hors** dictionnaire du jeu et hors
+  tirages réels : 2 036 des 2 042 « refusés serveur » LP-D figurent dans le dictionnaire du
+  jeu (faux refus spam/lag), de même que 20 des 76 noirs du collecteur — ces contradictions
+  sont résolues en faveur du jeu. Couverture : 0 mot du dictionnaire du jeu extrait manquant.
+- **Listes solutions** : copies intégrales des listes de propositions, **sans** filtrage des
+  formes finies. L'hypothèse « une solution n'est jamais une forme finie » est réfutée :
+  « different » (solution réelle du collecteur) et « avaient/etaient/etiez » (solutions
+  révélées LP-D) existent — retirer ces mots créait des solutions absentes, donc des
+  certitudes impossibles et des manches perdues. Un mot en trop ne coûte que le temps de
+  le tester.
 
 ### Régénérer / mettre à jour
 
