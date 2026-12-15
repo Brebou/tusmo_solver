@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.31-reviewer
+// @version      0.6.33-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -21,7 +21,7 @@
   // ligne, le userscript n'est pas chargé (mauvaise version, install
   // périmée) ; avec cette ligne mais rien après, le DOM est illisible.
   try {
-    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.31-reviewer';
+    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.33-reviewer';
     console.warn('[TR-SONDE] Reviewer ' + v + ' chargé — ' + (typeof location !== 'undefined' ? location.href : ''));
   } catch (e) {}
 
@@ -2546,7 +2546,7 @@
     border:2.5px solid #fff;box-shadow:0 3px 0 #04272f73}
   .tr-badge svg{width:55%;height:55%}
   .tr-badge.brillant{background:#f2c867;color:#573408}
-  .tr-badge.meilleur{background:#d14848;color:#fff}
+  .tr-badge.meilleur{background:#3f9d3a;color:#fff}
   .tr-badge.bon{background:#3f9d3a;color:#fff}
   .tr-badge.correct{background:#17505f;color:#e8fff5}
   .tr-badge.imprecision{background:#e5b953;color:#573408}
@@ -2798,7 +2798,7 @@
   .tr-cmp-h .des{color:#e57373}
   .tr-cmp-h .egal{color:#6d8b93}
   .tr-cmp-qui{font:900 8px/1 'Nunito',system-ui;text-transform:uppercase;letter-spacing:.12em;color:#9fcfc0;width:26px;flex:none}
-  .tr-cmp-h b{margin-left:auto;color:#9fcfc0;font-weight:700}
+  .tr-cmp-h b{margin-left:auto;color:#9fcfc0;font-weight:700;flex:none}
   .tr-cmp-h .tr-mini-tuiles{margin:0}
   .tr-cmp-note{margin-top:4px;font:600 9px/1.4 'Nunito',system-ui;color:#6d8b93}
   .tr-mini-tuiles{display:inline-flex;gap:2px;vertical-align:middle}
@@ -2843,11 +2843,23 @@
     .tr-graphe{margin:0 12px 4px}
   }
 
+  /* ---- v0.6.33 : mots longs — rien ne déborde du panneau ---- */
+  .tr-coup-infos{min-width:0;flex:1 1 auto}
+  .tr-tuiles{max-width:100%;justify-content:center}
+  .tr-case .tr-mot{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .tr-cmp-qui{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  /* ---- v0.6.32 : légende repliée derrière un bouton info ---- */
+  .tr-note-zone{margin-top:14px;text-align:center}
+  .tr-info{width:28px;height:28px;border-radius:999px;border:none;cursor:pointer;
+    background:#ffffff1f;color:#9fcfc0;display:inline-flex;align-items:center;justify-content:center;
+    box-shadow:0 2px 0 #04272f73;transition:background .15s,transform .14s,color .15s}
+  .tr-info:hover{background:#ffffff2e;transform:translateY(-2px);color:#e8fff5}
+  .tr-info svg{width:15px;height:15px;display:block}
   /* ---- v0.6.31 : un seul lanceur sur mobile, bouton masqué panneau ouvert ---- */
   .tr-lanceur.tr-cache{display:none !important}
   /* ---- v0.6.31 : icônes du strip colorées comme les badges de verdict ---- */
   .tr-case.brillant .tr-glyph{color:#f2c867}
-  .tr-case.meilleur .tr-glyph{color:#d14848}
+  .tr-case.meilleur .tr-glyph{color:#3f9d3a}
   .tr-case.bon .tr-glyph{color:#3f9d3a}
   .tr-case.correct .tr-glyph{color:#56bccb}
   .tr-case.imprecision .tr-glyph{color:#e5b953}
@@ -2885,7 +2897,8 @@
     coche: '<polyline points="20 6 9 17 4 12"/>',
     croix: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
     alerte: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
-    etincelles: '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/>'
+    etincelles: '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/>',
+    info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>'
   };
   // Réplique du favicon officiel de tusmo.xyz (carré rouge, rond jaune, T blanc).
   const ICO_LOGO = '<svg class="tr-logo" viewBox="0 0 64 64" aria-hidden="true"><rect x="2" y="2" width="60" height="60" rx="14" fill="#d14848"/><circle cx="46" cy="46" r="14" fill="#e5b953"/><text x="30" y="47" font-family="\'Nunito\',\'Arial Black\',sans-serif" font-size="40" font-weight="900" fill="#fff" text-anchor="middle">T</text></svg>';
@@ -2901,6 +2914,7 @@
     '\u2717\uFE0E': 'croix',
     '??': 'alerte',
     '!!': 'etincelles',
+    '\u24D8': 'info',
   };
   const ICO_PLEINS = new Set(['cible', 'eclair', 'etoile']);
 
@@ -2959,6 +2973,27 @@
       </div>`;
   }
 
+  function basculerNote(racine) {
+    const note = racine.querySelector('#tr-note');
+    if (note) note.style.display = note.style.display === 'none' ? 'block' : 'none';
+  }
+
+  // Mots longs (7 lettres et plus) : la rangée de tuiles ne doit jamais
+  // déborder du panneau — on mesure le débordement réel et on rétrécit les
+  // tuiles (et leur police) pour tenir sur une seule ligne, centrées.
+  function ajusterTuiles(racine) {
+    const l = racine.querySelector('.tr-tuiles');
+    if (!l || l.children.length < 6 || l.scrollWidth <= l.clientWidth) return;
+    const k = l.children.length;
+    const gap = parseFloat(getComputedStyle(l).columnGap || getComputedStyle(l).gap) || 6;
+    const w = Math.max(18, Math.floor((l.clientWidth - (k - 1) * gap) / k));
+    for (const t of l.children) {
+      t.style.width = w + 'px';
+      t.style.height = w + 'px';
+      t.style.fontSize = Math.max(9, Math.round(w * 0.44)) + 'px';
+    }
+  }
+
   function pastilleCand(c) {
     return `<div class="tr-cand${c ? '' : ' nc'}" title="${c ? 'Candidat possible à ce moment' : 'Pas candidat — ne peut pas être la solution ce coup'}">${c ? 'C' : 'NC'}</div>`;
   }
@@ -2998,7 +3033,7 @@
       </div>
       <div class="tr-coup">
         ${badgeHTML(res.verdict)}
-        <div>
+        <div class="tr-coup-infos">
           <div class="tr-tuiles">${tuiles}</div>
           <div class="tr-verdictlabel">${res.verdict.label}${res.gagne ? ` · coup gagnant ${icoSVG('🎯', ' width="13" height="13" style="vertical-align:-2px"')}` : ''} · ${res.nbCandidats} candidat(s) possible(s) à ce moment${mini ? ` · <span title="Précision du coup : 100 % au top 1, étalée linéairement par écart au meilleur">${Math.round(precisionCoup(res.verdict.cls, res.delta))} %</span>` : ''}</div>
         </div>
@@ -3016,7 +3051,10 @@
       <div class="tr-rangligne">${res.rangE <= 1 ? "C'était la <b>meilleure option</b> du dictionnaire" : `<b>${res.rangE}<sup>e</sup> meilleure option</b> sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués`}</div>
       <div class="tr-alt-titre">Top 5 des meilleures options <span>sur ${res.nbAnalyses.toLocaleString('fr-FR')} mots évalués</span></div>
       ${altLignes || '<div class="tr-erreur">Analyse indisponible pour ce coup.</div>'}
-      <div class="tr-note">${icoSVG('!!')} brillant · ${icoSVG('★')} meilleur · ${icoSVG('✓︎')} bon · ${icoSVG('👍')} correct · ${icoSVG('🧩')} forcé (trouvé, seul candidat) · ${icoSVG('?!')} imprécision · ${icoSVG('✗︎')} coup manqué · ${icoSVG('??')} gaffe &nbsp;—&nbsp; <b style="color:#3f9d3a">C</b> candidat possible · <b style="color:#9fb7bd">NC</b> hors candidats (bonus de classement à partir du coup 2 seulement) &nbsp;—&nbsp; à score égal, départage par les lettres éliminées (pondérées fréquence) &nbsp;—&nbsp; barre haute : score eatt · barre basse : fréquence (log) · ← → pour naviguer</div>
+      <div class="tr-note-zone">
+        <button class="tr-info" id="tr-info" title="L\u00e9gende : verdicts, candidats, barres">${icoSVG('\u24D8')}</button>
+        <div class="tr-note" id="tr-note" style="display:none">${icoSVG('!!')} brillant · ${icoSVG('★')} meilleur · ${icoSVG('✓︎')} bon · ${icoSVG('👍')} correct · ${icoSVG('🧩')} forcé (trouvé, seul candidat) · ${icoSVG('?!')} imprécision · ${icoSVG('✗︎')} coup manqué · ${icoSVG('??')} gaffe &nbsp;—&nbsp; <b style="color:#3f9d3a">C</b> candidat possible · <b style="color:#9fb7bd">NC</b> hors candidats (bonus de classement à partir du coup 2 seulement) &nbsp;—&nbsp; à score égal, départage par les lettres éliminées (pondérées fréquence) &nbsp;—&nbsp; barre haute : score eatt · barre basse : fréquence (log) · ← → pour naviguer</div>
+      </div>
     `;
   }
 
@@ -3161,8 +3199,8 @@
         const demi = (qui, essai, reste, marque) => `<div class="tr-cmp-h${marque ? ' top' : ''}">${marque || ''}<span class="tr-cmp-qui">${qui}</span><span class="tr-cmp-t">${essai ? htmlTuilesAdv(essai) : '—'}</span><b>${reste != null ? fmtNb(reste) : ''}</b></div>`;
         const luiMeilleur = ej != null && ea != null && ea < ej;
         lignes.push('<div class="tr-cmp-l">' + (luiMeilleur
-          ? demi('adversaire', a, ea, fl) + demi('toi', j, ej, '')
-          : demi('toi', j, ej, fl) + demi('adversaire', a, ea, '')) + '</div>');
+          ? demi('lui', a, ea, fl) + demi('toi', j, ej, '')
+          : demi('toi', j, ej, fl) + demi('lui', a, ea, '')) + '</div>');
       }
       const bilan = toi === lui ? 'égalité' : (toi > lui ? 'avantage à toi' : 'avantage à lui');
       return `<div class="tr-cmp">
@@ -3361,6 +3399,8 @@
     box.innerHTML = '<div class="tr-carte">' + htmlCarte(res, p, i, true) + '</div>';
     box.querySelector('#tr-prev').onclick = () => naviguerMini(-1);
     box.querySelector('#tr-next').onclick = () => naviguerMini(1);
+    box.querySelector('#tr-info').onclick = () => basculerNote(box);
+    ajusterTuiles(box);
     const animerPistes = () => {
       box.querySelectorAll('.tr-piste i').forEach(el => { el.style.width = el.dataset.cible + '%'; });
     };
@@ -3522,6 +3562,8 @@
 
     carte.querySelector('#tr-prev').onclick = () => naviguer(-1);
     carte.querySelector('#tr-next').onclick = () => naviguer(1);
+    carte.querySelector('#tr-info').onclick = () => basculerNote(carte);
+    ajusterTuiles(carte);
     // Animation des barres : partir de 0 puis atteindre la cible.
     requestAnimationFrame(() => {
       carte.querySelectorAll('.tr-piste i').forEach(el => { el.style.width = el.dataset.cible + '%'; });
@@ -3641,7 +3683,7 @@
   // bot parfait — simulé en autonomie sur la solution, sans tenir compte des
   // coups du joueur. Un coup qui n'a rien apporté se voit immédiatement
   // : la courbe du joueur stagne alors que celle du bot plonge.
-  const COULEUR_VERDICT = { brillant: '#f2c867', meilleur: '#d14848', bon: '#3f9d3a', correct: '#56bccb', imprecision: '#e5b953', manque: '#9fb7bd', gaffe: '#b73c3c' };
+  const COULEUR_VERDICT = { brillant: '#f2c867', meilleur: '#3f9d3a', bon: '#3f9d3a', correct: '#56bccb', imprecision: '#e5b953', manque: '#9fb7bd', gaffe: '#b73c3c' };
   // Dessin du graphe dans n'importe quel conteneur : l'overlay (720×150) et
   // le panneau express (470×150) partagent EXACTEMENT la même courbe.
   function dessinerGraphe(box, W, H) {
