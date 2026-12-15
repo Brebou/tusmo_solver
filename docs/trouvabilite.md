@@ -178,6 +178,28 @@ fPct 0.190), find-quad1 intermédiaire (0.866/0.145), production 0.856/0.163.
 4. Les tables d'ouvreurs find rendent les critères find aussi rapides que la
    production (médiane ~5 ms) — utilisables en live si besoin.
 
+## Revue bêta — comparaison des critères à l'œil
+
+`tusmo_reviewer_beta.user.js` est une copie de travail du reviewer (le
+reviewer de production n'est PAS touché) qui ajoute un sélecteur
+d'algorithme de classement dans le bandeau de la revue :
+
+- `eatt (déployé)` — moteur de production, comportement identique ;
+- `quad-proba (SOTA)` — perte quadratique de masse, prior π (portage du banc) ;
+- `find-quad1` / `find-quad` / `find-rank` — critères F(w|état) du présent doc.
+
+L'affichage (barres, E, ERE, verdicts en « coups attendus ») reste celui de la
+production : seul l'ORDRE change (top 5, rangs, « ★ meilleur », Δ), ce qui
+permet de comparer les critères sur une même partie. La ligne `E · ERE` de
+chaque alternative affiche en plus le score du critère actif (en or).
+Le choix est persisté (`localStorage['tr-critere-beta']`) et le changement
+relance l'analyse à chaud. Ordre de classement des critères non-eatt : coups
+garantis d'abord (maxLose ≤ essais restants), puis score croissant, puis rang
+de fréquence — le top 1 est le coup que la stratégie du banc jouerait.
+Portage validé bit-à-bit contre `tools/findabilite.mjs` (fstat et fMap,
+écart 0.00e+00) ; poids F = prototype non calibré (AF .6, AW .4, PROD .5,
+KC .04, compMax 2 000), prior π = α .30 / λ .965 (fit_prior.py).
+
 ## Limites et suite
 
 1. Poids F non calibrés (prototype documenté, aucune donnée humaine — voulu).
