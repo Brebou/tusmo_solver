@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.32-reviewer
+// @version      0.6.33-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -21,7 +21,7 @@
   // ligne, le userscript n'est pas chargé (mauvaise version, install
   // périmée) ; avec cette ligne mais rien après, le DOM est illisible.
   try {
-    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.32-reviewer';
+    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.33-reviewer';
     console.warn('[TR-SONDE] Reviewer ' + v + ' chargé — ' + (typeof location !== 'undefined' ? location.href : ''));
   } catch (e) {}
 
@@ -2798,7 +2798,7 @@
   .tr-cmp-h .des{color:#e57373}
   .tr-cmp-h .egal{color:#6d8b93}
   .tr-cmp-qui{font:900 8px/1 'Nunito',system-ui;text-transform:uppercase;letter-spacing:.12em;color:#9fcfc0;width:26px;flex:none}
-  .tr-cmp-h b{margin-left:auto;color:#9fcfc0;font-weight:700}
+  .tr-cmp-h b{margin-left:auto;color:#9fcfc0;font-weight:700;flex:none}
   .tr-cmp-h .tr-mini-tuiles{margin:0}
   .tr-cmp-note{margin-top:4px;font:600 9px/1.4 'Nunito',system-ui;color:#6d8b93}
   .tr-mini-tuiles{display:inline-flex;gap:2px;vertical-align:middle}
@@ -2843,6 +2843,11 @@
     .tr-graphe{margin:0 12px 4px}
   }
 
+  /* ---- v0.6.33 : mots longs — rien ne déborde du panneau ---- */
+  .tr-coup-infos{min-width:0;flex:1 1 auto}
+  .tr-tuiles{max-width:100%;justify-content:center}
+  .tr-case .tr-mot{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .tr-cmp-qui{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   /* ---- v0.6.32 : légende repliée derrière un bouton info ---- */
   .tr-note-zone{margin-top:14px;text-align:center}
   .tr-info{width:28px;height:28px;border-radius:999px;border:none;cursor:pointer;
@@ -2973,6 +2978,22 @@
     if (note) note.style.display = note.style.display === 'none' ? 'block' : 'none';
   }
 
+  // Mots longs (7 lettres et plus) : la rangée de tuiles ne doit jamais
+  // déborder du panneau — on mesure le débordement réel et on rétrécit les
+  // tuiles (et leur police) pour tenir sur une seule ligne, centrées.
+  function ajusterTuiles(racine) {
+    const l = racine.querySelector('.tr-tuiles');
+    if (!l || l.children.length < 6 || l.scrollWidth <= l.clientWidth) return;
+    const k = l.children.length;
+    const gap = parseFloat(getComputedStyle(l).columnGap || getComputedStyle(l).gap) || 6;
+    const w = Math.max(18, Math.floor((l.clientWidth - (k - 1) * gap) / k));
+    for (const t of l.children) {
+      t.style.width = w + 'px';
+      t.style.height = w + 'px';
+      t.style.fontSize = Math.max(9, Math.round(w * 0.44)) + 'px';
+    }
+  }
+
   function pastilleCand(c) {
     return `<div class="tr-cand${c ? '' : ' nc'}" title="${c ? 'Candidat possible à ce moment' : 'Pas candidat — ne peut pas être la solution ce coup'}">${c ? 'C' : 'NC'}</div>`;
   }
@@ -3012,7 +3033,7 @@
       </div>
       <div class="tr-coup">
         ${badgeHTML(res.verdict)}
-        <div>
+        <div class="tr-coup-infos">
           <div class="tr-tuiles">${tuiles}</div>
           <div class="tr-verdictlabel">${res.verdict.label}${res.gagne ? ` · coup gagnant ${icoSVG('🎯', ' width="13" height="13" style="vertical-align:-2px"')}` : ''} · ${res.nbCandidats} candidat(s) possible(s) à ce moment${mini ? ` · <span title="Précision du coup : 100 % au top 1, étalée linéairement par écart au meilleur">${Math.round(precisionCoup(res.verdict.cls, res.delta))} %</span>` : ''}</div>
         </div>
@@ -3178,8 +3199,8 @@
         const demi = (qui, essai, reste, marque) => `<div class="tr-cmp-h${marque ? ' top' : ''}">${marque || ''}<span class="tr-cmp-qui">${qui}</span><span class="tr-cmp-t">${essai ? htmlTuilesAdv(essai) : '—'}</span><b>${reste != null ? fmtNb(reste) : ''}</b></div>`;
         const luiMeilleur = ej != null && ea != null && ea < ej;
         lignes.push('<div class="tr-cmp-l">' + (luiMeilleur
-          ? demi('adversaire', a, ea, fl) + demi('toi', j, ej, '')
-          : demi('toi', j, ej, fl) + demi('adversaire', a, ea, '')) + '</div>');
+          ? demi('lui', a, ea, fl) + demi('toi', j, ej, '')
+          : demi('toi', j, ej, fl) + demi('lui', a, ea, '')) + '</div>');
       }
       const bilan = toi === lui ? 'égalité' : (toi > lui ? 'avantage à toi' : 'avantage à lui');
       return `<div class="tr-cmp">
@@ -3379,6 +3400,7 @@
     box.querySelector('#tr-prev').onclick = () => naviguerMini(-1);
     box.querySelector('#tr-next').onclick = () => naviguerMini(1);
     box.querySelector('#tr-info').onclick = () => basculerNote(box);
+    ajusterTuiles(box);
     const animerPistes = () => {
       box.querySelectorAll('.tr-piste i').forEach(el => { el.style.width = el.dataset.cible + '%'; });
     };
@@ -3541,6 +3563,7 @@
     carte.querySelector('#tr-prev').onclick = () => naviguer(-1);
     carte.querySelector('#tr-next').onclick = () => naviguer(1);
     carte.querySelector('#tr-info').onclick = () => basculerNote(carte);
+    ajusterTuiles(carte);
     // Animation des barres : partir de 0 puis atteindre la cible.
     requestAnimationFrame(() => {
       carte.querySelectorAll('.tr-piste i').forEach(el => { el.style.width = el.dataset.cible + '%'; });
