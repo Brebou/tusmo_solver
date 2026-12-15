@@ -42,7 +42,6 @@ abaisses
 abaisseur
 abaisseurs
 abaissez
-abaissiez
 abaissions
 abaissons
 abajoue
@@ -1064,7 +1063,6 @@ abregerons
 abregeront
 abreges
 abregez
-abregiez
 abregions
 abreuva
 abreuvai
@@ -4953,7 +4951,6 @@ adouberons
 adouberont
 adoubes
 adoubez
-adoubiez
 adoubions
 adoubons
 adouci
@@ -5333,7 +5330,6 @@ affadie
 affadies
 affadimes
 affadir
-affadira
 affadirai
 affadiraient
 affadirais
@@ -7847,7 +7843,6 @@ aguerrissons
 aguerrit
 aguerrites
 aguets
-agueusie
 agueusies
 agui
 aguicha
@@ -11154,7 +11149,6 @@ amenuisees
 amenuisement
 amenuisements
 amenuisent
-amenuiser
 amenuisera
 amenuiserai
 amenuiseraient
@@ -11541,7 +11535,6 @@ amnistierions
 amnistierons
 amnistieront
 amnisties
-amnistiez
 amnistiiez
 amnistiions
 amnistions
@@ -12324,7 +12317,6 @@ analytique
 analytiquement
 analytiques
 anamnese
-anamneses
 anamorphose
 anamorphoses
 ananas
@@ -12764,7 +12756,6 @@ angine
 angines
 angineuse
 angineuses
-angineux
 angiocardiographie
 angiocardiographies
 angiocholite
@@ -18475,7 +18466,6 @@ asphyxie
 asphyxiee
 asphyxiees
 asphyxient
-asphyxier
 asphyxiera
 asphyxierai
 asphyxieraient
@@ -18598,7 +18588,6 @@ assaillies
 assailliez
 assaillimes
 assaillions
-assaillir
 assaillira
 assaillirai
 assailliraient
@@ -19280,7 +19269,6 @@ associerons
 associeront
 associes
 associez
-associiez
 associions
 associons
 assoie
@@ -19346,7 +19334,6 @@ assombri
 assombrie
 assombries
 assombrimes
-assombrir
 assombrira
 assombrirai
 assombriraient
@@ -52863,7 +52850,6 @@ clownerie
 clowneries
 clownesque
 clownesques
-clowns
 cloyere
 cloyeres
 club
@@ -64962,7 +64948,6 @@ coupassiez
 coupassions
 coupat
 coupates
-coupe
 coupee
 coupees
 coupella
@@ -66510,7 +66495,6 @@ craquiez
 craquions
 craquons
 crase
-crases
 crash
 crashes
 crashs
@@ -69247,7 +69231,6 @@ cursifs
 cursive
 cursives
 cursus
-curule
 curules
 curviligne
 curvilignes
@@ -84029,7 +84012,6 @@ delestages
 delestai
 delestaient
 delestais
-delestait
 delestames
 delestant
 delestas
@@ -84058,7 +84040,6 @@ delesterions
 delesterons
 delesteront
 delestes
-delestez
 delestiez
 delestions
 delestons
@@ -88618,7 +88599,6 @@ depareriez
 deparerions
 deparerons
 depareront
-depares
 deparez
 deparia
 depariai
@@ -91659,7 +91639,6 @@ derapez
 derapiez
 derapions
 derapons
-derasa
 derasai
 derasaient
 derasais
@@ -106320,7 +106299,6 @@ donquichottisme
 donquichottismes
 dons
 dont
-donuts
 donzelle
 donzelles
 dopa
@@ -107213,7 +107191,6 @@ drapier
 drapiere
 drapieres
 drapiers
-drapiez
 drapions
 drapons
 draps
@@ -112111,7 +112088,6 @@ ecumiez
 ecumions
 ecumoire
 ecumoires
-ecumons
 ecura
 ecurai
 ecuraient
@@ -126010,7 +125986,6 @@ enkystiez
 enkystions
 enkystons
 enlaca
-enlacai
 enlacaient
 enlacais
 enlacait
@@ -143316,7 +143291,6 @@ faussete
 faussetes
 faussets
 faussez
-faussiez
 faussions
 faussons
 faut
@@ -149326,7 +149300,6 @@ fortraiture
 fortraitures
 fortran
 fortrans
-forts
 fortuit
 fortuite
 fortuitement
@@ -170961,7 +170934,6 @@ imprime
 imprimee
 imprimees
 impriment
-imprimer
 imprimera
 imprimerai
 imprimeraient
@@ -176374,7 +176346,6 @@ insulte
 insultee
 insultees
 insultent
-insulter
 insultera
 insulterai
 insulteraient
@@ -178777,7 +178748,6 @@ investigations
 investigatrice
 investigatrices
 investimes
-investir
 investira
 investirai
 investiraient
@@ -189201,7 +189171,6 @@ lycee
 lyceen
 lyceenne
 lyceennes
-lyceens
 lycees
 lycene
 lycenes
@@ -190805,7 +190774,6 @@ majors
 majuscule
 majuscules
 maki
-makimono
 makimonos
 makis
 mal
@@ -193457,7 +193425,6 @@ marniere
 marnieres
 marniez
 marnions
-marnons
 marocain
 marocaine
 marocaines
@@ -194419,7 +194386,6 @@ matcha
 matchai
 matchaient
 matchais
-matchait
 matchames
 matchant
 matchas
@@ -196392,7 +196358,6 @@ mementos
 memere
 memeres
 memes
-memoire
 memoires
 memorable
 memorables
@@ -196774,7 +196739,6 @@ mensuelle
 mensuellement
 mensuelles
 mensuels
-mensura
 mensurai
 mensuraient
 mensurais
@@ -206161,7 +206125,6 @@ neocomienne
 neocomiennes
 neocomiens
 neodyme
-neodymes
 neoformation
 neoformations
 neoforme
@@ -208074,7 +208037,6 @@ noyauteriez
 noyauterions
 noyauterons
 noyauteront
-noyautes
 noyautez
 noyautiez
 noyautions
@@ -208394,7 +208356,6 @@ numerotez
 numerotiez
 numerotions
 numerotons
-numerus
 numide
 numides
 numismate
@@ -215451,7 +215412,6 @@ panegyriste
 panegyristes
 panel
 panels
-panent
 paner
 panera
 panerai
@@ -220234,7 +220194,6 @@ pegases
 pegmatite
 pegmatites
 pegre
-pegres
 pehlvi
 peigna
 peignage
@@ -250874,7 +250833,6 @@ recordassions
 recordat
 recordates
 recorde
-recordee
 recordees
 recordent
 recorder
@@ -252798,7 +252756,6 @@ redoriez
 redorions
 redorons
 redoubla
-redoublai
 redoublaient
 redoublais
 redoublait
@@ -252900,7 +252857,6 @@ redressees
 redressement
 redressements
 redressent
-redresser
 redressera
 redresserai
 redresseraient
@@ -262044,7 +262000,6 @@ renversees
 renversement
 renversements
 renversent
-renverser
 renversera
 renverserai
 renverseraient
@@ -266190,7 +266145,6 @@ ressorties
 ressortiez
 ressortimes
 ressortions
-ressortir
 ressortira
 ressortirai
 ressortiraient
@@ -270545,7 +270499,6 @@ riderions
 riderons
 rideront
 rides
-ridez
 ridicule
 ridiculement
 ridicules
@@ -272582,7 +272535,6 @@ roseront
 roses
 rosette
 rosettes
-rosez
 rosi
 rosicrucien
 rosicrucienne
@@ -273019,7 +272971,6 @@ rougites
 roui
 rouie
 rouies
-rouiez
 rouilla
 rouillai
 rouillaient
@@ -277287,7 +277238,6 @@ sautees
 sautelle
 sautelles
 sautent
-sauter
 sautera
 sauterai
 sauteraient
@@ -277428,7 +277378,6 @@ sauvegardiez
 sauvegardions
 sauvegardons
 sauvent
-sauver
 sauvera
 sauverai
 sauveraient
@@ -294531,7 +294480,6 @@ syncopaient
 syncopais
 syncopait
 syncopal
-syncopale
 syncopales
 syncopames
 syncopant
@@ -295212,7 +295160,6 @@ taciturnite
 taciturnites
 tacon
 taconeos
-tacons
 tacot
 tacots
 tacs
@@ -301758,7 +301705,6 @@ topa
 topai
 topaient
 topais
-topait
 topames
 topant
 topas
@@ -311809,7 +311755,6 @@ valsera
 valserai
 valseraient
 valserais
-valserait
 valseras
 valserent
 valserez
@@ -312296,7 +312241,6 @@ varieriez
 varierions
 varierons
 varieront
-varies
 varietal
 varietale
 varietales
@@ -313068,7 +313012,6 @@ vendaient
 vendais
 vendait
 vendange
-vendangea
 vendangeai
 vendangeaient
 vendangeais
