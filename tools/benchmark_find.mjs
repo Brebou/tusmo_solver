@@ -32,7 +32,7 @@ const MAX_ATTEMPTS = 6;
 // ==================== CLI ====================
 
 function parseArgs(argv) {
-  const args = { list: 'coeur', solList: null, n: 200, algos: 'openers1-eatt,quad-proba,find-rank,find-quad,find-quad1', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, stride: 1, out: null, bits: 12, freq: true, freqBias: null, biasOpen: 0.01, biasMid: 0.032, priorAlpha: 0.3, priorMix: 0.965, openers: null, warmup: 10, trace: false, findAf: DEFAUTS.af, findAw: DEFAUTS.aw, findProd: DEFAUTS.prod, findKc: DEFAUTS.kc, findCompMax: DEFAUTS.compMax, findBits: null };
+  const args = { list: 'coeur', solList: null, n: 200, algos: 'openers1-eatt,quad-proba,find-rank,find-quad,find-quad1', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, stride: 1, out: null, bits: 12, freq: true, freqBias: null, biasOpen: 0.01, biasMid: 0.032, priorAlpha: 0.3, priorMix: 0.965, openers: null, warmup: 10, trace: false, findAf: DEFAUTS.af, findAw: DEFAUTS.aw, findProd: DEFAUTS.prod, findKc: DEFAUTS.kc, findCompMax: DEFAUTS.compMax, findBits: null, findFreqBeta: 0.5, findTieW: 0.05 };
   for (let i = 2; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === '--list') args.list = argv[++i];
@@ -62,6 +62,8 @@ function parseArgs(argv) {
     else if (flag === '--find-kc') args.findKc = parseFloat(argv[++i]);
     else if (flag === '--find-comp-max') args.findCompMax = parseInt(argv[++i], 10);
     else if (flag === '--find-bits') args.findBits = parseFloat(argv[++i]); // bits du surrogate f(rank) (défaut : bits)
+    else if (flag === '--find-freq-beta') args.findFreqBeta = parseFloat(argv[++i]);
+    else if (flag === '--find-tie-w') args.findTieW = parseFloat(argv[++i]);
     else { console.error(`Option inconnue : ${flag}`); process.exit(1); }
   }
   if (args.solList === null) args.solList = args.list === 'coeur' ? 'coeur-sol' : (args.list === 'etendu' ? 'etendu-sol' : 'none');
@@ -422,9 +424,13 @@ function findRankWord(pool, remaining, k, maxPairs, findBits, freq, attemptsLeft
   const P = new Float64Array(nClasses);
   const rankSum = new Float64Array(nClasses);
   const rankCnt = new Int32Array(nClasses);
-  const biais = biaisDeFreq(attemptsLeft, N);
+  // Variantes fréquence (cf. UI bêta) : -freq remplace le petit biais par
+  // β = findFreqBeta sur le score brut ; -tie garde le score BRUT (pas de
+  // biais) et décide à la fenêtre parmi les coups garantis.
+  const variante = cfg.variante || null;
+  const biais = variante ? 0 : biaisDeFreq(attemptsLeft, N);
   let rangBest = Infinity;
-  if (freq && biais > 0) {
+  if (freq && (biais > 0 || variante === 'freq')) {
     for (const s of remaining) {
       const r = freq.get(s.w);
       if (r !== undefined && r < rangBest) rangBest = r;
@@ -432,6 +438,9 @@ function findRankWord(pool, remaining, k, maxPairs, findBits, freq, attemptsLeft
   }
   const f = (x) => (x <= 1 ? 1 : 1 + Math.log2(x) / findBits);
   const EPS = 0.01;
+  // Variante -tie : coups garantis collectés (score BRUT), fenêtre stricte
+  // min + findTieW appliquée après la boucle, le rang décide dedans.
+  const fenList = variante === 'tie' && garantie ? [] : null;
   let best = null, bestE = Infinity, bestRank = Infinity;
   let bestSafe = null, bestSafeE = Infinity, bestSafeRank = Infinity;
   let bestScindeur = null, bestScindeurLose = Infinity, bestScindeurE = Infinity, bestScindeurRank = Infinity;
@@ -462,8 +471,9 @@ function findRankWord(pool, remaining, k, maxPairs, findBits, freq, attemptsLeft
     let Eaj = E;
     if (rangBest !== Infinity) {
       const ratio = rank <= rangBest ? 1 : rangBest / rank;
-      Eaj = E * (1 + biais * (1 - ratio));
+      Eaj = E * (1 + (variante === 'freq' ? cfg.findFreqBeta : biais) * (1 - ratio));
     }
+    if (fenList && garanti) fenList.push({ m, E: Eaj, rank });
     if (garanti) {
       if (bestSafe === null || Eaj < bestSafeE - EPS) {
         bestSafeE = Eaj; bestSafeRank = rank; bestSafe = m;
@@ -479,6 +489,14 @@ function findRankWord(pool, remaining, k, maxPairs, findBits, freq, attemptsLeft
     } else if (Eaj < bestE + EPS && rank < bestRank) {
       bestE = Math.min(bestE, Eaj); bestRank = rank; best = m;
     }
+  }
+  if (fenList && fenList.length) {
+    let minRaw = Infinity;
+    for (const g of fenList) if (g.E < minRaw) minRaw = g.E;
+    const fenetre = minRaw + cfg.findTieW;
+    let fenPick = null, fenRank = Infinity;
+    for (const g of fenList) if (g.E <= fenetre && g.rank < fenRank) { fenRank = g.rank; fenPick = g.m; }
+    if (fenPick) return fenPick;
   }
   if (garantie && bestSafe !== null) return bestSafe;
   if (garantie && bestScindeur !== null) return bestScindeur;
@@ -510,9 +528,13 @@ function findQuadWord(pool, remaining, k, maxPairs, freq, attemptsLeft, fctx, cf
   const masse = new Float64Array(nClasses);
   const P = new Float64Array(nClasses);
   const cnt = new Int32Array(nClasses);
-  const biais = biaisDeFreq(attemptsLeft, N);
+  // Variantes fréquence (cf. UI bêta) : -freq remplace le petit biais par
+  // β = findFreqBeta sur le score brut ; -tie garde le score BRUT (pas de
+  // biais) et décide à la fenêtre parmi les coups garantis.
+  const variante = cfg.variante || null;
+  const biais = variante ? 0 : biaisDeFreq(attemptsLeft, N);
   let rangBest = Infinity;
-  if (freq && biais > 0) {
+  if (freq && (biais > 0 || variante === 'freq')) {
     for (const s of remaining) {
       const r = freq.get(s.w);
       if (r !== undefined && r < rangBest) rangBest = r;
@@ -520,6 +542,9 @@ function findQuadWord(pool, remaining, k, maxPairs, freq, attemptsLeft, fctx, cf
   }
   const EPSREL = 0.005;
   const epsDe = s => Math.max(1e-12, EPSREL * Math.abs(s));
+  // Variante -tie : coups garantis collectés (score BRUT), fenêtre stricte
+  // min + findTieW appliquée après la boucle, le rang décide dedans.
+  const fenList = variante === 'tie' && garantie ? [] : null;
   let best = null, bestS = Infinity, bestRank = Infinity, bestLose = 0;
   let bestSafe = null, bestSafeS = Infinity, bestSafeRank = Infinity;
   let bestScindeur = null, bestScindeurLose = Infinity, bestScindeurS = Infinity, bestScindeurRank = Infinity;
@@ -548,8 +573,9 @@ function findQuadWord(pool, remaining, k, maxPairs, freq, attemptsLeft, fctx, cf
     let Saj = S;
     if (rangBest !== Infinity) {
       const ratio = rank <= rangBest ? 1 : rangBest / rank;
-      Saj = S * (1 + biais * (1 - ratio));
+      Saj = S * (1 + (variante === 'freq' ? cfg.findFreqBeta : biais) * (1 - ratio));
     }
+    if (fenList && garanti) fenList.push({ m, S: Saj, rank });
     if (garanti) {
       if (bestSafe === null || Saj < bestSafeS - epsDe(bestSafeS)) {
         bestSafeS = Saj; bestSafeRank = rank; bestSafe = m;
@@ -565,6 +591,14 @@ function findQuadWord(pool, remaining, k, maxPairs, freq, attemptsLeft, fctx, cf
     } else if (Saj < bestS + epsDe(bestS) && rank < bestRank) {
       bestS = Math.min(bestS, Saj); bestRank = rank; best = m; bestLose = maxLose;
     }
+  }
+  if (fenList && fenList.length) {
+    let minRaw = Infinity;
+    for (const g of fenList) if (g.S < minRaw) minRaw = g.S;
+    const fenetre = minRaw + cfg.findTieW;
+    let fenPick = null, fenRank = Infinity;
+    for (const g of fenList) if (g.S <= fenetre && g.rank < fenRank) { fenRank = g.rank; fenPick = g.m; }
+    if (fenPick) return fenPick;
   }
   if (garantie && bestSafe !== null) return bestSafe;
   if (bestLose >= remaining.length - 1 && bestScindeur !== null && bestScindeurLose < bestLose) return bestScindeur;
@@ -661,6 +695,8 @@ const STRATEGIES = {
 // la table, coup 2 = w2 de la classe de feedback (si précalculée), sinon
 // décision live (classes rares = peu de candidats = rapide).
 function ouvreursFindPick(crit) {
+  const base = crit.replace(/-(freq|tie)$/, '');
+  const variante = crit !== base ? crit.slice(base.length + 1) : null;
   return ({ pool, remaining, attempts, attemptsLeft, k, maxPairs, freq, algoCfg, fctx, lettre, dernierCode, table }) => {
     if (attempts.length === 0) {
       const w1 = motDeTable(table, k, lettre, pool);
@@ -671,8 +707,25 @@ function ouvreursFindPick(crit) {
       const w2 = motDeClasse(table, k, lettre, dernierCode, pool);
       if (w2) return w2;
     }
-    return findGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, fctx, { ...algoCfg, findRank: crit === 'find-rank', findPow: crit === 'find-quad1' ? 1 : 2 });
+    return findGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, fctx, { ...algoCfg, findRank: base === 'find-rank', findPow: base === 'find-quad1' ? 1 : 2, variante });
   };
+}
+
+// Variantes fréquence des critères find (mêmes hyperparamètres que l'UI bêta,
+// --find-freq-beta / --find-tie-w) : décisions live + tables d'ouvreurs
+// dédiées (data/ouvreurs_find_<base>_<variante>.json, cf. openers_find.mjs).
+for (const base of ['find-quad', 'find-quad1', 'find-rank']) {
+  for (const v of ['freq', 'tie']) {
+    const nom = `${base}-${v}`;
+    STRATEGIES[nom] = {
+      pick: ({ pool, remaining, attemptsLeft, k, maxPairs, freq, algoCfg, fctx }) =>
+        findGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, fctx, { ...algoCfg, findRank: base === 'find-rank', findPow: base === 'find-quad1' ? 1 : 2, variante: v }),
+    };
+    STRATEGIES[`openers1-${nom}`] = {
+      cfg: { openersFile: `data/ouvreurs_find_${base.slice(5)}_${v}.json` },
+      pick: ouvreursFindPick(nom),
+    };
+  }
 }
 
 // ==================== MÉTRIQUES ====================
@@ -872,7 +925,7 @@ async function main() {
     console.error(`Table ${a} : ${path.basename(chemin)}`);
   }
 
-  const baseCfg = { priorAlpha: args.priorAlpha, priorMix: args.priorMix, countsMap: counts, findBits };
+  const baseCfg = { priorAlpha: args.priorAlpha, priorMix: args.priorMix, countsMap: counts, findBits, findFreqBeta: args.findFreqBeta, findTieW: args.findTieW };
   const optsCommuns = { maxPairs: args.maxPairs, bits: args.bits, freq, findKc: args.findKc, findCompMax: args.findCompMax, tablesAlgo };
 
   const resultats = {};

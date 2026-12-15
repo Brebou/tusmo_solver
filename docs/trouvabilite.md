@@ -178,6 +178,61 @@ fPct 0.190), find-quad1 intermédiaire (0.866/0.145), production 0.856/0.163.
 4. Les tables d'ouvreurs find rendent les critères find aussi rapides que la
    production (médiane ~5 ms) — utilisables en live si besoin.
 
+## Benchmark des variantes fréquence — 6 754 tirages réels (stride 1)
+
+Les six variantes `-freq` (β = 0.5) et `-tie` (W = 0.05, hyperparamètres de
+l'UI bêta) ont reçu leurs tables d'ouvreurs (tools/openers_find.mjs
+`--variantes-seules` → data/ouvreurs_find_{quad,quad1,rank}_{freq,tie}.json,
+138 s, matrice de codes partagée ; w1 d'une table -tie = w1 de la table de
+base par construction, w1 -freq diffère sur 20/130 clés) et ont été benchées
+sur les mêmes tirages que les autres (openers précalculés coups 1-2, décisions
+live ensuite — la live implémente les mêmes variantes, `--find-freq-beta` /
+`--find-tie-w`) :
+
+| algo | E (coups) | Δ vs base | z apparié | verdict |
+|---|---|---|---|---|
+| quad-proba (SOTA) | **2.596** | | | référence |
+| openers1-eatt (production) | 2.610 | | | référence |
+| openers1-find-quad | 2.640 | | | |
+| **openers1-find-quad-freq** | 2.639 | −0.001 | +0.29 | **E-neutre** |
+| openers1-find-quad-tie | 2.732 | +0.092 | −19.3 | très cher |
+| openers1-find-quad1 | 2.618 | | | |
+| openers1-find-quad1-freq | 2.641 | +0.023 | −4.00 | coût modéré |
+| openers1-find-quad1-tie | 2.653 | +0.035 | −8.56 | cher |
+| openers1-find-rank | 2.662 | | | |
+| **openers1-find-rank-tie** | 2.666 | +0.004 | −1.14 | **E-neutre (n.s.)** |
+| openers1-find-rank-freq | 2.820 | +0.158 | −17.0 | désastre |
+
+Histogrammes ≤2 / ≤3 / perdus : quad-freq 2911/3322/1, quad-tie 2543/3474/1,
+quad1-freq 2920/3252/2, quad1-tie 2923/3223/1, rank-freq 2193/3467/3,
+rank-tie 2896/3149/1. Temps de décision : identiques aux bases (médiane
+~16-18 µs, p95 33-68 ms — la live -tie/-freq coûte le même précalcul).
+
+### Ce que ça dit
+
+1. **Le prix du « top plus humain » dépend de la dispersion des scores du
+   critère**, pas de la variante en soi :
+   - find-quad a des écarts de score ≪ W = 0.05 → la fenêtre `-tie` déclare
+     tout « équivalent » et bascule la décision sur le plus fréquent des coups
+     garantis : l'information du critère est jetée, +0.09 coup (le pire cas
+     prédit dans la doc bêta, confirmé). À l'inverse son biais `-freq`
+     multiplicatif RELATIF respecte la hiérarchie des scores → **E-neutre**
+     (Δ −4 coups sur 6 754 parties, z +0.29).
+   - find-rank a des écarts de score larges → la fenêtre `-tie` ne départage
+     que les vrais quasi-ex æquo → **E-neutre** (z −1.14). Mais β = 0.5
+     multiplicatif écrase le critère de rang (qui EST l'information) →
+     +0.16 coup, le pire résultat du banc.
+   - find-quad1 est intermédiaire partout (+0.02 à +0.04 coup, significatif).
+2. **Effet sur les ouvreurs** : `-freq` tire les w1 vers le lexique courant —
+   find-rank `chatier` → `changer`, find-quad1 `certaines` → `connaitre` ;
+   find-quad garde `certaines` (son w1 est déjà fréquent).
+3. **Recommandation pratique** (top plus fréquent à coût E nul) :
+   **find-quad-freq** et **find-rank-tie** — statistiquement indiscernables de
+   leur base. Les quatre autres variantes coûtent de +0.02 à +0.16 coup : à
+   réserver à la REVUE (où l'espérance n'est pas l'objectif), pas à un
+   solveur. Le couple variante × critère n'est PAS séparable : une variante
+   gratuite sur un critère peut être destructrice sur un autre.
+
 ## Revue bêta — comparaison des critères à l'œil
 
 `tusmo_reviewer_beta.user.js` est une copie de travail du reviewer (le
@@ -200,9 +255,9 @@ d'algorithme de classement dans le bandeau de la revue :
     Mesure sur un état réel (7c, ouvreur couiner → 72 candidats) : rang de
     fréquence MOYEN du top 5 — base find-quad1 635 648 → -freq 449 806 →
     -tie 72 010 (le -tie ne peut jamais choisir un mot plus rare que le
-    meilleur de la fenêtre, qui contient le top 1 de la base). Variantes non
-    benchées sur E (le banc n'a pas de tables d'ouvreurs pour elles) — à
-    mesurer avant toute production.
+    meilleur de la fenêtre, qui contient le top 1 de la base). **Benchées sur
+    E depuis** (section précédente) : find-quad-freq et find-rank-tie sont
+    E-neutres ; les quatre autres coûtent +0.02 à +0.16 coup.
 
 L'affichage (barres, E, ERE, verdicts en « coups attendus ») reste celui de la
 production : seul l'ORDRE change (top 5, rangs, « ★ meilleur », Δ), ce qui
@@ -233,10 +288,16 @@ KC .04, compMax 2 000), prior π = α .30 / λ .965 (fit_prior.py).
 Rejouer :
 ```
 node tools/openers_find.mjs                                    # ~90 s, les 3 tables
+node tools/openers_find.mjs --variantes-seules                 # ~140 s, les 6 tables variantes
 node tools/benchmark_find.mjs --solutions data/tirages_collectes.txt \
   --algos openers1-eatt,quad-proba,openers1-find-quad,openers1-find-quad1,openers1-find-rank \
   --out docs/trouvabilite_bench_etendu.json                    # ~40 min
+node tools/benchmark_find.mjs --solutions data/tirages_collectes.txt \
+  --algos openers1-eatt,quad-proba,openers1-find-quad,openers1-find-quad1,openers1-find-rank,openers1-find-quad-freq,openers1-find-quad1-freq,openers1-find-rank-freq,openers1-find-quad-tie,openers1-find-quad1-tie,openers1-find-rank-tie \
+  --out docs/trouvabilite_bench_freq.json                      # ~55 min
 ```
 Rapports joints : [trouvabilite_bench.json](trouvabilite_bench.json) (stride
-1/3, live) et [trouvabilite_bench_etendu.json](trouvabilite_bench_etendu.json)
-(stride 1, ouvreurs précalculés, détail par partie pour les tests appariés).
+1/3, live), [trouvabilite_bench_etendu.json](trouvabilite_bench_etendu.json)
+(stride 1, ouvreurs précalculés, détail par partie pour les tests appariés) et
+[trouvabilite_bench_freq.json](trouvabilite_bench_freq.json) (idem + les 6
+variantes fréquence).
