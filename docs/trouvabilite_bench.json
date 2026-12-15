@@ -1,0 +1,149 @@
+{
+  "parametres": {
+    "list": "coeur",
+    "solList": "coeur-sol",
+    "n": 200,
+    "algos": "openers1-eatt,quad-proba,find-rank,find-quad,find-quad1",
+    "seed": 42,
+    "maxPairs": 3000000,
+    "k": null,
+    "letter": null,
+    "solutions": "data/tirages_collectes.txt",
+    "stride": 3,
+    "out": "/tmp/find_bench.json",
+    "bits": 12,
+    "freq": true,
+    "freqBias": null,
+    "biasOpen": 0.01,
+    "biasMid": 0.032,
+    "priorAlpha": 0.3,
+    "priorMix": 0.965,
+    "openers": null,
+    "warmup": 10,
+    "trace": false,
+    "findAf": 0.6,
+    "findAw": 0.4,
+    "findProd": 0.5,
+    "findKc": 0.04,
+    "findCompMax": 2000,
+    "findBits": 12
+  },
+  "nbSolutions": 2252,
+  "resultats": {
+    "openers1-eatt": {
+      "parties": 2252,
+      "victoires": 2251,
+      "coupsMoyensGagnants": 2.62239004886717,
+      "coupsMoyensTous": 2.624333925399645,
+      "histogramme": {
+        "1": 21,
+        "2": 994,
+        "3": 1072,
+        "4": 146,
+        "5": 14,
+        "6": 4,
+        "perdu": 1
+      },
+      "decisions": {
+        "moy": 5.49927105703165,
+        "med": 0.017568999999639345,
+        "std": 22.15456720566669,
+        "p95": 34.681466,
+        "max": 174.42130800000086,
+        "totalMs": 49149.178055
+      }
+    },
+    "quad-proba": {
+      "parties": 2252,
+      "victoires": 2251,
+      "coupsMoyensGagnants": 2.5939582407818746,
+      "coupsMoyensTous": 2.5959147424511544,
+      "histogramme": {
+        "1": 16,
+        "2": 1064,
+        "3": 1007,
+        "4": 147,
+        "5": 16,
+        "6": 1,
+        "perdu": 1
+      },
+      "decisions": {
+        "moy": 93.88697542514986,
+        "med": 4.377161999931559,
+        "std": 162.77836007962875,
+        "p95": 508.6843590000062,
+        "max": 654.5212809999939,
+        "totalMs": 566177.272544
+      }
+    },
+    "find-rank": {
+      "parties": 2252,
+      "victoires": 2251,
+      "coupsMoyensGagnants": 2.655264326965793,
+      "coupsMoyensTous": 2.657193605683837,
+      "histogramme": {
+        "1": 9,
+        "2": 1009,
+        "3": 1016,
+        "4": 185,
+        "5": 30,
+        "6": 2,
+        "perdu": 1
+      },
+      "decisions": {
+        "moy": 157.5646073005197,
+        "med": 7.8947719999123365,
+        "std": 280.76741197962866,
+        "p95": 892.553069000016,
+        "max": 1299.553794000065,
+        "totalMs": 960131.696419
+      }
+    },
+    "find-quad": {
+      "parties": 2252,
+      "victoires": 2251,
+      "coupsMoyensGagnants": 2.6259440248778323,
+      "coupsMoyensTous": 2.627886323268206,
+      "histogramme": {
+        "1": 15,
+        "2": 976,
+        "3": 1113,
+        "4": 132,
+        "5": 13,
+        "6": 2,
+        "perdu": 1
+      },
+      "decisions": {
+        "moy": 136.77029219148136,
+        "med": 5.531151000410318,
+        "std": 231.40030141762193,
+        "p95": 681.4109749998897,
+        "max": 871.6976339998655,
+        "totalMs": 826290.9055030001
+      }
+    },
+    "find-quad1": {
+      "parties": 2252,
+      "victoires": 2251,
+      "coupsMoyensGagnants": 2.602398933807197,
+      "coupsMoyensTous": 2.6043516873889874,
+      "histogramme": {
+        "1": 15,
+        "2": 1034,
+        "3": 1052,
+        "4": 134,
+        "5": 13,
+        "6": 3,
+        "perdu": 1
+      },
+      "decisions": {
+        "moy": 136.3202173461814,
+        "med": 5.093969999812543,
+        "std": 229.74503039332464,
+        "p95": 677.2265719999559,
+        "max": 949.4794429996982,
+        "totalMs": 816128.695444
+      }
+    }
+  }
+}
