@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.30-reviewer
+// @version      0.6.31-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -21,7 +21,7 @@
   // ligne, le userscript n'est pas chargé (mauvaise version, install
   // périmée) ; avec cette ligne mais rien après, le DOM est illisible.
   try {
-    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.30-reviewer';
+    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.31-reviewer';
     console.warn('[TR-SONDE] Reviewer ' + v + ' chargé — ' + (typeof location !== 'undefined' ? location.href : ''));
   } catch (e) {}
 
@@ -2843,6 +2843,16 @@
     .tr-graphe{margin:0 12px 4px}
   }
 
+  /* ---- v0.6.31 : un seul lanceur sur mobile, bouton masqué panneau ouvert ---- */
+  .tr-lanceur.tr-cache{display:none !important}
+  /* ---- v0.6.31 : icônes du strip colorées comme les badges de verdict ---- */
+  .tr-case.brillant .tr-glyph{color:#f2c867}
+  .tr-case.meilleur .tr-glyph{color:#d14848}
+  .tr-case.bon .tr-glyph{color:#3f9d3a}
+  .tr-case.correct .tr-glyph{color:#56bccb}
+  .tr-case.imprecision .tr-glyph{color:#e5b953}
+  .tr-case.manque .tr-glyph{color:#9fb7bd}
+  .tr-case.gaffe .tr-glyph{color:#b73c3c}
   /* ---- v0.6.28 : bascule « Adversaire » dans les barres de menu ---- */
   .tr-toggle{display:inline-flex;align-items:center;gap:6px;padding:6px 11px;border-radius:999px;border:none;cursor:pointer;flex:none;
     background:#ffffff1f;color:#9fcfc0;font:800 11.5px/1 'Nunito',system-ui,sans-serif;letter-spacing:.3px;
@@ -2874,7 +2884,6 @@
     epees: '<polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"/><line x1="13" x2="19" y1="19" y2="13"/><line x1="16" x2="20" y1="16" y2="20"/><line x1="19" x2="21" y1="21" y2="19"/><polyline points="14.5 6.5 18 3 21 3 21 6 17.5 10"/><line x1="5" x2="9" y1="14" y2="18"/><line x1="7" x2="4" y1="17" y2="20"/><line x1="3" x2="5" y1="19" y2="21"/>',
     coche: '<polyline points="20 6 9 17 4 12"/>',
     croix: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
-    interro: '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
     alerte: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
     etincelles: '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/>'
   };
@@ -2890,7 +2899,6 @@
     '\u2605': 'etoile',
     '\u2713\uFE0E': 'coche',
     '\u2717\uFE0E': 'croix',
-    '?!': 'interro',
     '??': 'alerte',
     '!!': 'etincelles',
   };
@@ -3015,9 +3023,9 @@
   // ==================== UI : OVERLAY ====================
   // Bascule « Adversaire » (barre de menu de la revue ET du panneau express) :
   // ON = revue comparative (données adverse incluses, extraction lancée si
-  // besoin), OFF = revue classique (le joueur seul). ON par défaut : le duel
-  // est le cas d'usage principal du panneau express.
-  let comparActif = true;
+  // besoin), OFF = revue classique (le joueur seul). OFF par défaut : la
+  // comparaison n'apparaît que sur clic volontaire sur la bascule.
+  let comparActif = false;
 
   let overlayEl = null;
 
@@ -3030,6 +3038,12 @@
     }
     const mini = document.getElementById('tr-lanceur-mini');
     if (mini) mini.classList.toggle('tr-pret', !!pret);
+    // Mobile : un seul lanceur (revue express) — la revue complète prend tout
+    // l'écran, elle reste accessible depuis le panneau express. Le lanceur
+    // express s'efface quand un panneau est ouvert (il chevaucherait la croix
+    // et la bascule « Adversaire »).
+    if (btn) btn.classList.toggle('tr-cache', estMobile());
+    if (mini) mini.classList.toggle('tr-cache', overlayOuvert || miniOuvert);
     majTogglesCompar();
   }
 
@@ -3074,6 +3088,7 @@
     const tog = overlayEl.querySelector('#tr-compar-toggle');
     if (tog) tog.onclick = basculerCompar;
     majTogglesCompar();
+    mettreAJourLanceur(!!partieFinie);
     document.addEventListener('keydown', touchesGlobales);
     const tok = ++analyseToken;
     analyseAuto(tok);
@@ -3179,6 +3194,8 @@
     majTogglesCompar();
     majCompar();
     majMiniCompar();
+    const advSpan = miniEl && miniEl.querySelector('#tr-mini-adv');
+    if (advSpan) advSpan.style.display = comparActif ? '' : 'none';
     if (comparActif && partieFinie && partieFinie.duel && !(partieFinie.adv && partieFinie.adv.length)) {
       analyserComparative();
       return;
@@ -3218,6 +3235,7 @@
     miniToken++;
     if (miniEl) { miniEl.remove(); miniEl = null; }
     document.removeEventListener('keydown', touchesMini);
+    mettreAJourLanceur(!!partieFinie);
   }
 
   function touchesMini(e) {
@@ -3238,6 +3256,7 @@
     document.body.appendChild(miniEl);
     document.addEventListener('keydown', touchesMini);
     rendreMini(tok);
+    mettreAJourLanceur(!!partieFinie);
   }
 
   function naviguerMini(dir) {
@@ -3309,7 +3328,7 @@
             <div class="tr-val" id="tr-mini-precision">…</div>
             <div class="tr-lib" id="tr-mini-precision-lib">précision</div>
           </div>
-          ${adv ? `<span class="tr-mini-adv${gagneDuel ? ' gagne' : ''}" title="Essais de l'adversaire">Adversaire : ${adv.map(a => htmlTuilesAdv(a)).join(' ')}</span>` : ''}
+          ${adv ? `<span class="tr-mini-adv${gagneDuel ? ' gagne' : ''}" id="tr-mini-adv" style="display:${comparActif ? '' : 'none'}" title="Essais de l'adversaire">Adversaire : ${adv.map(a => htmlTuilesAdv(a)).join(' ')}</span>` : ''}
         </div>
         <div class="tr-mini-strip" id="tr-mini-strip"></div>
         <div id="tr-mini-compar" style="display:none"></div>
@@ -4093,7 +4112,7 @@
       if (t && (t.textContent === 'Panneau express' || t.textContent === 'Express') && t.textContent !== lbl) t.textContent = lbl;
     }
     if (estMobile()) {
-      b.style.top = '52px';
+      b.style.top = '10px';
       b.style.left = 'auto';
       b.style.right = '10px';
       return;
