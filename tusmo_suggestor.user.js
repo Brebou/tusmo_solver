@@ -505,12 +505,33 @@
     'find-quad1': { label: 'find-quad1 (trouvabilité)' },
     'find-quad':  { label: 'find-quad (trouvabilité)' },
     'find-rank':  { label: 'find-rank (trouvabilité)' },
+    'find-quad1-freq': { label: 'find-quad1 +biais fréq' },
+    'find-quad-freq':  { label: 'find-quad +biais fréq' },
+    'find-rank-freq':  { label: 'find-rank +biais fréq' },
+    'find-quad1-tie':  { label: 'find-quad1 éq→fréq' },
+    'find-quad-tie':   { label: 'find-quad éq→fréq' },
+    'find-rank-tie':   { label: 'find-rank éq→fréq' },
   };
   const CLE_CRITERE = 'tr-critere-beta';
   // Poids du modèle F (prototype, cf. tools/findabilite.mjs — DEFAUTS).
   const FIND_AF = 0.6, FIND_AW = 0.4, FIND_PROD = 0.5, FIND_KC = 0.04, FIND_COMPMAX = 2000;
   // Prior de fréquence objectif (calibrage MLE du dépôt, fit_prior.py).
   const PRIOR_ALPHA = 0.3, PRIOR_MIX = 0.965;
+  // Variantes fréquence des critères find (demandé : mots plus « humains ») :
+  //   -freq : biais multiplicatif fort, même forme que le biais de production
+  //           (ratio rangBest/rang) — S' = S · (1 + FIND_FREQ_BETA · (1 − ratio)).
+  //           β = 0.5 : un mot 2× plus rare que le meilleur candidat écope de
+  //           +25 %, un mot 10× plus rare de +45 % — les quasi-équivalents
+  //           basculent vers le fréquent, un vrai scindeur reste gagnant.
+  //   -tie  : tie-break fréquence STRICT (demande utilisateur, W = 0.05) —
+  //           parmi les coups garantis dont le score brut est à W du meilleur,
+  //           la FRÉQUENCE décide (le score ne trie que hors fenêtre). NB
+  //           échelles : W = 0.05 ≫ les écarts typiques de find-quad (~10⁻³)
+  //           → sur ce critère tout est « équivalent » et la variante devient
+  //           « le plus fréquent des coups garantis », une stratégie humaine
+  //           en soi ; sur find-rank (unités coups attendus) la fenêtre est
+  //           fine et ne départage que les vrais quasi-ex æquo.
+  const FIND_FREQ_BETA = 0.5, FIND_TIE_W = 0.05;
   let critereActif = 'eatt';
   try {
     const cSauv = localStorage.getItem(CLE_CRITERE);
@@ -686,26 +707,28 @@
     const biais = coup <= 0 ? BIAS_OPEN : BIAS_MID;
     const fEatt = (n) => (n <= 1 ? 1 : 1 + Math.log2(n) / EATT_BITS);
     let rangBest = Infinity;
-    if (freq && biais > 0) {
+    if (freq) {
       for (const s of remaining) {
         const r = freq.get(s.w);
         if (r !== undefined && r < rangBest) rangBest = r;
       }
     }
     const pi = priorPi(remaining);
-    const findCrit = crit !== 'quad-proba';
+    const base = crit.replace(/-(freq|tie)$/, '');
+    const variante = crit !== base ? crit.slice(base.length + 1) : null;
+    const findCrit = base !== 'quad-proba';
     let F = null, fsum = 1, ordre = null;
     if (findCrit) {
       if (!modeleTrigrammes() || !remaining.length) return null;
       const fstat = fstatDe(k, remaining[0].w[0]);
       const fm = fMapDe(fstat, remaining, k);
       F = fm.F; fsum = fm.fsum || 1;
-      if (crit === 'find-rank') {
+      if (base === 'find-rank') {
         ordre = remaining.map((_, i) => i);
         ordre.sort((a, b) => (F.get(remaining[b].w) || 0) - (F.get(remaining[a].w) || 0));
       }
     }
-    const p = crit === 'find-quad1' ? 1 : 2;
+    const p = base === 'find-quad1' ? 1 : 2;
     const fRank = (x) => (x <= 1 ? 1 : 1 + Math.log2(x) / EATT_BITS);
     const cnt = new Int32Array(nClasses);
     const P = new Float64Array(nClasses);
@@ -716,7 +739,7 @@
     for (const m of W) {
       cnt.fill(0); P.fill(0); masse.fill(0); rankSum.fill(0); rankCnt.fill(0);
       const mCodes = m.codes;
-      if (crit === 'find-rank') {
+      if (base === 'find-rank') {
         for (const i of ordre) {
           const s = remaining[i];
           const code = feedbackCode(mCodes, s.codes, k);
@@ -733,7 +756,7 @@
         }
       }
       let S = 0, maxLose = 0;
-      if (crit === 'find-rank') {
+      if (base === 'find-rank') {
         S = 1;
         for (let c = 0; c < nClasses; c++) {
           const n = cnt[c];
@@ -742,7 +765,7 @@
           if (c !== toutVert && n > maxLose) maxLose = n;
         }
         S -= (F.get(m.w) || 0) / fsum;
-      } else if (crit === 'quad-proba') {
+      } else if (base === 'quad-proba') {
         if (pi) {
           for (let c = 0; c < nClasses; c++) {
             const n = cnt[c];
@@ -778,16 +801,31 @@
       const cand = candidats.has(m.w);
       if (cand) E -= invN;
       const r = rangDe(m.w);
-      let Eaj = E;
-      if (rangBest !== Infinity) {
-        const ratio = r <= rangBest ? 1 : rangBest / r;
-        Eaj = E * (1 + biais * (1 - ratio));
-      }
+      const ratio = (rangBest !== Infinity && r > 0) ? (r <= rangBest ? 1 : rangBest / r) : 1;
+      const Eaj = E * (1 + biais * (1 - ratio));
+      // Variantes fréquence (cf. constantes) : multiplicatif (-freq) ou
+      // pénalité additive bornée (-tie). Sans données de fréquence, ratio = 1
+      // → identique au critère de base.
+      let Sfin = S;
+      if (variante === 'freq') Sfin = S * (1 + FIND_FREQ_BETA * (1 - ratio));
       const R = Eaj - (cand && coup > 0 ? BONUS_CAND : 0);
       const garanti = maxLose <= attemptsLeft - 1;
-      scores.push({ mot: m, S, E, R, maxLose, cand, garanti });
+      scores.push({ mot: m, S: Sfin, E, R, maxLose, cand, garanti });
     }
     scores.sort((a, b) => (b.garanti - a.garanti) || (a.S - b.S) || rangDe(a.mot.w) - rangDe(b.mot.w));
+    // Variante -tie : la fenêtre d'équivalence est prise sur les coups
+    // GARANTIS (le top 1 vient de là) — dans la fenêtre, la fréquence décide ;
+    // hors fenêtre, le score brut garde la main.
+    if (variante === 'tie') {
+      const garantis = scores.filter(s => s.garanti);
+      const ref = garantis.length ? garantis : scores;
+      const fenetre = Math.min(...ref.map(s => s.S)) + FIND_TIE_W;
+      const dansFen = (s) => s.garanti && s.S <= fenetre;
+      scores.sort((a, b) => (b.garanti - a.garanti)
+        || ((dansFen(b) ? 0 : 1) - (dansFen(a) ? 0 : 1))
+        || (dansFen(a) && dansFen(b) ? rangDe(a.mot.w) - rangDe(b.mot.w) : a.S - b.S)
+        || rangDe(a.mot.w) - rangDe(b.mot.w));
+    }
     // Filtre d'ouverture identique à eattTop : à l'ouverture, les mots sans
     // donnée de fréquence sortent du classement (raretés que Tusmo ne tire
     // quasiment jamais), sauf le mot joué et le coup adverse.

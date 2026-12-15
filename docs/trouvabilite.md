@@ -186,7 +186,23 @@ d'algorithme de classement dans le bandeau de la revue :
 
 - `eatt (déployé)` — moteur de production, comportement identique ;
 - `quad-proba (SOTA)` — perte quadratique de masse, prior π (portage du banc) ;
-- `find-quad1` / `find-quad` / `find-rank` — critères F(w|état) du présent doc.
+- `find-quad1` / `find-quad` / `find-rank` — critères F(w|état) du présent doc ;
+- variantes fréquence des find (demandé : top plus « humain ») :
+  - `-freq` : biais multiplicatif fort S' = S·(1 + β·(1 − rangBest/rang)), β = 0.5 —
+    les quasi-équivalents basculent vers le fréquent, un vrai scindeur reste
+    gagnant ; même forme que le biais de production, mais β 15× plus fort ;
+  - `-tie` : tie-break fréquence STRICT, fenêtre W = 0.05 — parmi les coups
+    garantis dont le score brut est à W du meilleur, la fréquence décide (le
+    score ne trie que hors fenêtre). Sur find-quad (écarts ~10⁻³ ≪ W) tout est
+    « équivalent » → « le plus fréquent des coups garantis » ; sur find-rank la
+    fenêtre ne départage que les vrais quasi-ex æquo. Constantes tunables :
+    `FIND_FREQ_BETA`, `FIND_TIE_W` (dans les deux userscripts).
+    Mesure sur un état réel (7c, ouvreur couiner → 72 candidats) : rang de
+    fréquence MOYEN du top 5 — base find-quad1 635 648 → -freq 449 806 →
+    -tie 72 010 (le -tie ne peut jamais choisir un mot plus rare que le
+    meilleur de la fenêtre, qui contient le top 1 de la base). Variantes non
+    benchées sur E (le banc n'a pas de tables d'ouvreurs pour elles) — à
+    mesurer avant toute production.
 
 L'affichage (barres, E, ERE, verdicts en « coups attendus ») reste celui de la
 production : seul l'ORDRE change (top 5, rangs, « ★ meilleur », Δ), ce qui
