@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Reviewer
 // @namespace    https://tusmo.fr/
-// @version      0.6.33-reviewer
+// @version      0.6.34-reviewer
 // @description  Revue de partie Tusmo, post-game uniquement : notation style échecs de chaque coup (!! brillant, ★ meilleur, ✓ bon, 👍 correct, ?! imprécision, ✗ coup manqué, ?? gaffe), écran de chargement avec courbe de l'espérance construite en temps réel (toi vs bot) qui disparaît à la fin de l'analyse, score eatt + fréquence, top 5 des alternatives. Zéro triche : n'agit jamais pendant la partie.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -21,7 +21,7 @@
   // ligne, le userscript n'est pas chargé (mauvaise version, install
   // périmée) ; avec cette ligne mais rien après, le DOM est illisible.
   try {
-    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.33-reviewer';
+    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.6.34-reviewer';
     console.warn('[TR-SONDE] Reviewer ' + v + ' chargé — ' + (typeof location !== 'undefined' ? location.href : ''));
   } catch (e) {}
 
@@ -2843,6 +2843,19 @@
     .tr-graphe{margin:0 12px 4px}
   }
 
+  /* ---- v0.6.34 : barres du top 5 toujours visibles sur écran étroit ----
+     Les largeurs fixes (mot 92 px + valeurs 92-118 px + badge + pastille)
+     écrasaient la colonne des barres (flex:1) jusqu'à 0 px. Sur petit
+     écran, la ligne se replie : mot à gauche, valeurs à droite, et les
+     deux barres prennent une ligne pleine en dessous. ---- */
+  @media (max-width: 480px){
+    .tr-alt{flex-wrap:wrap;row-gap:5px}
+    .tr-alt .tr-w,.tr-mini .tr-alt .tr-w{flex:1 1 0;width:auto;min-width:0;
+      overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .tr-alt .tr-valeurs,.tr-mini .tr-alt .tr-valeurs{width:auto;flex:none}
+    .tr-mini-piste{flex:1 1 100%;order:6}
+    .tr-mini .tr-mini-piste .tr-piste{height:8px}
+  }
   /* ---- v0.6.33 : mots longs — rien ne déborde du panneau ---- */
   .tr-coup-infos{min-width:0;flex:1 1 auto}
   .tr-tuiles{max-width:100%;justify-content:center}
@@ -3372,10 +3385,11 @@
         <div id="tr-mini-compar" style="display:none"></div>
         <div class="tr-mini-carte" id="tr-mini-carte"></div>
       </div>
-      <div class="tr-mini-pied"><button class="tr-mini-btn" id="tr-mini-full">🔎 Ouvrir la revue complète</button></div>
+      ${estMobile() ? '' : `<div class="tr-mini-pied"><button class="tr-mini-btn" id="tr-mini-full">🔎 Ouvrir la revue complète</button></div>`}
     `;
     miniEl.querySelector('#tr-mini-close').onclick = fermerMini;
-    miniEl.querySelector('#tr-mini-full').onclick = () => { fermerMini(); ouvrirOverlay(); };
+    const fullBtn = miniEl.querySelector('#tr-mini-full');
+    if (fullBtn) fullBtn.onclick = () => { fermerMini(); ouvrirOverlay(); };
     const togMini = miniEl.querySelector('#tr-mini-toggle');
     if (togMini) togMini.onclick = basculerCompar;
     majTogglesCompar();
