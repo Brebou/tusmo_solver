@@ -639,7 +639,41 @@ const STRATEGIES = {
     pick: ({ pool, remaining, attemptsLeft, k, maxPairs, freq, algoCfg, fctx }) =>
       findGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, fctx, { ...algoCfg, findPow: 1 }),
   },
+  // Ouvreurs TROUVABILITÉ précalculés (tools/openers_find.mjs) aux coups 1-2,
+  // décisions live ensuite — l'analogue find de openers1-eatt. Chaque
+  // stratégie lit SA table (cfg.openersFile), jamais l'ouvreurs.json de
+  // production.
+  'openers1-find-quad': {
+    cfg: { openersFile: 'data/ouvreurs_find_quad.json' },
+    pick: ouvreursFindPick('find-quad'),
+  },
+  'openers1-find-quad1': {
+    cfg: { openersFile: 'data/ouvreurs_find_quad1.json' },
+    pick: ouvreursFindPick('find-quad1'),
+  },
+  'openers1-find-rank': {
+    cfg: { openersFile: 'data/ouvreurs_find_rank.json' },
+    pick: ouvreursFindPick('find-rank'),
+  },
 };
+
+// Fabrique le pick des stratégies find avec table d'ouvreurs : coup 1 = w1 de
+// la table, coup 2 = w2 de la classe de feedback (si précalculée), sinon
+// décision live (classes rares = peu de candidats = rapide).
+function ouvreursFindPick(crit) {
+  return ({ pool, remaining, attempts, attemptsLeft, k, maxPairs, freq, algoCfg, fctx, lettre, dernierCode, table }) => {
+    if (attempts.length === 0) {
+      const w1 = motDeTable(table, k, lettre, pool);
+      if (w1) return w1;
+      return heuristicWord(pool, remaining, k);
+    }
+    if (attempts.length === 1 && dernierCode !== null) {
+      const w2 = motDeClasse(table, k, lettre, dernierCode, pool);
+      if (w2) return w2;
+    }
+    return findGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, fctx, { ...algoCfg, findRank: crit === 'find-rank', findPow: crit === 'find-quad1' ? 1 : 2 });
+  };
+}
 
 // ==================== MÉTRIQUES ====================
 
@@ -827,8 +861,19 @@ async function main() {
   const inconnus = algoNoms.filter(a => !STRATEGIES[a]);
   if (inconnus.length) { console.error(`Stratégie(s) inconnue(s) : ${inconnus.join(', ')}`); process.exit(1); }
 
+  // Tables d'ouvreurs TROUVABILITÉ : une par stratégie (cfg.openersFile).
+  const tablesAlgo = new Map();
+  for (const a of algoNoms) {
+    const f = STRATEGIES[a].cfg && STRATEGIES[a].cfg.openersFile;
+    if (!f) continue;
+    const chemin = path.resolve(RACINE, f);
+    if (!fs.existsSync(chemin)) { console.error(`⚠️ Table absente : ${chemin} — ${a} retombera sur le live aux coups 1-2`); continue; }
+    tablesAlgo.set(a, JSON.parse(fs.readFileSync(chemin, 'utf8')));
+    console.error(`Table ${a} : ${path.basename(chemin)}`);
+  }
+
   const baseCfg = { priorAlpha: args.priorAlpha, priorMix: args.priorMix, countsMap: counts, findBits };
-  const optsCommuns = { maxPairs: args.maxPairs, bits: args.bits, freq, findKc: args.findKc, findCompMax: args.findCompMax };
+  const optsCommuns = { maxPairs: args.maxPairs, bits: args.bits, freq, findKc: args.findKc, findCompMax: args.findCompMax, tablesAlgo };
 
   const resultats = {};
   for (const algo of algoNoms) resultats[algo] = { parties: [], decisionsMs: [], ouvreurs: new Map() };
@@ -838,16 +883,17 @@ async function main() {
     const pickFn = STRATEGIES[algo].pick;
     const algoCfg = { ...baseCfg, ...(STRATEGIES[algo].cfg || {}) };
     const r = resultats[algo];
+    const optsAlgo = { ...optsCommuns, algoCfg, table: tablesAlgo.get(algo) || null };
     if (args.warmup > 0) {
       for (const sol of solutions.slice(0, Math.min(args.warmup, solutions.length))) {
         const cle = `${sol.w.length}${sol.w[0]}`;
-        simuler(sol, pools.get(cle), cands.get(cle), sol.w.length, pickFn, { ...optsCommuns, algoCfg, fstat: fstatDe(cle, cands.get(cle)) });
+        simuler(sol, pools.get(cle), cands.get(cle), sol.w.length, pickFn, { ...optsAlgo, fstat: fstatDe(cle, cands.get(cle)) });
       }
     }
     const t0 = performance.now();
     for (const sol of solutions) {
       const cle = `${sol.w.length}${sol.w[0]}`;
-      const partie = simuler(sol, pools.get(cle), cands.get(cle), sol.w.length, pickFn, { ...optsCommuns, algoCfg, fstat: fstatDe(cle, cands.get(cle)) });
+      const partie = simuler(sol, pools.get(cle), cands.get(cle), sol.w.length, pickFn, { ...optsAlgo, fstat: fstatDe(cle, cands.get(cle)) });
       r.parties.push(partie);
       r.decisionsMs.push(...partie.decisions);
       if (partie.coups.length) r.ouvreurs.set(partie.coups[0], (r.ouvreurs.get(partie.coups[0]) || 0) + 1);
@@ -881,6 +927,9 @@ async function main() {
       coupsMoyensTous: avgTous,
       histogramme: hist,
       decisions: { ...st, totalMs: resultats[algo].tempsTotalMs },
+      // Détail par partie (comparaisons appariées entre algorithmes — les
+      // simulations sont déterministes, l'appariement par index est exact).
+      partiesDetail: parties.map(p => ({ win: p.win, n: p.attempts })),
     };
     lignesTableau.push({
       algo,
@@ -957,8 +1006,8 @@ async function main() {
   }
 
   // Comparaisons appariées : chaque critère find contre chaque référence.
-  const refs = algoNoms.filter(a => !a.startsWith('find'));
-  const finds = algoNoms.filter(a => a.startsWith('find'));
+  const refs = algoNoms.filter(a => !a.includes('find'));
+  const finds = algoNoms.filter(a => a.includes('find'));
   if (refs.length && finds.length) {
     console.log('\nComparaisons appariées (Δ = Σ coups, signe + = le critère find coûte plus cher) :');
     for (const f of finds) {

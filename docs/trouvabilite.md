@@ -124,6 +124,60 @@ compromis (maxM intermédiaire, espérance meilleure que la production).
   (asynchrone) ; à précalculer si un jour un moteur de suggestion live adopte
   le critère.
 
+## Benchmark étendu — 6 754 tirages réels (stride 1), ouvreurs F précalculés
+
+L'écart vu sur 2 252 tirages étant dans la zone de bruit, les trois critères
+find ont reçu leurs tables d'ouvreurs (tools/openers_find.mjs →
+data/ouvreurs_find_{quad,quad1,rank}.json — coup 1 + 10 classes les plus
+peuplées du coup 2, matrice de codes partagée entre critères et sous-classes,
+86 s de génération) et le banc a été rejoué sur TOUTES les manches
+collectées. Décisions avec tables : médiane 5.5-7.3 ms, p95 33-42 ms — le
+calcul lourd de l'ouverture disparaît, les find jouent aussi vite que la
+production.
+
+| algo | victoires | coups moy. | ≤2 | ≤3 | perdus | déc. méd | p95 |
+|---|---|---|---|---|---|---|---|
+| quad-proba (SOTA) | 6753/6754 | **2.596** | 3227 | 6284 | 1 | 4.6 ms | 472 ms |
+| openers1-eatt (production) | 6752/6754 | 2.610 | 3133 | 6267 | 2 | 0.017 ms | 36 ms |
+| **openers1-find-quad1** | 6753/6754 | 2.618 | 3069 | 6298 | 1 | 5.5 ms | 34 ms |
+| openers1-find-quad | 6753/6754 | 2.640 | 2918 | 6296 | 1 | 5.6 ms | 34 ms |
+| openers1-find-rank | 6753/6754 | 2.662 | 2931 | 6133 | 1 | 7.3 ms | 42 ms |
+
+Tests du signe appariés (z = (mieux−n/2)/√(n/4), mêmes tirages) :
+
+| comparaison | mieux / pire | Δ coups | z | conclusion |
+|---|---|---|---|---|
+| quad-proba vs openers1-eatt | 953 / 847 | −95 | **+2.50** | SOTA > production (confirmé) |
+| find-quad1 vs openers1-eatt | 918 / 970 | +50 | −1.20 | **ex æquo** (le gain stride-3 était du bruit) |
+| find-quad vs openers1-eatt | 933 / 1129 | +197 | −4.32 | find-quad < production |
+| find-rank vs openers1-eatt | 1101 / 1403 | +351 | −6.04 | find-rank < production |
+| find-quad1 vs quad-proba | 672 / 828 | +145 | −4.03 | find-quad1 < SOTA |
+
+Ouvreurs joués (top 1 par table) : production `coltinees`, quad-proba
+`centiares`, find-quad/quad1 `certaines`, **find-rank `connaitre`** — les
+ouvreurs find-rank sont remarquablement « humains » (connaitre, entrainer,
+certaine, escalier), le critère de rang de génération sélectionne des mots
+qu'un joueur sortirait réellement.
+
+Perspective trouvabilité (coup 3) : find-rank reste le meilleur (maxM 0.823,
+fPct 0.190), find-quad1 intermédiaire (0.866/0.145), production 0.856/0.163.
+
+### Verdict étendu
+
+1. **La crainte du bruit était fondée** : sur 6 754 tirages, find-quad1 est EX
+   ÆQUO avec la production (z = −1.20), et significativement sous le SOTA
+   quad-proba. Le « −45 coups » du stride 1/3 ne se généralisait pas.
+2. **Le hiérarchie des critères bot tient** : quad-proba > openers1-eatt ≥
+   find-quad1 > find-quad > find-rank en espérance de coups.
+3. **Ce que F achète réellement** : un profil d'états résiduels plus
+   « pensables » (maxM et fPct meilleurs pour find-rank au coup 3) et des
+   ouvreurs lexicalement humains — au prix de 0.01-0.05 coup. C'est un
+   compromis, pas un gain gratuit : pour la REVUE (post-game, où l'espérance
+   pure n'est pas l'objectif) le profil F reste la bonne lecture ; pour un
+   solveur, les critères bot restent supérieurs.
+4. Les tables d'ouvreurs find rendent les critères find aussi rapides que la
+   production (médiane ~5 ms) — utilisables en live si besoin.
+
 ## Limites et suite
 
 1. Poids F non calibrés (prototype documenté, aucune donnée humaine — voulu).
@@ -138,7 +192,13 @@ compromis (maxM intermédiaire, espérance meilleure que la production).
 4. Un instrument de rappel chronométré (post-game, opt-in) permettrait de
    calibrer F sur de vrais humains — non requis pour la chaîne actuelle.
 
-Rejouer : `node tools/benchmark_find.mjs --solutions data/tirages_collectes.txt
---stride 3 --algos openers1-eatt,quad-proba,find-rank,find-quad,find-quad1
---out docs/trouvabilite_bench.json` (rapport complet joint :
-[trouvabilite_bench.json](trouvabilite_bench.json)).
+Rejouer :
+```
+node tools/openers_find.mjs                                    # ~90 s, les 3 tables
+node tools/benchmark_find.mjs --solutions data/tirages_collectes.txt \
+  --algos openers1-eatt,quad-proba,openers1-find-quad,openers1-find-quad1,openers1-find-rank \
+  --out docs/trouvabilite_bench_etendu.json                    # ~40 min
+```
+Rapports joints : [trouvabilite_bench.json](trouvabilite_bench.json) (stride
+1/3, live) et [trouvabilite_bench_etendu.json](trouvabilite_bench_etendu.json)
+(stride 1, ouvreurs précalculés, détail par partie pour les tests appariés).
