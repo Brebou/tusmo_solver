@@ -70,6 +70,7 @@ function parseArgs(argv) {
     else if (flag === '--find-freq-beta') args.findFreqBeta = parseFloat(argv[++i]);
     else if (flag === '--find-tie-w') args.findTieW = parseFloat(argv[++i]);
     else if (flag === '--variantes-seules') args.variantesSeules = true;
+    else if (flag === '--seuls') args.seuls = argv[++i].split(',');
     else { console.error(`Option inconnue : ${flag}`); process.exit(1); }
   }
   return args;
@@ -156,8 +157,8 @@ function main() {
   const dict = new Set(charger(path.join(RACINE, 'data', 'mots_tusmo_coeur.txt')).map(m => m.w));
   console.error(`Modèle F : ${counts.size} counts, ${tri.size} trigrammes (${((performance.now() - t0) / 1000).toFixed(1)}s)`);
 
-  const guesses = charger(path.join(RACINE, 'data', 'mots_tusmo_coeur.txt'));
-  const sols = new Set(charger(path.join(RACINE, 'data', 'mots_solutions_coeur.txt')).map(m => m.w));
+  const guesses = charger(path.join(RACINE, 'data', 'mots_tusmo_coeur_plus.txt'));
+  const sols = new Set(charger(path.join(RACINE, 'data', 'mots_solutions_coeur_plus.txt')).map(m => m.w));
 
   const pools = new Map(), cands = new Map();
   for (const m of guesses) {
@@ -190,7 +191,8 @@ function main() {
   // tables -tie y apportent leur w1 (voir plus bas).
   const BASES = ['quad', 'quad1', 'rank'];
   const VARIANTES = BASES.flatMap(b => [`${b}-freq`, `${b}-tie`]);
-  const CRITS = args.variantesSeules ? VARIANTES : [...BASES, ...VARIANTES];
+  const CRITS = (args.variantesSeules ? VARIANTES : [...BASES, ...VARIANTES])
+    .filter(c => !args.seuls || args.seuls.includes(c));
   const tables = {};
   for (const crit of CRITS) tables[crit] = {};
 
@@ -225,7 +227,7 @@ function main() {
     // et aux 10 sous-classes de chaque coup 2.
     const rows = prefiltrer(pool, cand, k, args.budget);
     const R = rows.length;
-    const codes = new Uint8Array(R * S);
+    const codes = new Uint16Array(R * S); // 3^9 − 1 = 19683 > 255 : Uint8 débordait (k≥6)
     for (let r = 0; r < R; r++) {
       const mC = rows[r].codes;
       const base = r * S;
