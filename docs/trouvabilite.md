@@ -487,6 +487,28 @@ Portage validé bit-à-bit contre `tools/findabilite.mjs` (fstat et fMap,
 écart 0.00e+00) ; poids F = prototype non calibré (AF .6, AW .4, PROD .5,
 KC .04, compMax 2 000), prior π = α .30 / λ .965 (fit_prior.py).
 
+## 2-ply (lookahead) — résultat négatif
+
+Test de planification à 2 coups sur quad-proba : remplacer la masse résiduelle
+1-ply Σ_c π_c² par min_h Σ_d π_d²(h) (minimisation de la pire masse résiduelle
+après la réponse la plus défavorable de la grille), pour les K=25 meilleurs
+guesses 1-ply et les ≤6 classes les plus massives (`quad-proba-2ply`,
+knobs `ply2Top/ply2Classes/ply2Guesses/ply2Membres`).
+
+| variante | n | E | Δ vs 1-ply | z apparié | W/L/T |
+|---|---|---|---|---|---|
+| quad-proba (1-ply) | 8445 | 2.6147 | — | — | — |
+| 2-ply partout | 200 | 2.7814 vs 2.7395 | +0.042 | −0.71 | 33/39/128 |
+| 2-ply coup 1 seul (`--ply2-first-only`) | 8445 | 2.6184 vs 2.6147 | +0.0037 | +0.59 | 1093/1128/6224 |
+
+Constat : minimiser Σπ² à 2 niveaux déforme le compromis — le gain de
+planification ne compense jamais la perte de séparation immédiate, et au coup 1
+seul l'effet est un tie statistique (6224 parties identiques sur 8445 : le coup 1
+ne change que rarement). Le 1-ply greedy à prior MLE est un optimum local solide.
+Pistes restantes (non tentées) : solveur exact de fin de partie (remaining ≤ 4-5,
+gain potentiel ~0.005 E) ou fonction de valeur apprise — rapport coût/bénéfice
+faible dans les deux cas.
+
 ## Limites et suite
 
 1. Poids F non calibrés (prototype documenté, aucune donnée humaine — voulu).
