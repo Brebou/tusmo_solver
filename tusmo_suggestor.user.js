@@ -518,20 +518,22 @@
   // Prior de fréquence objectif (calibrage MLE du dépôt, fit_prior.py).
   const PRIOR_ALPHA = 0.3, PRIOR_MIX = 0.965;
   // Variantes fréquence des critères find (demandé : mots plus « humains ») :
-  //   -freq : biais multiplicatif fort, même forme que le biais de production
+  //   -freq : biais multiplicatif, même forme que le biais de production
   //           (ratio rangBest/rang) — S' = S · (1 + FIND_FREQ_BETA · (1 − ratio)).
-  //           β = 0.5 : un mot 2× plus rare que le meilleur candidat écope de
-  //           +25 %, un mot 10× plus rare de +45 % — les quasi-équivalents
-  //           basculent vers le fréquent, un vrai scindeur reste gagnant.
-  //   -tie  : tie-break fréquence STRICT (demande utilisateur, W = 0.05) —
-  //           parmi les coups garantis dont le score brut est à W du meilleur,
-  //           la FRÉQUENCE décide (le score ne trie que hors fenêtre). NB
-  //           échelles : W = 0.05 ≫ les écarts typiques de find-quad (~10⁻³)
-  //           → sur ce critère tout est « équivalent » et la variante devient
-  //           « le plus fréquent des coups garantis », une stratégie humaine
-  //           en soi ; sur find-rank (unités coups attendus) la fenêtre est
-  //           fine et ne départage que les vrais quasi-ex æquo.
-  const FIND_FREQ_BETA = 0.5, FIND_TIE_W = 0.05;
+  //           β tuné sur 7054 tirages (sweep 0.1→1.5, docs/trouvabilite.md) :
+  //           0.1 = E-neutre sur find-quad/quad1 (ΔE ≤ +0.002). Inutile sur
+  //           find-rank : son écart top1→top2 à l'ouverture (~0.1 % relatif)
+  //           est plus fin que tout ce que β>0 préserve → ne pas utiliser
+  //           rank-freq, lui préférer rank-tie.
+  //   -tie  : tie-break fréquence STRICT (W = 0.05) — parmi les coups
+  //           garantis dont le score brut est à W du meilleur, la FRÉQUENCE
+  //           décide (le score ne trie que hors fenêtre). NB échelles :
+  //           W = 0.05 = ~3 % du score de find-rank (unités coups attendus)
+  //           → ne départage que les vrais quasi-ex æquo, E-gratuit mesuré ;
+  //           mais ~38 % (quad1) à ~230 % (quad) du score → sur ces critères
+  //           la fenêtre efface la hiérarchie (ΔE +0.03 à +0.19) : -tie n'a
+  //           de sens que sur find-rank.
+  const FIND_FREQ_BETA = 0.1, FIND_TIE_W = 0.05;
   let critereActif = 'eatt';
   try {
     const cSauv = localStorage.getItem(CLE_CRITERE);

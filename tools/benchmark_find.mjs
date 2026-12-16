@@ -32,7 +32,7 @@ const MAX_ATTEMPTS = 6;
 // ==================== CLI ====================
 
 function parseArgs(argv) {
-  const args = { list: 'coeur', solList: null, n: 200, algos: 'openers1-eatt,quad-proba,find-rank,find-quad,find-quad1', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, stride: 1, out: null, bits: 12, freq: true, freqBias: null, biasOpen: 0.01, biasMid: 0.032, priorAlpha: 0.3, priorMix: 0.965, openers: null, warmup: 10, trace: false, findAf: DEFAUTS.af, findAw: DEFAUTS.aw, findProd: DEFAUTS.prod, findKc: DEFAUTS.kc, findCompMax: DEFAUTS.compMax, findBits: null, findFreqBeta: 0.5, findTieW: 0.05, tablesDir: null };
+  const args = { list: 'coeur', solList: null, n: 200, algos: 'openers1-eatt,quad-proba,find-rank,find-quad,find-quad1', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, stride: 1, out: null, bits: 12, freq: true, freqBias: null, biasOpen: 0.01, biasMid: 0.032, priorAlpha: 0.3, priorMix: 0.965, openers: null, warmup: 10, trace: false, findAf: DEFAUTS.af, findAw: DEFAUTS.aw, findProd: DEFAUTS.prod, findKc: DEFAUTS.kc, findCompMax: DEFAUTS.compMax, findBits: null, findFreqBeta: 0.1, findTieW: 0.05, tablesDir: null };
   for (let i = 2; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === '--list') args.list = argv[++i];

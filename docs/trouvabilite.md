@@ -180,6 +180,19 @@ fPct 0.190), find-quad1 intermédiaire (0.866/0.145), production 0.856/0.163.
 
 ## Benchmark des variantes fréquence — 6 754 tirages réels (stride 1)
 
+> ⚠️ **Chiffres ci-dessous obsolètes** : les tables d'ouvreurs de l'époque
+> stockaient les codes de feedback dans des `Uint8Array`, qui débordait
+> (wrapping) dès k ≥ 6 (3⁶ − 1 = 728 > 255) — toutes les tables k ≥ 6 étaient
+> faussées.
+> Tables et bench refaits en `Uint16Array` + pool étendu (cœur ∪ acceptés,
+> 8 656 tirages) : voir la section « Tuning » qui suit. La hiérarchie
+> qualitative (quad-freq E-neutre, rank-freq désastreux, rank-tie ~neutre)
+> reste valable, les ΔE exacts changent.
+> Tables et bench refaits en `Uint16Array` + pool étendu (cœur ∪ acceptés,
+> 8 656 tirages) : voir la section « Tuning » qui suit. La hiérarchie
+> qualitative (quad-freq E-neutre, rank-freq désastreux, rank-tie ~neutre)
+> reste valable, les ΔE exacts changent.
+
 Les six variantes `-freq` (β = 0.5) et `-tie` (W = 0.05, hyperparamètres de
 l'UI bêta) ont reçu leurs tables d'ouvreurs (tools/openers_find.mjs
 `--variantes-seules` → data/ouvreurs_find_{quad,quad1,rank}_{freq,tie}.json,
@@ -232,6 +245,139 @@ rank-tie 2896/3149/1. Temps de décision : identiques aux bases (médiane
    réserver à la REVUE (où l'espérance n'est pas l'objectif), pas à un
    solveur. Le couple variante × critère n'est PAS séparable : une variante
    gratuite sur un critère peut être destructrice sur un autre.
+
+## Tuning des hyperparamètres fréquence — sweep, explication, validation (8 656 tirages)
+
+Nouvelles données (+1 602 tirages → 8 656), bug Uint8 corrigé, banc accéléré
+(×3.4, résultats bit-à-bit identiques : matrice de codes partagée `Uint16Array`,
+boucles indexées, remise à zéro des classes touchées dans l'ordre croissant).
+Protocole train/validation sans fuite :
+
+- **train** = 7 054 tirages déjà testés (7 054 ∩ pool, stride 4 → 1 711 pour
+  le sweep) ; **validation** = les 1 601 nouveaux tirages, jamais vus ;
+- sweep : 3 critères × {β ∈ 0.1…1.5, W ∈ 0.005…0.2} = 36 configs, tables
+  régénérées par config (`openers_find --variantes-seules --seuls`),
+  bench opener-backed, ΔE et z appariés par tirage vs la table de base du
+  même critère (`docs/trouvabilite_bench_tune.json` pour le bench final) ;
+- unSpeed-up important : opener-backed ≈ 0.7 ms/décision (vs ~27 ms live),
+  bench complet 8 algos × 8 656 tirages ≈ 15 min au lieu de ~1 h 30.
+
+### Pourquoi find-rank-tie est gratuit et find-rank-freq désastreux (mesures)
+
+Le facteur n'est PAS la variante mais **l'échelle du score du critère** :
+
+| critère | score top-1 médian (t ≥ 2) | W = 0.05 en % du score |
+|---|---|---|
+| find-rank | ~1.47 (unités « coups attendus ») | **~3 %** |
+| find-quad1 | ~0.13 | ~38 % |
+| find-quad | ~0.022 | **~230 %** |
+
+- **-tie sur find-rank** : la fenêtre ne capture que les vrais quasi-ex æquo
+  (0.1 % des guesses dans la fenêtre en médiane). Elle ne change que ~7 % des
+  décisions (N médian 21), et uniquement des coups dont l'écart de score avec
+  le meilleur est < 3 % : la perte d'E est bornée par W et s'avère nulle
+  (z −0.65). Le gain est purement humain : parmi deux splitteurs
+  statistiquement identiques, le coup choisi a un rang de fréquence bien
+  meilleur.
+- **-tie sur find-quad/quad1** : la fenêtre est 38-230 % du score → tout est
+  « équivalent », le critère est jeté, la décision devient « le plus fréquent
+  des garantis » : +0.03 à +0.19 coup (mesuré, significatif).
+- **-freq sur find-rank** : à l'ouverture, l'écart top1→top2 du critère rank
+  est **~0.1 % relatif** (2.2 × 10⁻³ absolu sur un score de 2.18) — le
+  multiplicateur (1 + β·(1 − rangBest/rang)) écrase cette hiérarchie fine :
+  β = 0.1 suffit déjà à changer le top-1 dans **92 % des ouvertures** (β = 0.5
+  sature au même point). Le choix devient « le plus fréquent des
+  quasi-ex æquo » au lieu du meilleur splitteur : +0.16 à +0.20 coup, à TOUT
+  β > 0. Le critère de rang EST son ordre — le biais multiplicatif le détruit.
+- **-freq sur find-quad/quad1** : hiérarchie relative épaisse (top-1 changé
+  dans 4 % des états à β = 0.1) → le biais respecte l'essentiel du
+  classement : E-neutre aux petits β.
+
+En résumé : **-freq et -tie sont deux façons de départager des ex æquo, mais
+seule -tie est stricte** ; elle n'est E-gratuite que sur le critère dont les
+ex æquo sont réels (find-rank). Et le biais multiplicatif n'est E-gratuit que
+sur les critères dont la hiérarchie est épaisse (find-quad/quad1).
+
+### Sweep (train, 1 711 tirages, ΔE vs base du critère, z apparié)
+
+| config | E | ΔE | z | | config | E | ΔE | z |
+|---|---|---|---|---|---|---|---|---|
+| quad-freq β=0.1 | 2.6400 | +0.0012 | −0.53 | | quad-tie W=0.005 | 2.6739 | +0.0351 | −5.36 |
+| quad-freq β=0.5 | 2.6411 | +0.0023 | −0.35 | | quad-tie W=0.05 | 2.7493 | +0.1105 | −10.61 |
+| quad-freq β=1.5 | 2.6482 | +0.0094 | −0.95 | | quad-tie W=0.2 | 2.7949 | +0.1560 | −12.67 |
+| quad1-freq β=0.1 | **2.6078** | **+0.0000** | +0.38 | | quad1-tie W=0.005 | 2.6300 | +0.0222 | −4.04 |
+| quad1-freq β=0.25 | 2.6096 | +0.0018 | −0.11 | | quad1-tie W=0.05 | 2.6575 | +0.0497 | −5.66 |
+| quad1-freq β=0.5 | 2.6242 | +0.0164 | −1.68 | | quad1-tie W=0.2 | 2.7393 | +0.1315 | −11.66 |
+| rank-freq β=0.1 | 2.7937 | +0.1619 | −8.98 | | rank-tie W=0.02 | 2.6365 | +0.0047 | −0.82 |
+| rank-freq β=0.25 | 2.8065 | +0.1748 | −9.41 | | rank-tie W=0.05 | 2.6365 | +0.0047 | −0.65 |
+| rank-freq β=1.5 | 2.8334 | +0.2016 | −10.69 | | rank-tie W=0.2 | 2.6692 | +0.0374 | −3.83 |
+
+Bases (train) : openers1-eatt 2.6283, quad-proba 2.6037, find-quad 2.6388,
+find-quad1 2.6078, find-rank 2.6318. Lecture :
+
+- **quad1-freq β=0.1 est pile sa base** (ΔE = 0.0000, 15W/13L) : la
+  préférence fréquence y est gratuite, alors que le défaut β=0.5 coûtait
+  +0.016 (z −1.68) ;
+- quad-freq : E-neutre pour tout β ≤ 1.5 (pire +0.012) ;
+- rank-freq : **aucun β ne le sauve** (+0.16 dès β=0.1) ;
+- rank-tie : gratuit pour W ≤ 0.1, se dégrade à W=0.2 ;
+- quad-tie / quad1-tie : cherchent tous, aucun W ne les rend neutres ;
+- **W=0.05 confirmé** pour -tie (palier 0.005-0.1), **β=0.1 retenu** pour
+  -freq (constant par défaut, UI et outils).
+
+### Validation (1 601 tirages jamais vus)
+
+| algo | E | Δ vs base | z apparié | verdict |
+|---|---|---|---|---|
+| quad-proba (SOTA) | **2.6871** | | | référence |
+| openers1-eatt (production) | 2.7033 | | | référence |
+| openers1-find-quad1 | 2.6971 | | | |
+| **openers1-find-quad1-freq β=0.1** | **2.6927** | **−0.0044** | **+1.40** | **neutre → tendance gain** |
+| openers1-find-quad1-freq β=0.5 (défaut) | 2.7071 | +0.0100 | −1.51 | coût |
+| openers1-find-quad | 2.7058 | | | |
+| openers1-find-quad-freq β=0.1 | 2.7089 | +0.0031 | −1.39 | neutre (n.s.) |
+| openers1-find-quad-freq β=0.5 (défaut) | 2.7183 | +0.0125 | −2.01 | coût |
+| openers1-find-rank | 2.7021 | | | |
+| openers1-find-rank-tie W=0.05 | 2.7071 | +0.0050 | −0.55 | neutre (n.s.) |
+
+Le tuning **transfère** : β=0.1 bat β=0.5 hors échantillon (quad1-freq
+z +2.10, quad-freq z +1.54 tuné vs défaut), et ne sur-ajuste pas (ΔE vs base
+de signe identique ou meilleur qu'en train). β=0.1 est la nouvelle constante
+`FIND_FREQ_BETA` des userscripts bêta/suggestor ; les tables
+data/ouvreurs_find_*_freq.json sont régénérées à β=0.1.
+
+### Verdict tuning
+
+1. **find-quad1-freq (β=0.1)** est la meilleure variante fréquence : E
+   statistiquement identique à sa base en train (ΔE = 0.0000) et tendance
+   positive en validation (−0.004, z +1.4) — le « top plus humain » n'y coûte
+   rien. find-quad-freq (β=0.1) : pareil, légèrement moins tranché.
+2. **find-rank-tie (W=0.05)** : gratuit aussi (z −0.55 en validation) ; c'est
+   LA variante de find-rank, celle qui humanise sans casser le critère.
+3. **find-rank-freq : à ne jamais utiliser** (+0.16 coup à tout β).
+4. quad-tie / quad1-tie : chers à tout W — réserver à la revue.
+5. Aucune variante ne bat quad-proba (2.687 en validation) : le gain du
+   tuning est de **supprimer le coût** des variantes fréquence, pas de
+   battre le SOTA.
+
+Bench final sur les 8 656 tirages (train + validation, tables Uint16,
+config tunée, `docs/trouvabilite_bench_tune.json`) :
+
+| algo | E | z apparié vs base |
+|---|---|---|
+| quad-proba (SOTA) | **2.6147** | |
+| openers1-eatt (production) | 2.6334 | |
+| openers1-find-quad1 | 2.6220 | |
+| **openers1-find-quad1-freq β=0.1** | 2.6225 | **−0.16 (neutre)** |
+| openers1-find-quad | 2.6440 | |
+| **openers1-find-quad-freq β=0.1** | 2.6443 | **−0.39 (neutre)** |
+| openers1-find-rank | 2.6433 | |
+| openers1-find-rank-tie W=0.05 | 2.6506 | −2.43 (coût +0.007) |
+
+Sur le jeu complet, les deux -freq tunées sont E-neutres (z −0.16 / −0.39) ;
+rank-tie montre un coût résiduel +0.007 coup (z −2.43) — négligeable en
+pratique (1 coup tous les ~140 parties) mais plus visible qu'en validation
+seule : la gratuité de -tie est « quasi », pas absolue.
 
 ## Revue bêta — comparaison des critères à l'œil
 

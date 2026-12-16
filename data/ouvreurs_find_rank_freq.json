@@ -17,7 +17,7 @@
   "8": "battu",
   "11": "banal",
   "29": "banal",
-  "83": "blanc",
+  "83": "battu",
   "92": "betes",
   "110": "buter",
   "164": "blanc",
@@ -28,11 +28,11 @@
  "5c": {
   "2": "clair",
   "5": "crois",
-  "8": "crois",
+  "8": "corps",
   "56": "clair",
   "83": "crier",
   "89": "ceder",
-  "164": "cette",
+  "164": "crier",
   "167": "chose",
   "170": "court",
   "218": "clair",
@@ -72,7 +72,7 @@
   "83": "fusil",
   "92": "filet",
   "110": "fumer",
-  "164": "femme",
+  "164": "fumer",
   "170": "fumer",
   "191": "femme",
   "w1": "faire"
@@ -92,16 +92,16 @@
  },
  "5h": {
   "2": "habit",
-  "5": "hurle",
-  "8": "hauts",
-  "20": "hater",
-  "83": "hater",
-  "86": "heros",
-  "89": "hotel",
-  "101": "heure",
-  "164": "heure",
-  "170": "hotel",
-  "w1": "homme"
+  "5": "hotel",
+  "8": "habit",
+  "11": "haine",
+  "14": "homes",
+  "20": "hotel",
+  "29": "hardi",
+  "32": "hater",
+  "35": "honte",
+  "164": "homme",
+  "w1": "heure"
  },
  "5i": {
   "2": "image",
@@ -181,7 +181,7 @@
   "2": "osait",
   "11": "oncle",
   "20": "ouais",
-  "29": "osait",
+  "29": "ocean",
   "38": "ongle",
   "56": "ouais",
   "83": "osait",
@@ -212,7 +212,7 @@
  },
  "5r": {
   "2": "radio",
-  "5": "route",
+  "5": "rouge",
   "8": "radio",
   "20": "rater",
   "35": "reste",
@@ -224,17 +224,17 @@
   "w1": "rever"
  },
  "5s": {
-  "2": "salle",
-  "5": "salut",
-  "8": "sujet",
-  "29": "signe",
-  "35": "suite",
-  "56": "sante",
-  "83": "sorte",
-  "89": "sorte",
-  "110": "serai",
-  "137": "sante",
-  "w1": "subir"
+  "2": "salon",
+  "5": "salon",
+  "8": "sacre",
+  "11": "salir",
+  "20": "salon",
+  "29": "sport",
+  "83": "semer",
+  "92": "serai",
+  "164": "seule",
+  "167": "salut",
+  "w1": "suite"
  },
  "5t": {
   "2": "total",
@@ -265,7 +265,7 @@
   "2": "voila",
   "5": "votre",
   "8": "veste",
-  "26": "votre",
+  "26": "vague",
   "29": "voila",
   "32": "voler",
   "56": "volet",
@@ -286,27 +286,30 @@
   "w1": "yacht"
  },
  "5z": {
-  "2": "zanzi",
-  "5": "zones",
-  "8": "zones",
-  "20": "zeste",
-  "23": "zones",
-  "164": "zazou",
-  "170": "zones",
-  "w1": "zebre"
+  "2": "zebus",
+  "5": "zanzi",
+  "20": "zanzi",
+  "26": "zloty",
+  "29": "zebre",
+  "56": "zebre",
+  "80": "zebre",
+  "110": "zebre",
+  "182": "zanzi",
+  "218": "zebre",
+  "w1": "zones"
  },
  "6a": {
-  "2": "aurait",
-  "11": "absolu",
-  "29": "aurait",
-  "38": "aurait",
-  "56": "avocat",
-  "164": "allais",
+  "2": "avocat",
+  "11": "avocat",
+  "29": "allons",
+  "83": "avocat",
+  "92": "aucune",
+  "110": "absent",
+  "164": "arrive",
+  "191": "allait",
   "245": "adorer",
-  "254": "arrive",
-  "407": "autres",
-  "650": "adorer",
-  "w1": "amener"
+  "326": "argent",
+  "w1": "amuser"
  },
  "6b": {
   "2": "besoin",
@@ -329,7 +332,7 @@
   "245": "causer",
   "248": "cacher",
   "254": "cousin",
-  "272": "calmer",
+  "272": "client",
   "488": "causer",
   "497": "couper",
   "w1": "croire"
@@ -351,7 +354,7 @@
   "2": "espoir",
   "8": "ennuis",
   "11": "epaule",
-  "83": "espece",
+  "83": "epaule",
   "89": "ennemi",
   "92": "ecoute",
   "110": "espece",
@@ -401,7 +404,7 @@
  },
  "6i": {
   "2": "isoler",
-  "11": "isoler",
+  "11": "infini",
   "29": "intact",
   "83": "indice",
   "92": "indice",
@@ -413,9 +416,9 @@
   "w1": "imiter"
  },
  "6j": {
-  "2": "joyeux",
+  "2": "joueur",
   "5": "jauger",
-  "8": "jeunes",
+  "8": "joueur",
   "35": "joyeux",
   "56": "jeunes",
   "83": "jeunes",
@@ -460,7 +463,7 @@
   "86": "mourir",
   "488": "maison",
   "491": "monter",
-  "494": "manger",
+  "494": "maudit",
   "w1": "mettre"
  },
  "6n": {
@@ -503,14 +506,17 @@
   "w1": "parler"
  },
  "6q": {
-  "8": "quitta",
-  "17": "quatre",
-  "26": "quitte",
-  "269": "quatre",
-  "494": "quatre",
-  "503": "quatre",
-  "512": "quatre",
-  "w1": "quelle"
+  "8": "queues",
+  "71": "quitte",
+  "107": "queter",
+  "134": "quotas",
+  "251": "quelle",
+  "305": "quinze",
+  "314": "quitte",
+  "494": "quelle",
+  "521": "quelle",
+  "548": "quitte",
+  "w1": "quatre"
  },
  "6r": {
   "2": "romain",
@@ -659,7 +665,7 @@
  },
  "7e": {
   "29": "etaient",
-  "32": "etoiles",
+  "32": "exploit",
   "245": "endroit",
   "272": "etaient",
   "488": "ensuite",
@@ -680,7 +686,7 @@
   "812": "fenetre",
   "815": "froncer",
   "974": "fenetre",
-  "977": "fenetre",
+  "977": "freiner",
   "w1": "falloir"
  },
  "7g": {
@@ -710,17 +716,17 @@
   "w1": "habiter"
  },
  "7i": {
-  "2": "invites",
-  "11": "instant",
-  "38": "invites",
-  "254": "instant",
-  "257": "instant",
-  "416": "inutile",
-  "488": "inutile",
-  "497": "inutile",
-  "659": "instant",
-  "1955": "inviter",
-  "w1": "ignorer"
+  "62": "inclina",
+  "89": "instant",
+  "251": "inconnu",
+  "278": "incline",
+  "332": "insense",
+  "488": "impasse",
+  "494": "insulte",
+  "974": "immense",
+  "1223": "insense",
+  "1952": "imposer",
+  "w1": "inviter"
  },
  "7j": {
   "11": "justice",
@@ -762,17 +768,17 @@
   "w1": "laisser"
  },
  "7m": {
-  "2": "minutes",
-  "5": "minutes",
-  "8": "mauvais",
-  "245": "musique",
-  "248": "minutes",
-  "251": "minutes",
-  "257": "minutes",
-  "488": "minutes",
-  "494": "minutes",
-  "497": "moments",
-  "w1": "marcher"
+  "2": "mauvais",
+  "29": "musical",
+  "245": "mauvais",
+  "272": "mauvais",
+  "326": "mariage",
+  "407": "musical",
+  "488": "musical",
+  "494": "meubles",
+  "506": "mariage",
+  "515": "maladie",
+  "w1": "montrer"
  },
  "7n": {
   "83": "neglige",
@@ -793,7 +799,7 @@
   "245": "ouverte",
   "353": "oreille",
   "488": "options",
-  "812": "opinion",
+  "812": "oignons",
   "974": "omettre",
   "980": "ouverte",
   "1055": "options",
@@ -840,17 +846,17 @@
   "w1": "revenir"
  },
  "7s": {
-  "2": "souvent",
-  "5": "souvent",
-  "83": "suivant",
-  "86": "soudain",
-  "488": "suivant",
-  "491": "soudain",
-  "731": "sourire",
-  "734": "sourire",
-  "1217": "soudain",
-  "1946": "sourire",
-  "w1": "sembler"
+  "2": "soldats",
+  "5": "sentais",
+  "83": "sentais",
+  "731": "sanglot",
+  "758": "sembler",
+  "767": "suspect",
+  "812": "suivant",
+  "839": "saigner",
+  "1460": "semaine",
+  "1541": "silence",
+  "w1": "sourire"
  },
  "7t": {
   "2": "taillis",
@@ -866,17 +872,17 @@
   "w1": "trouver"
  },
  "7u": {
-  "29": "utilise",
-  "32": "usurper",
-  "83": "univers",
-  "86": "utilise",
-  "89": "utilise",
-  "110": "uniques",
-  "113": "univers",
-  "116": "usurper",
-  "302": "univers",
-  "1547": "utilise",
-  "w1": "urgence"
+  "107": "urgence",
+  "266": "utilise",
+  "326": "usurper",
+  "329": "urgence",
+  "335": "urgence",
+  "338": "utilise",
+  "1064": "usurper",
+  "1565": "usurier",
+  "1784": "urgence",
+  "1793": "ultimes",
+  "w1": "univers"
  },
  "7v": {
   "2": "vitesse",
@@ -950,7 +956,7 @@
   "974": "charmant",
   "2189": "chapelet",
   "2432": "caresser",
-  "2441": "chapelet",
+  "2441": "clientes",
   "2918": "caresser",
   "2924": "caresser",
   "2927": "caresser",
@@ -979,7 +985,7 @@
   "38": "egaliser",
   "41": "escalier",
   "740": "ecoutait",
-  "758": "eloigner",
+  "758": "eclairer",
   "767": "eloigner",
   "w1": "entendre"
  },
@@ -1062,17 +1068,17 @@
   "w1": "kidnappe"
  },
  "8l": {
-  "5": "lointain",
-  "8": "lointain",
-  "32": "lointain",
-  "83": "logement",
-  "86": "logement",
-  "89": "laissant",
-  "110": "lumineux",
-  "113": "lunettes",
-  "2270": "logement",
-  "2297": "lunettes",
-  "w1": "laquelle"
+  "11": "lesquels",
+  "245": "laquelle",
+  "251": "lubrique",
+  "254": "lumieres",
+  "272": "longueur",
+  "281": "liquider",
+  "326": "lunettes",
+  "335": "laquelle",
+  "353": "lamenter",
+  "362": "levaient",
+  "w1": "lointain"
  },
  "8m": {
   "272": "mesdames",
@@ -1118,7 +1124,7 @@
   "2192": "planches",
   "2198": "posseder",
   "2201": "posseder",
-  "2270": "polonais",
+  "2270": "policier",
   "2273": "plaisant",
   "2279": "procurer",
   "2282": "posseder",
@@ -1127,17 +1133,17 @@
   "w1": "paraitre"
  },
  "8q": {
-  "8": "quittait",
-  "17": "quartier",
-  "251": "question",
-  "755": "question",
-  "782": "quartier",
-  "1466": "quartier",
-  "4382": "quittait",
-  "4643": "question",
-  "5840": "question",
-  "5849": "question",
-  "w1": "quelques"
+  "26": "quantite",
+  "134": "quelques",
+  "260": "quelques",
+  "278": "quelques",
+  "368": "quelques",
+  "503": "quelques",
+  "665": "quartier",
+  "2213": "quelques",
+  "2276": "quartier",
+  "2285": "quartier",
+  "w1": "question"
  },
  "8r": {
   "29": "racontes",
@@ -1162,7 +1168,7 @@
   "2279": "securite",
   "2360": "sanglots",
   "2999": "silences",
-  "3008": "survivre",
+  "3008": "surprise",
   "w1": "souvenir"
  },
  "8t": {
@@ -1232,17 +1238,17 @@
   "w1": "zibeline"
  },
  "9a": {
-  "2": "assistant",
-  "83": "assistant",
-  "2189": "assistant",
-  "2216": "atteindre",
-  "2270": "atteindre",
-  "2297": "assistant",
-  "4376": "assistant",
-  "4403": "attendais",
-  "4457": "augmenter",
-  "8777": "assistant",
-  "w1": "approcher"
+  "29": "accomplis",
+  "110": "assimiler",
+  "326": "assurance",
+  "2216": "approcher",
+  "2297": "assimiler",
+  "2300": "ambitions",
+  "2540": "assimiler",
+  "2543": "ambitieux",
+  "8777": "autoriser",
+  "8858": "apprecier",
+  "w1": "atteindre"
  },
  "9b": {
   "4403": "batiments",
@@ -1271,23 +1277,23 @@
   "w1": "connaitre"
  },
  "9d": {
-  "1007": "degoutant",
-  "4382": "dessouler",
-  "4625": "dessouler",
-  "6836": "derisoire",
-  "8783": "damoiseau",
-  "9026": "diversion",
-  "9512": "degoutant",
-  "9755": "desormais",
-  "10943": "desormais",
-  "11186": "dernieres",
-  "w1": "decapiter"
+  "2282": "detailler",
+  "2300": "degoutant",
+  "2309": "delaisser",
+  "2540": "degoutant",
+  "8834": "derisoire",
+  "8840": "deroulera",
+  "8843": "deversoir",
+  "8861": "demeurait",
+  "9101": "degoutant",
+  "10940": "diplomate",
+  "w1": "distancer"
  },
  "9e": {
   "326": "espagnols",
   "2270": "esperance",
   "2297": "espagnols",
-  "2540": "epaisseur",
+  "2540": "escaliers",
   "2549": "eclairait",
   "4403": "exclusion",
   "4457": "escaliers",
@@ -1440,17 +1446,17 @@
   "w1": "presenter"
  },
  "9q": {
-  "2186": "questions",
-  "2204": "questions",
-  "2276": "questions",
-  "2285": "questions",
-  "4391": "quinzaine",
-  "8756": "questions",
-  "8774": "quartiers",
-  "8846": "questions",
-  "8855": "questions",
-  "10961": "quitteras",
-  "w1": "qualifier"
+  "26": "quinzaine",
+  "179": "quereller",
+  "260": "qualifier",
+  "422": "qualifier",
+  "2213": "quatrieme",
+  "13148": "qualifier",
+  "13301": "quittames",
+  "13544": "quatrieme",
+  "15335": "qualifier",
+  "19610": "qualifier",
+  "w1": "questions"
  },
  "9r": {
   "89": "rectangle",
@@ -1460,7 +1466,7 @@
   "3248": "raisonner",
   "6650": "romancier",
   "6659": "romancier",
-  "7379": "reception",
+  "7379": "resultats",
   "7622": "romancier",
   "8837": "rivaliser",
   "w1": "ressentir"
@@ -1505,17 +1511,17 @@
   "w1": "universel"
  },
  "9v": {
-  "740": "vengeance",
-  "743": "vengeance",
-  "2198": "versement",
-  "2201": "vetements",
-  "2204": "vetements",
-  "2231": "vetements",
-  "2927": "vertueuse",
-  "2930": "vetements",
-  "3011": "voyageurs",
-  "3659": "vertueuse",
-  "w1": "vieillard"
+  "275": "voulaient",
+  "281": "vachement",
+  "284": "vainqueur",
+  "356": "vingtieme",
+  "362": "voulaient",
+  "365": "vaguement",
+  "2459": "vaguement",
+  "2471": "vociferer",
+  "2543": "voulaient",
+  "6614": "vetements",
+  "w1": "veritable"
  },
  "9w": {
   "278": "wagonnets",

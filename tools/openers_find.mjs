@@ -53,7 +53,7 @@ const RACINE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_ATTEMPTS = 6;
 
 function parseArgs(argv) {
-  const args = { budget: 12000000, classes: 10, dir: path.join(RACINE, 'data'), priorAlpha: 0.3, priorMix: 0.965, findBits: 12, findAf: DEFAUTS.af, findAw: DEFAUTS.aw, findProd: DEFAUTS.prod, findKc: DEFAUTS.kc, findCompMax: DEFAUTS.compMax, findFreqBeta: 0.5, findTieW: 0.05, variantesSeules: false };
+  const args = { budget: 12000000, classes: 10, dir: path.join(RACINE, 'data'), priorAlpha: 0.3, priorMix: 0.965, findBits: 12, findAf: DEFAUTS.af, findAw: DEFAUTS.aw, findProd: DEFAUTS.prod, findKc: DEFAUTS.kc, findCompMax: DEFAUTS.compMax, findFreqBeta: 0.1, findTieW: 0.05, variantesSeules: false };
   for (let i = 2; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === '--budget') args.budget = parseInt(argv[++i], 10);
