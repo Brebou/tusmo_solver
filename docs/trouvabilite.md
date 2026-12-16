@@ -379,6 +379,31 @@ rank-tie montre un coût résiduel +0.007 coup (z −2.43) — négligeable en
 pratique (1 coup tous les ~140 parties) mais plus visible qu'en validation
 seule : la gratuité de -tie est « quasi », pas absolue.
 
+## Tuning de la production EATT — composante fréquence (résultat négatif)
+
+Même protocole train (1 711) / validation (1 601 jamais vus), deux phases :
+
+1. **Ouvreurs** (coup 1-2) : tables EATT régénérées avec une pénalité de
+   fréquence A = H − β·(1 − rangBest/rang) sur l'entropie (grille β ∈ 0…0.5,
+   matrice de codes calculée une fois par clé — 10 tables en ~70 s,
+   `tools/openers_eatt_freq.mjs`). Résultat : **plateau** — de β = 0 à 0.2,
+   tous les ΔE vs la table de production sont dans ±0.003 coup (z −0.9 à
+   −1.0, n.s.) ; β ≥ 0.3 dégrade. La composante fréquence n'améliore rien :
+   l'ouverture est dominée par l'information, la fréquence y est déjà
+   (bande de tie 0.02 nat) et n'ajoute rien mesurable.
+2. **Coups suivants** (biais live `--bias-mid`, défaut 0.032) : léger pic en
+   train à 0.1 (−0.004, z +1.1 n.s.), mais **inversion en validation**
+   (2.7114 vs 2.7033, z −1.25) et la combinaison ouvreurs β=0.1 + mid=0.1 est
+   pire encore (2.7233, z −1.67 vs prod). Le gain de train ne transfère pas :
+   artefact d'échantillon, pas un vrai effet.
+
+**Verdict** : la production EATT est déjà à son optimum local — biais 0.01/0.032,
+ouvreurs entropie + bande de tie, candBonus. L'écart au SOTA (+0.019 en
+validation, z −3.28) est **structurel** (critère sans prior π, pas un problème
+de paramètres) : aucun réglage de fréquence ne le comble. Pour gagner sur ce
+terrain, le levier serait de changer le critère du coup 3+ (quad-proba), pas
+de retuner l'EATT.
+
 ## Revue bêta — comparaison des critères à l'œil
 
 `tusmo_reviewer_beta.user.js` est une copie de travail du reviewer (le
