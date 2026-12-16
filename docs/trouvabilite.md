@@ -404,6 +404,51 @@ de paramètres) : aucun réglage de fréquence ne le comble. Pour gagner sur ce
 terrain, le levier serait de changer le critère du coup 3+ (quad-proba), pas
 de retuner l'EATT.
 
+## Table de référence validation-seule + pourquoi les E diffèrent entre échantillons
+
+Les valeurs absolues d'E dépendent de l'échantillon de tirages (déterministe
+à tirages identiques, jamais comparé entre tables différentes) :
+
+| échantillon | E eatt | E quad-proba | rang fréq. médian des solutions |
+|---|---|---|---|
+| train 7 054 (sous-échantillon 1 711) | 2.6283 | 2.6037 | 20 322 |
+| **validation 1 601 (jamais vus)** | **2.7033** | **2.6871** | **26 165** |
+| global 8 656 | 2.6334 | 2.6147 | — |
+
+La validation est **objectivement plus dure** : mots plus rares (rang médian
+26 165 vs 20 322) et plus longs (8-9 lettres surreprésentés). Le décalage
++0.07 frappe tous les algorithmes — aucune incohérence.
+
+Table de référence **validation seule** (1 601 tirages identiques, Δ apparié) :
+
+| algo | E | vs quad-proba | vs production |
+|---|---|---|---|
+| quad-proba | 2.6871 | — | −0.016 (z +0.95) |
+| find-quad1 | 2.6971 | +0.010 (z −0.82) | −0.006 (z +0.39) |
+| **find-quad1-freq β=0.1** | **2.6927** | **+0.006 (z −0.48)** | −0.011 (z +0.64) |
+| openers1-eatt (production) | 2.7033 | +0.016 (z −0.95) | — |
+| find-rank | 2.7021 | +0.015 (z −0.95) | −0.001 (z −0.09) |
+| find-quad | 2.7058 | +0.019 (z −1.72) | +0.003 (z −0.61) |
+| find-quad-freq β=0.1 | 2.7089 | +0.022 (z −1.98) | +0.006 (z −0.79) |
+| find-rank-tie W=0.05 | 2.7071 | +0.020 (z −1.04) | +0.004 (z −0.43) |
+
+À n = 1 601, **aucune différence n'est statistiquement tranchée** (tout
+|z| < 2) : sur mots rares, l'avantage du prior π de quad-proba se réduit (le
+prior est à plat sur les mots rares), et les écarts entre critères fondent
+dans le bruit. Les écarts significatifs ne apparaissent qu'à n = 8 656
+(quad-proba vs eatt : z −3.28).
+
+**Le prior π est déjà optimal** : sweep (α, λ) ∈ {0.15, 0.3, 0.5, 0.7} ×
+{0.9, 0.965, 0.99} sur le train — le couple ajusté par MLE (0.3, 0.965) est
+le meilleur (α=0.3/λ=0.99 équivalent, tout le reste dégrade, α=0.7
+catastrophique +0.10). Ce n'est pas « un bête algo qui sépare les classes » :
+c'est LE calcul de fréquence bien posé — le prior porte sur les SOLUTIONS
+(quelle solution est probable), pas sur les mots de recherche. Les variantes
+« humaines » placent la fréquence sur les guesses (le mauvais variable) et
+payent +0.006 à +0.022 — c'est-à-dire presque rien : **find-quad1-freq,
+le plus humain des bons, est statistiquement indiscernable du SOTA sur la
+validation** (z −0.48) et à +0.008 seulement sur 8 656 (z −1.96).
+
 ## Revue bêta — comparaison des critères à l'œil
 
 `tusmo_reviewer_beta.user.js` est une copie de travail du reviewer (le
