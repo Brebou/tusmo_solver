@@ -32,7 +32,7 @@ const MAX_ATTEMPTS = 6;
 // ==================== CLI ====================
 
 function parseArgs(argv) {
-  const args = { list: 'coeur', solList: null, n: 200, algos: 'openers1-eatt,quad-proba,find-rank,find-quad,find-quad1', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, stride: 1, out: null, bits: 12, freq: true, freqBias: null, biasOpen: 0.01, biasMid: 0.032, priorAlpha: 0.3, priorMix: 0.965, openers: null, warmup: 10, trace: false, findAf: DEFAUTS.af, findAw: DEFAUTS.aw, findProd: DEFAUTS.prod, findKc: DEFAUTS.kc, findCompMax: DEFAUTS.compMax, findBits: null, findFreqBeta: 0.5, findTieW: 0.05 };
+  const args = { list: 'coeur', solList: null, n: 200, algos: 'openers1-eatt,quad-proba,find-rank,find-quad,find-quad1', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, stride: 1, out: null, bits: 12, freq: true, freqBias: null, biasOpen: 0.01, biasMid: 0.032, priorAlpha: 0.3, priorMix: 0.965, openers: null, warmup: 10, trace: false, findAf: DEFAUTS.af, findAw: DEFAUTS.aw, findProd: DEFAUTS.prod, findKc: DEFAUTS.kc, findCompMax: DEFAUTS.compMax, findBits: null, findFreqBeta: 0.5, findTieW: 0.05, tablesDir: null };
   for (let i = 2; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === '--list') args.list = argv[++i];
@@ -64,6 +64,7 @@ function parseArgs(argv) {
     else if (flag === '--find-bits') args.findBits = parseFloat(argv[++i]); // bits du surrogate f(rank) (défaut : bits)
     else if (flag === '--find-freq-beta') args.findFreqBeta = parseFloat(argv[++i]);
     else if (flag === '--find-tie-w') args.findTieW = parseFloat(argv[++i]);
+    else if (flag === '--tables-dir') args.tablesDir = argv[++i];
     else { console.error(`Option inconnue : ${flag}`); process.exit(1); }
   }
   if (args.solList === null) args.solList = args.list === 'coeur' ? 'coeur-sol' : (args.list === 'etendu' ? 'etendu-sol' : 'none');
@@ -100,13 +101,16 @@ function chargerFreq() {
 // ==================== FEEDBACK (oracle, identique au serveur) ====================
 
 const scratch = new Int32Array(26);
+const touches = new Int32Array(16); // lettres incrémentées dans scratch (≤ k distinctes)
 
 function feedbackCode(g, s, k) {
-  scratch.fill(0);
-  let code = 0, pow = 1;
+  // Mêmes codes que la définition de référence ; seul le nettoyage change :
+  // on remet à zéro les cases touchées (≤ k) au lieu de fill(26) par paire —
+  // l'invariant « scratch tout nul entre deux appels » est préservé.
+  let code = 0, pow = 1, nT = 0;
   for (let i = 0; i < k; i++) {
     if (g[i] === s[i]) code += 2 * pow;
-    else scratch[s[i]]++;
+    else { const c = s[i]; if (scratch[c] === 0) touches[nT++] = c; scratch[c]++; }
     pow *= 3;
   }
   pow = 1;
@@ -114,6 +118,7 @@ function feedbackCode(g, s, k) {
     if (g[i] !== s[i] && scratch[g[i]] > 0) { scratch[g[i]]--; code += pow; }
     pow *= 3;
   }
+  for (let x = 0; x < nT; x++) scratch[touches[x]] = 0;
   return code;
 }
 
@@ -124,6 +129,32 @@ function filtre(remaining, guess, code, k) {
     if (feedbackCode(g, item.codes, k) === code) out.push(item);
   }
   return out;
+}
+
+// ==================== MATRICE DE CODES PARTAGÉE (speed-up) ====================
+// Le code de feedback (guess, candidat) ne dépend que du (k, lettre) : il est
+// calculé UNE fois par pool (WeakMap sur l'array du pool, construit
+// paresseusement à la première décision de la clé) puis LU par les boucles
+// internes des critères. Résultats identiques au bit près (mêmes entiers).
+// Les états restreints (pool = remaining ≤ essais) produisent des
+// micro-matrices triviales. Coût mémoire ≈ Σ 2·P² ≈ 350 Mo pour le coeur.
+const matCache = new WeakMap();
+
+function matriceDe(pool) {
+  let c = matCache.get(pool);
+  if (!c) {
+    const P = pool.length;
+    const idx = new Map();
+    for (let i = 0; i < P; i++) idx.set(pool[i], i);
+    const mat = new Uint16Array(P * P); // 3^9 − 1 = 19683 > 255 : Uint8 débordait
+    for (let a = 0; a < P; a++) {
+      const gC = pool[a].codes, base = a * P, kk = pool[a].w.length;
+      for (let b = 0; b < P; b++) mat[base + b] = feedbackCode(gC, pool[b].codes, kk);
+    }
+    c = { idx, mat, P };
+    matCache.set(pool, c);
+  }
+  return c;
 }
 
 // ==================== SCORING DE BASE (portage benchmark.mjs) ====================
@@ -228,17 +259,26 @@ function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99, c
   let bestSafe = null, bestSafeE = Infinity, bestSafeRank = Infinity;
   let bestScindeur = null, bestScindeurLose = Infinity, bestScindeurE = Infinity, bestScindeurRank = Infinity;
   const EPS = 0.01;
+  const { idx, mat, P: PL } = matriceDe(pool);
+  const ridx = new Int32Array(N);
+  for (let i = 0; i < N; i++) ridx[i] = idx.get(remaining[i]);
+  const vus = [];
   for (const m of W) {
-    classes.fill(0);
-    const mCodes = m.codes;
+    const rowBase = idx.get(m) * PL;
+    vus.length = 0;
     let E = 1, maxLose = 0;
-    for (const s of remaining) classes[feedbackCode(mCodes, s.codes, k)]++;
-    for (let c = 0; c < nClasses; c++) {
-      const cnt = classes[c];
-      if (!cnt) continue;
-      E += (cnt * invN) * f(cnt);
-      if (c !== toutVert && cnt > maxLose) maxLose = cnt;
+    for (let i = 0; i < N; i++) {
+      const code = mat[rowBase + ridx[i]];
+      if (classes[code] === 0) vus.push(code);
+      classes[code]++;
     }
+    vus.sort((a, b) => a - b);
+    for (let x = 0; x < vus.length; x++) {
+      const cnt = classes[vus[x]];
+      E += (cnt * invN) * f(cnt);
+      if (vus[x] !== toutVert && cnt > maxLose) maxLose = cnt;
+    }
+    for (let x = 0; x < vus.length; x++) classes[vus[x]] = 0;
     if (candBonus && candidats.has(m.w)) E -= invN;
     const garanti = !garantie || maxLose <= attemptsLeft - 1;
     const rank = freq ? (freq.get(m.w) ?? 1000000) : 0;
@@ -315,35 +355,45 @@ function quadWord(pool, remaining, k, maxPairs, freq, attemptsLeft = 99, cfg = {
   }
   const EPSREL = 0.005;
   const epsDe = s => Math.max(1e-12, EPSREL * Math.abs(s));
+  const { idx, mat, P: PL } = matriceDe(pool);
+  const ridx = new Int32Array(N);
+  for (let i = 0; i < N; i++) ridx[i] = idx.get(remaining[i]);
+  const vus = [];
   for (const m of W) {
-    classes.fill(0);
-    const mCodes = m.codes;
+    const rowBase = idx.get(m) * PL;
+    vus.length = 0;
     let S, maxLose = 0;
     if (pi) {
-      const P = probaP;
-      P.fill(0);
-      for (let i = 0; i < remaining.length; i++) {
-        const code = feedbackCode(mCodes, remaining[i].codes, k);
+      for (let i = 0; i < N; i++) {
+        const code = mat[rowBase + ridx[i]];
+        if (classes[code] === 0) vus.push(code);
         classes[code]++;
-        P[code] += pi[i];
+        probaP[code] += pi[i];
       }
+      vus.sort((a, b) => a - b);
       S = 0;
-      for (let c = 0; c < nClasses; c++) {
-        const cnt = classes[c];
-        if (!cnt || c === toutVert) continue;
-        S += P[c] * P[c];
+      for (let x = 0; x < vus.length; x++) {
+        const c = vus[x], cnt = classes[c];
+        if (c === toutVert) continue;
+        S += probaP[c] * probaP[c];
         if (cnt > maxLose) maxLose = cnt;
       }
+      for (let x = 0; x < vus.length; x++) { classes[vus[x]] = 0; probaP[vus[x]] = 0; }
     } else {
-      for (const s of remaining) classes[feedbackCode(mCodes, s.codes, k)]++;
+      for (let i = 0; i < N; i++) {
+        const code = mat[rowBase + ridx[i]];
+        if (classes[code] === 0) vus.push(code);
+        classes[code]++;
+      }
+      vus.sort((a, b) => a - b);
       let Q = 0;
-      for (let c = 0; c < nClasses; c++) {
-        const cnt = classes[c];
-        if (!cnt || c === toutVert) continue;
-        Q += cnt * cnt;
+      for (let x = 0; x < vus.length; x++) {
+        const c = vus[x], cnt = classes[c];
+        if (c !== toutVert) Q += cnt * cnt;
         if (cnt > maxLose) maxLose = cnt;
       }
       S = Q / (N * N);
+      for (let x = 0; x < vus.length; x++) classes[vus[x]] = 0;
     }
     const garanti = !garantie || maxLose <= attemptsLeft - 1;
     const rank = freq ? (freq.get(m.w) ?? 1000000) : 0;
@@ -444,24 +494,29 @@ function findRankWord(pool, remaining, k, maxPairs, findBits, freq, attemptsLeft
   let best = null, bestE = Infinity, bestRank = Infinity;
   let bestSafe = null, bestSafeE = Infinity, bestSafeRank = Infinity;
   let bestScindeur = null, bestScindeurLose = Infinity, bestScindeurE = Infinity, bestScindeurRank = Infinity;
+  const { idx, mat, P: PL } = matriceDe(pool);
+  const ridx = new Int32Array(N);
+  for (let i = 0; i < N; i++) ridx[i] = idx.get(remaining[i]);
+  const vus = [];
   for (const m of W) {
-    cnt.fill(0); P.fill(0); rankSum.fill(0); rankCnt.fill(0);
-    const mCodes = m.codes;
+    const rowBase = idx.get(m) * PL;
+    vus.length = 0;
     for (const i of ordre) {
-      const s = remaining[i];
-      const code = feedbackCode(mCodes, s.codes, k);
+      const code = mat[rowBase + ridx[i]];
+      if (cnt[code] === 0) vus.push(code);
       rankCnt[code]++;
       rankSum[code] += rankCnt[code];
       cnt[code]++;
       P[code] += pi[i];
     }
+    vus.sort((a, b) => a - b);
     let E = 1, maxLose = 0;
-    for (let c = 0; c < nClasses; c++) {
-      const n = cnt[c];
-      if (!n) continue;
+    for (let x = 0; x < vus.length; x++) {
+      const c = vus[x], n = cnt[c];
       E += P[c] * f(rankSum[c] / n);
       if (c !== toutVert && n > maxLose) maxLose = n;
     }
+    for (let x = 0; x < vus.length; x++) { const c = vus[x]; cnt[c] = 0; P[c] = 0; rankSum[c] = 0; rankCnt[c] = 0; }
     // Bonus victoire immédiate : la CROYANCE du modèle humain (P_F(m)) — il
     // tente d'abord ce qui lui vient à l'esprit, pas ce qui est objectivement
     // probable.
@@ -548,26 +603,37 @@ function findQuadWord(pool, remaining, k, maxPairs, freq, attemptsLeft, fctx, cf
   let best = null, bestS = Infinity, bestRank = Infinity, bestLose = 0;
   let bestSafe = null, bestSafeS = Infinity, bestSafeRank = Infinity;
   let bestScindeur = null, bestScindeurLose = Infinity, bestScindeurS = Infinity, bestScindeurRank = Infinity;
+  const { idx, mat, P: PL } = matriceDe(pool);
+  const ridx = new Int32Array(N);
+  const Fv = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    ridx[i] = idx.get(remaining[i]);
+    Fv[i] = F.get(remaining[i].w) || 0;
+  }
+  const vus = [];
   for (const m of W) {
-    masse.fill(0); P.fill(0); cnt.fill(0);
-    const mCodes = m.codes;
+    const rowBase = idx.get(m) * PL;
+    vus.length = 0;
     for (let i = 0; i < N; i++) {
-      const s = remaining[i];
-      const code = feedbackCode(mCodes, s.codes, k);
+      const code = mat[rowBase + ridx[i]];
+      if (cnt[code] === 0) vus.push(code);
       cnt[code]++;
       P[code] += pi[i];
-      masse[code] += (F.get(s.w) || 0);
+      masse[code] += Fv[i];
     }
+    vus.sort((a, b) => a - b);
     // P(c)·(M_c/ΣF)^p : produit de la probabilité d'atterrissage et de la
     // part de masse pensable laissée dans la classe (les deux accumulés
     // séparément — π_c·M_c ≠ Σ π_s·F_s).
     let S = 0, maxLose = 0;
-    for (let c = 0; c < nClasses; c++) {
-      if (!cnt[c] || c === toutVert) continue;
+    for (let x = 0; x < vus.length; x++) {
+      const c = vus[x];
+      if (c === toutVert) continue;
       const share = masse[c] / fsum;
       S += P[c] * (p === 2 ? share * share : share);
       if (cnt[c] > maxLose) maxLose = cnt[c];
     }
+    for (let x = 0; x < vus.length; x++) { const c = vus[x]; cnt[c] = 0; P[c] = 0; masse[c] = 0; }
     const garanti = !garantie || maxLose <= attemptsLeft - 1;
     const rank = freq ? (freq.get(m.w) ?? 1000000) : 0;
     let Saj = S;
@@ -919,7 +985,9 @@ async function main() {
   for (const a of algoNoms) {
     const f = STRATEGIES[a].cfg && STRATEGIES[a].cfg.openersFile;
     if (!f) continue;
-    const chemin = path.resolve(RACINE, f);
+    // --tables-dir : répertoire de tables de rechange (sweeps d'hyperparamètres
+    // — chaque config a SES tables, sans toucher à data/).
+    const chemin = args.tablesDir ? path.join(RACINE, args.tablesDir, path.basename(f)) : path.resolve(RACINE, f);
     if (!fs.existsSync(chemin)) { console.error(`⚠️ Table absente : ${chemin} — ${a} retombera sur le live aux coups 1-2`); continue; }
     tablesAlgo.set(a, JSON.parse(fs.readFileSync(chemin, 'utf8')));
     console.error(`Table ${a} : ${path.basename(chemin)}`);
