@@ -8,6 +8,24 @@
 //   data/ouvreurs_find_quad1.json  (find-quad1, linéaire)
 //   data/ouvreurs_find_rank.json   (find-rank, rang de génération)
 //
+// Variantes fréquence (mêmes hyperparamètres que l'UI bêta, FIND_FREQ_BETA /
+// FIND_TIE_W) : six tables supplémentaires, jamais d'écrasement des trois
+// précédentes :
+//   data/ouvreurs_find_quad_freq.json   et  ouvreurs_find_quad_tie.json
+//   data/ouvreurs_find_quad1_freq.json  et  ouvreurs_find_quad1_tie.json
+//   data/ouvreurs_find_rank_freq.json   et  ouvreurs_find_rank_tie.json
+//   - freq : score ajusté S' = S · (1 + β · (1 − rangBest/rang)), rangBest =
+//     meilleur rang de fréquence parmi les CANDIDATS de l'état (pool au coup 1,
+//     membres de la classe au coup 2) — calque exact de criteriumTop ;
+//   - tie : fenêtre d'équivalence stricte sur les coups GARANTIS
+//     (maxLose ≤ essais restants − 1) : parmi ceux à S ≤ min S garanti + W,
+//     le rang de fréquence décide. Aux coups précalculés (1 et classes
+//     peuplées du 2) rien n'est garanti → repli sur le choix de base ; dans
+//     les petites classes (≤ essais−1 membres) la fenêtre s'applique.
+//     Le coup 1 d'une table -tie est donc TOUJOURS le coup 1 de la table de
+//     base (aucun coup garanti à l'ouverture), il est réutilisé tel quel.
+// L'anti-blocage scindeur reste un garde-fou dans les trois cas.
+//
 // Le calcul lourd (codes de feedback guess×candidat) est fait UNE fois par
 // (k, lettre) dans une matrice partagée par les trois critères ET par les
 // sous-classes du coup 2 : les sous-classes ne dépendent que du plateau
@@ -24,6 +42,7 @@
 //
 // Usage : node tools/openers_find.mjs [--budget 12000000] [--classes 10]
 //         [--find-af 0.6 --find-aw 0.4 --find-prod 0.5 --find-kc 0.04]
+//         [--find-freq-beta 0.5 --find-tie-w 0.05] [--variantes-seules]
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -31,9 +50,10 @@ import { fileURLToPath } from 'node:url';
 import { chargerCounts, construireTrigrammes, construireF, fMap, DEFAUTS } from './findabilite.mjs';
 
 const RACINE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const MAX_ATTEMPTS = 6;
 
 function parseArgs(argv) {
-  const args = { budget: 12000000, classes: 10, dir: path.join(RACINE, 'data'), priorAlpha: 0.3, priorMix: 0.965, findBits: 12, findAf: DEFAUTS.af, findAw: DEFAUTS.aw, findProd: DEFAUTS.prod, findKc: DEFAUTS.kc, findCompMax: DEFAUTS.compMax };
+  const args = { budget: 12000000, classes: 10, dir: path.join(RACINE, 'data'), priorAlpha: 0.3, priorMix: 0.965, findBits: 12, findAf: DEFAUTS.af, findAw: DEFAUTS.aw, findProd: DEFAUTS.prod, findKc: DEFAUTS.kc, findCompMax: DEFAUTS.compMax, findFreqBeta: 0.1, findTieW: 0.05, variantesSeules: false };
   for (let i = 2; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === '--budget') args.budget = parseInt(argv[++i], 10);
@@ -47,6 +67,10 @@ function parseArgs(argv) {
     else if (flag === '--find-prod') args.findProd = parseFloat(argv[++i]);
     else if (flag === '--find-kc') args.findKc = parseFloat(argv[++i]);
     else if (flag === '--find-comp-max') args.findCompMax = parseInt(argv[++i], 10);
+    else if (flag === '--find-freq-beta') args.findFreqBeta = parseFloat(argv[++i]);
+    else if (flag === '--find-tie-w') args.findTieW = parseFloat(argv[++i]);
+    else if (flag === '--variantes-seules') args.variantesSeules = true;
+    else if (flag === '--seuls') args.seuls = argv[++i].split(',');
     else { console.error(`Option inconnue : ${flag}`); process.exit(1); }
   }
   return args;
@@ -133,8 +157,8 @@ function main() {
   const dict = new Set(charger(path.join(RACINE, 'data', 'mots_tusmo_coeur.txt')).map(m => m.w));
   console.error(`Modèle F : ${counts.size} counts, ${tri.size} trigrammes (${((performance.now() - t0) / 1000).toFixed(1)}s)`);
 
-  const guesses = charger(path.join(RACINE, 'data', 'mots_tusmo_coeur.txt'));
-  const sols = new Set(charger(path.join(RACINE, 'data', 'mots_solutions_coeur.txt')).map(m => m.w));
+  const guesses = charger(path.join(RACINE, 'data', 'mots_tusmo_coeur_plus.txt'));
+  const sols = new Set(charger(path.join(RACINE, 'data', 'mots_solutions_coeur_plus.txt')).map(m => m.w));
 
   const pools = new Map(), cands = new Map();
   for (const m of guesses) {
@@ -161,7 +185,16 @@ function main() {
   const rankCnt = new Int32Array(nClassesMax);
 
   let fait = 0;
-  const tables = { quad: {}, quad1: {}, rank: {} };
+  // Critères tabulés : les trois de base + six variantes fréquence. En mode
+  // --variantes-seules, les tables de base (déjà en dépôt) ne sont ni
+  // recalculées ni réécrites ; les coups 1 de base restent calculés car les
+  // tables -tie y apportent leur w1 (voir plus bas).
+  const BASES = ['quad', 'quad1', 'rank'];
+  const VARIANTES = BASES.flatMap(b => [`${b}-freq`, `${b}-tie`]);
+  const CRITS = (args.variantesSeules ? VARIANTES : [...BASES, ...VARIANTES])
+    .filter(c => !args.seuls || args.seuls.includes(c));
+  const tables = {};
+  for (const crit of CRITS) tables[crit] = {};
 
   for (const cle of CLES) {
     const k = +cle[0];
@@ -194,7 +227,7 @@ function main() {
     // et aux 10 sous-classes de chaque coup 2.
     const rows = prefiltrer(pool, cand, k, args.budget);
     const R = rows.length;
-    const codes = new Uint8Array(R * S);
+    const codes = new Uint16Array(R * S); // 3^9 − 1 = 19683 > 255 : Uint8 débordait (k≥6)
     for (let r = 0; r < R; r++) {
       const mC = rows[r].codes;
       const base = r * S;
@@ -253,39 +286,94 @@ function main() {
     // Sélection générique : critère primaire + garde-fou anti-blocage (le
     // meilleur ne découpe rien → meilleur scindeur) + départage rang (bande
     // relative 0.5 % du meilleur courant, calque de quadWord).
-    function choisir(evaluer, items, n) {
-      let best = null, bestSc = Infinity, bestRank = Infinity, bestLose = 0;
-      let scin = null, scinLose = Infinity, scinSc = Infinity;
+    //
+    // Variantes fréquence (opts) :
+    //   - 'freq' : le score comparé devient S' = S · (1 + β · (1 − ratio)) avec
+    //     ratio = rang ≤ rangBest ? 1 : rangBest/rang (rangBest = meilleur rang
+    //     de fréquence parmi les candidats de l'état) — calque criteriumTop ;
+    //   - 'tie' : parmi les coups GARANTIS (maxLose ≤ essais restants − 1),
+    //     fenêtre stricte S ≤ min S garanti + W, le rang décide dans la
+    //     fenêtre ; sans coup garanti (ouverture, classes peuplées), repli sur
+    //     la sélection de base. L'anti-blocage scindeur reste applicable.
+    function choisir(evaluer, items, n, opts = {}) {
+      const variante = opts.variante || null;
+      const res = [];
       for (const it of items) {
         const { sc, maxLose } = evaluer(it);
-        const rk = rangDe(it.item);
-        const eps = Math.max(1e-12, 0.005 * Math.abs(bestSc));
-        if (maxLose < scinLose || (maxLose === scinLose && sc < scinSc)) { scinLose = maxLose; scinSc = sc; scin = it.item; }
-        if (best === null || sc < bestSc - eps) { bestSc = sc; bestRank = rk; best = it.item; bestLose = maxLose; }
-        else if (sc < bestSc + eps && rk < bestRank) { bestSc = Math.min(bestSc, sc); bestRank = rk; best = it.item; bestLose = maxLose; }
+        res.push({ item: it.item, sc, maxLose, rk: rangDe(it.item) });
       }
-      if (bestLose >= n - 1 && scin && scinLose < bestLose) return scin;
-      return best;
+      const aj = (r) => {
+        if (variante !== 'freq' || opts.rangBest === undefined || opts.rangBest === Infinity) return r.sc;
+        const ratio = r.rk <= opts.rangBest ? 1 : opts.rangBest / r.rk;
+        return r.sc * (1 + args.findFreqBeta * (1 - ratio));
+      };
+      const selBase = () => {
+        let best = null, bestSc = Infinity, bestRank = Infinity, bestLose = 0;
+        let scin = null, scinLose = Infinity, scinSc = Infinity;
+        for (const r of res) {
+          const sc = aj(r);
+          const eps = Math.max(1e-12, 0.005 * Math.abs(bestSc));
+          if (r.maxLose < scinLose || (r.maxLose === scinLose && sc < scinSc)) { scinLose = r.maxLose; scinSc = sc; scin = r; }
+          if (best === null || sc < bestSc - eps) { bestSc = sc; bestRank = r.rk; best = r; bestLose = r.maxLose; }
+          else if (sc < bestSc + eps && r.rk < bestRank) { bestSc = Math.min(bestSc, sc); bestRank = r.rk; best = r; bestLose = r.maxLose; }
+        }
+        if (bestLose >= n - 1 && scin && scinLose < bestLose) return scin.item;
+        return best.item;
+      };
+      if (variante === 'tie') {
+        const garantis = res.filter(r => r.maxLose <= (opts.attemptsLeft ?? MAX_ATTEMPTS) - 1);
+        if (garantis.length) {
+          let minSc = Infinity;
+          for (const r of garantis) if (r.sc < minSc) minSc = r.sc;
+          const fenetre = minSc + args.findTieW;
+          let pick = null, pickRank = Infinity;
+          for (const r of garantis) {
+            if (r.sc <= fenetre && r.rk < pickRank) { pickRank = r.rk; pick = r; }
+          }
+          if (pick) {
+            if (pick.maxLose >= n - 1) {
+              let scin = null, scinLose = Infinity, scinSc = Infinity;
+              for (const r of res) {
+                const sc = aj(r);
+                if (r.maxLose < scinLose || (r.maxLose === scinLose && sc < scinSc)) { scinLose = r.maxLose; scinSc = sc; scin = r; }
+              }
+              if (scin && scinLose < pick.maxLose) return scin.item;
+            }
+            return pick.item;
+          }
+        }
+      }
+      return selBase();
     }
 
-    // ---- Coup 1 : les trois critères sur la matrice partagée ----
+    // ---- Coup 1 : critères de base + variantes -freq sur la matrice partagée ----
+    // (les -tie reprennent le w1 de base : aucun coup garanti à l'ouverture).
+    // rangBest = meilleur rang de fréquence parmi les CANDIDATS (calque UI :
+    // remaining = candidats).
+    let rangBestCand = Infinity;
+    if (freq) for (const s of cand) { const r = freq.get(s.w); if (r !== undefined && r < rangBestCand) rangBestCand = r; }
     const idxsAll = cand.map((_, i) => i);
+    const items1 = rows.map((item, r) => ({ item, rowBase: r * S }));
+    const evaluer1 = (base) => (base === 'rank'
+      ? (it => scoreRank(it.rowBase, ordre, piOrdre))
+      : (it => scoreQuad(it.rowBase, idxsAll, FfullArr, fsum, base === 'quad' ? 2 : 1)));
     const w1 = {};
-    w1.quad = choisir(
-      it => scoreQuad(it.rowBase, idxsAll, FfullArr, fsum, 2),
-      rows.map((item, r) => ({ item, rowBase: r * S })), S);
-    w1.quad1 = choisir(
-      it => scoreQuad(it.rowBase, idxsAll, FfullArr, fsum, 1),
-      rows.map((item, r) => ({ item, rowBase: r * S })), S);
-    w1.rank = choisir(
-      it => scoreRank(it.rowBase, ordre, piOrdre),
-      rows.map((item, r) => ({ item, rowBase: r * S })), S);
+    for (const base of BASES) w1[base] = choisir(evaluer1(base), items1, S);
+    for (const base of BASES) {
+      w1[`${base}-freq`] = choisir(evaluer1(base), items1, S, { variante: 'freq', rangBest: rangBestCand });
+      w1[`${base}-tie`] = w1[base];
+    }
 
     // ---- Coup 2 : top classes les plus peuplées après chaque w1 ----
     // Les sous-classes ne dépendent que de (k, lettre, w1) : les codes sont
     // déjà dans la matrice (colonnes des membres), aucun re-calcul de feedback.
+    // Chaque critère (base ou variante) a son propre w1, donc ses propres
+    // classes ; attemptsLeft du coup 2 = MAX_ATTEMPTS − 1 (fenêtre -tie),
+    // rangBest = meilleur rang parmi les MEMBRES de la classe (calque UI).
     const entrees = {};
-    for (const crit of ['quad', 'quad1', 'rank']) {
+    for (const crit of CRITS) {
+      const base = crit.replace(/-(freq|tie)$/, '');
+      const variante = crit !== base ? crit.slice(base.length + 1) : null;
       const w1m = w1[crit];
       const w1row = rowIdx.get(w1m) * S;
       const groupes = new Map();
@@ -310,30 +398,31 @@ function main() {
         // sur la classe (budget de décision 3M, comme le live).
         const rows2 = prefiltrer(rows.filter(x => x.w !== w1m.w), membres, k, 3000000);
         const items2 = rows2.map(item => ({ item, rowBase: rowIdx.get(item) * S }));
+        let rangBestCls = Infinity;
+        if (freq) for (const s of membres) { const r = freq.get(s.w); if (r !== undefined && r < rangBestCls) rangBestCls = r; }
+        const opts2 = { variante, attemptsLeft: MAX_ATTEMPTS - 1, rangBest: rangBestCls };
         let w2;
-        if (crit === 'rank') {
+        if (base === 'rank') {
           const ordreC = g.map((_, x) => x).sort((a, b) => Floc[b] - Floc[a]);
           const jsOrd = ordreC.map(x => g[x]);
           const piOrd = ordreC.map(x => piC[x]);
-          w2 = choisir(it => scoreRank(it.rowBase, jsOrd, piOrd), items2, g.length);
+          w2 = choisir(it => scoreRank(it.rowBase, jsOrd, piOrd), items2, g.length, opts2);
         } else {
-          const p = crit === 'quad' ? 2 : 1;
-          w2 = choisir(it => scoreQuad(it.rowBase, g, Floc, fctxC.fsum, p), items2, g.length);
+          const p = base === 'quad' ? 2 : 1;
+          w2 = choisir(it => scoreQuad(it.rowBase, g, Floc, fctxC.fsum, p), items2, g.length, opts2);
         }
         if (w2) e[String(code)] = w2.w;
       }
       entrees[crit] = e;
     }
 
-    tables.quad[cle] = entrees.quad;
-    tables.quad1[cle] = entrees.quad1;
-    tables.rank[cle] = entrees.rank;
+    for (const crit of CRITS) tables[crit][cle] = entrees[crit];
     fait++;
     if (fait % 10 === 0) console.error(`${fait}/130 (k,lettre) — ${((performance.now() - t0) / 1000).toFixed(0)}s`);
   }
 
   for (const [nom, table] of Object.entries(tables)) {
-    const out = path.join(args.dir, `ouvreurs_find_${nom}.json`);
+    const out = path.join(args.dir, `ouvreurs_find_${nom.replace('-', '_')}.json`);
     fs.writeFileSync(out, JSON.stringify(table, null, 1));
     console.log(`${Object.keys(table).length} (k,lettre) → ${out}`);
   }
