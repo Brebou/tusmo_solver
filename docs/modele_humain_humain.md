@@ -2,7 +2,7 @@
 
 ## Statut
 
-Ce document décrit un prototype hors ligne destiné à comparer des classements de coups avec une perspective humaine. Il ne modifie pas le reviewer et ne prétend pas que le modèle est calibré sur des humains.
+Ce document décrit un prototype destiné à comparer des classements de coups avec une perspective humaine. Il ne modifie pas le reviewer de production et ne prétend pas que le modèle est calibré sur des humains.
 
 Les références restent `openers1-eatt`, `quad-proba` et les critères `find-*` de [`trouvabilite.md`](trouvabilite.md). Le nouveau banc ajoute deux stratégies et des métriques optionnelles dans [`tools/benchmark_find.mjs`](../tools/benchmark_find.mjs). Le noyau pur est dans [`tools/humain.mjs`](../tools/humain.mjs).
 
@@ -123,6 +123,7 @@ Tests du noyau :
 
 ```bash
 node tools/test_humain.mjs
+node tools/test_reviewer_humain.mjs
 ```
 
 Comparaison sur un échantillon de tirages collectés :
@@ -165,3 +166,56 @@ Les données à collecter sont notamment :
 - victoires et avance en coups dans des duels.
 
 Ces données permettront de calibrer `F`, `K`, `λ`, `γ` et les poids de charge. Tant qu'elles sont absentes, les résultats doivent être lus comme des proxies et non comme une vérité humaine.
+
+## 8. Benchmark bot de référence
+
+Comparaison appariée sur 1 027 tirages, avec les ouvreurs de production pour les variantes humaines :
+
+| Moteur | Victoires | Coups moyens | Δ apparié vs `quad-proba` |
+|---|---:|---:|---:|
+| `openers1-eatt` | 1026/1027 | 2,618 | −0,010 |
+| `quad-proba` | 1026/1027 | 2,628 | référence |
+| `find-quad1` | 1026/1027 | 2,640 | +0,012 |
+| `openers1-human-eatt` | 1026/1027 | 2,652 | +0,024 |
+| `openers1-human-quad` | 1026/1027 | 2,658 | +0,030 |
+
+Les cinq moteurs partagent la même unique défaite sur cet échantillon. Les proxies humains moyens par coup sont également meilleurs pour les nouvelles variantes que pour `quad-proba` :
+
+| Moteur | Charge jaune | Charge attendue | Coût humain EATT | Nombre effectif |
+|---|---:|---:|---:|---:|
+| `quad-proba` | 1,441 | 1,597 | 2,375 | 4,590 |
+| `openers1-human-eatt` | **1,407** | **1,500** | **2,346** | 4,514 |
+| `openers1-human-quad` | 1,426 | 1,503 | **2,336** | **4,473** |
+
+Un second banc live sur 207 tirages donne 207/207 victoires pour `openers1-eatt`, `quad-proba`, `human-eatt` et `human-quad`. `human-eatt` coûte seulement +0,010 coup apparié face à `quad-proba` ; `human-quad` coûte +0,068 mais améliore ses proxies de génération et de charge.
+
+Ces résultats sont suffisants pour comparer les moteurs manuellement dans le reviewer bêta. Ils ne justifient pas de remplacer le SOTA bot et ne constituent pas une validation humaine.
+
+Commandes de reproduction :
+
+```bash
+node tools/benchmark_find.mjs \
+  --solutions data/tirages_collectes.txt --stride 8 \
+  --algos openers1-eatt,quad-proba,find-quad1,openers1-human-eatt,openers1-human-quad \
+  --human-metrics --warmup 5 --max-pairs 1000000 \
+  --out /tmp/humain-vs-bot-1000.json
+
+node tools/benchmark_find.mjs \
+  --solutions data/tirages_collectes.txt --stride 40 \
+  --algos openers1-eatt,quad-proba,human-eatt,human-quad \
+  --human-metrics --warmup 5 --max-pairs 1000000 \
+  --out /tmp/humain-live-vs-bot-207.json
+```
+
+## 9. Reviewer bêta
+
+Le sélecteur de [`tusmo_reviewer_beta.user.js`](../tusmo_reviewer_beta.user.js) expose maintenant `human-eatt` et `human-quad`. Les variantes `openers1-human-*` restent des wrappers de benchmark : la revue analyse des états arbitraires et utilise donc les moteurs live exposés dans le sélecteur.
+
+Pour chaque moteur :
+
+- le top 5, les rangs et le meilleur coup suivent le score actif ;
+- les verdicts et le delta suivent le même score actif ;
+- les deltas quadratiques sont normalisés par le meilleur score pour rester lisibles avec les seuils existants ;
+- E, ERE et les barres EATT restent affichés comme référence bot.
+
+Le reviewer de production `tusmo_reviewer.user.js` n'est pas modifié.
