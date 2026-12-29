@@ -70,13 +70,26 @@ Par rapport à `quad-proba`, le surcoût apparié est de +265 coups au total pou
 
 `pos-d1-fb` est le meilleur compromis actuel : toutes les parties sont gagnées, la moyenne reste sous 3 coups et les proxies humains sont meilleurs que ceux des moteurs humains existants. `pos-d1-future` améliore encore les proxies, mais dépasse 3 coups et perd une partie ; il reste donc expérimental.
 
-Les temps de décision du prototype sont d'environ 45–54 ms en moyenne sur ce banc, contre 22 ms pour `quad-proba`. Les variantes avec ouvreurs restent plus rapides. Aucun userscript n'est modifié par cette piste pour l'instant.
+Les temps de décision du prototype sont d'environ 45–54 ms en moyenne sur ce banc, contre 22 ms pour `quad-proba`. Les variantes avec ouvreurs restent plus rapides.
+
+## Suggestor pour les tests humains
+
+Le suggestor `0.3.0-suggestor` expose dans son sélecteur les variantes positionnelles pures (`pos-d1`, `pos-d2`, `pos-d3`, `pos-atleast`, `pos-d1-fb`, `pos-d1-future`, `pos-d1-cand`, `pos-d1-fb-cand`, `pos-d1-freq`, `pos-d1-freq-cand`, `pos-d1-freq-fb-cand`) et les ensembles (`ensemble-4`, `ensemble-3`, `ensemble-35`, `ensemble-humain`). `ensemble-4` est présenté comme le SOTA fusionné pour la comparaison.
+
+Les panneaux live affichent le top 5, les scores et les verdicts du moteur choisi. Les moteurs `pos-quad-*` restent disponibles uniquement dans le benchmark. Le reviewer de production et le reviewer bêta ne sont pas modifiés.
+
+Pour vérifier l'intégration :
+
+```bash
+node tools/test_suggestor_positionnel.mjs
+```
 
 ## Reproduction
 
 ```bash
 node tools/test_positionnel.mjs
 node tools/test_ensemble.mjs
+node tools/test_suggestor_positionnel.mjs
 
 node tools/benchmark_find.mjs \
   --solutions data/tirages_collectes.txt --stride 8 \

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Tusmo Suggestor
 // @namespace    https://tusmo.fr/
-// @version      0.2.0-suggestor
-// @description  SUGGESTOR — aide de jeu LIVE : lit la grille pendant la manche (essais + couleurs), recalcule les candidats restants et affiche le top 5 des coups sous le critère choisi (eatt, quad-proba, find-*, human-eatt/human-quad). Même moteur que la revue bêta, panneau latéral réutilisé. AFFICHAGE SEUL : ne saisit jamais rien, ne joue jamais, ne triche pas à ta place — c'est TOI qui décides.
+// @version      0.3.0-suggestor
+// @description  SUGGESTOR — aide de jeu LIVE : lit la grille pendant la manche (essais + couleurs), recalcule les candidats restants et affiche le top 5 des coups sous le critère choisi (eatt, quad-proba, find-*, human-*, pos-* positionnel, ensemble-*). AFFICHAGE SEUL : ne saisit jamais rien, ne joue jamais, ne triche pas à ta place — c'est TOI qui décides.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
 // @match        *://*.tusmo.xyz/*
@@ -21,7 +21,7 @@
   // ligne, le userscript n'est pas chargé (mauvaise version, install
   // périmée) ; avec cette ligne mais rien après, le DOM est illisible.
   try {
-    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.2.0-suggestor';
+    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.3.0-suggestor';
     console.warn('[TS-SONDE] Suggestor ' + v + ' chargé — ' + (typeof location !== 'undefined' ? location.href : ''));
   } catch (e) {}
 
@@ -513,7 +513,42 @@
     'find-rank-tie':   { label: 'find-rank éq→fréq' },
     'human-eatt':      { label: 'human-eatt (modèle humain)' },
     'human-quad':      { label: 'human-quad (modèle humain)' },
+    'pos-d1':          { label: 'pos-d1 (positionnel)' },
+    'pos-d2':          { label: 'pos-d2 (positionnel degré 2)' },
+    'pos-d3':          { label: 'pos-d3 (positionnel degré 3)' },
+    'pos-atleast':     { label: 'pos-atleast (positionnel occurrences)' },
+    'pos-d1-fb':       { label: 'pos-d1 + vert/gris' },
+    'pos-d1-future':   { label: 'pos-d1 + états suivants' },
+    'pos-d1-cand':     { label: 'pos-d1 + candidat après ouverture' },
+    'pos-d1-fb-cand':  { label: 'pos-d1 + vert/gris + candidat' },
+    'pos-d1-freq':     { label: 'pos-d1 + fréquence' },
+    'pos-d1-freq-cand': { label: 'pos-d1 + fréquence + candidat' },
+    'pos-d1-freq-fb-cand': { label: 'pos-d1 + fréquence + vert/gris + candidat' },
+    'ensemble-4':      { label: 'ensemble-4 (SOTA fusionné)' },
+    'ensemble-3':      { label: 'ensemble-3 (3 moteurs)' },
+    'ensemble-35':     { label: 'ensemble-35 (équilibré humain)' },
+    'ensemble-humain': { label: 'ensemble-humain (poids humain)' },
   };
+  const POSITIONNEL_UI = {
+    'pos-d1': { degree: 'd1' },
+    'pos-d2': { degree: 'occ2' },
+    'pos-d3': { degree: 'occ3' },
+    'pos-atleast': { degree: 'atleast3' },
+    'pos-d1-fb': { degree: 'd1', feedbackWeight: 1 },
+    'pos-d1-future': { degree: 'd1', futureWeight: 1 },
+    'pos-d1-cand': { degree: 'd1', candidateOnlyAfterFirst: true },
+    'pos-d1-fb-cand': { degree: 'd1', feedbackWeight: 1, candidateOnlyAfterFirst: true },
+    'pos-d1-freq': { degree: 'd1', frequencyWeight: 0.5 },
+    'pos-d1-freq-cand': { degree: 'd1', frequencyWeight: 0.5, candidateOnlyAfterFirst: true },
+    'pos-d1-freq-fb-cand': { degree: 'd1', feedbackWeight: 1, frequencyWeight: 0.5, candidateOnlyAfterFirst: true },
+  };
+  const ENSEMBLE_UI = {
+    'ensemble-4': { pos: 0.25, quad: 0.25, find: 0.25, human: 0.25 },
+    'ensemble-3': { pos: 0.34, quad: 0.33, find: 0.33, human: 0 },
+    'ensemble-35': { pos: 0.25, quad: 0.2, find: 0.2, human: 0.35 },
+    'ensemble-humain': { pos: 0.2, quad: 0.15, find: 0.15, human: 0.5 },
+  };
+  const COMPOSANTS_ENSEMBLE_UI = { pos: 'pos-d1', quad: 'quad-proba', find: 'find-quad', human: 'human-eatt' };
   const CLE_CRITERE = 'tr-critere-beta';
   // Poids du modèle F (prototype, cf. tools/findabilite.mjs — DEFAUTS).
   const FIND_AF = 0.6, FIND_AW = 0.4, FIND_PROD = 0.5, FIND_KC = 0.04, FIND_COMPMAX = 2000;
@@ -766,6 +801,210 @@
     return out;
   }
 
+  const POSITIONNEL_STATS_UI = new Map();
+  const positionnelScorePositionsUI = Array.from({ length: 26 }, () => []);
+  const positionnelScoreLettresUI = [];
+
+  function positionnelModeleUI(remaining, k) {
+    const N = remaining.length;
+    const pos1 = new Int32Array(k * 26), pos2 = new Int32Array(k * 26), pos3 = new Int32Array(k * 26);
+    const occ = [new Int32Array(k * 26), new Int32Array(k * 26), new Int32Array(k * 26)];
+    const base = new Int32Array(26);
+    const positions = Array.from({ length: 26 }, () => []);
+    for (const s of remaining) {
+      for (let c = 0; c < 26; c++) positions[c].length = 0;
+      for (let i = 0; i < k; i++) {
+        const c = s.codes[i];
+        positions[c].push(i);
+        pos1[i * 26 + c]++;
+        const d = positions[c].length - 1;
+        if (d < 3) occ[d][i * 26 + c]++;
+      }
+      for (let c = 0; c < 26; c++) {
+        const ps = positions[c];
+        if (!ps.length) continue;
+        base[c]++;
+        if (ps.length >= 2) for (const i of ps) pos2[i * 26 + c]++;
+        if (ps.length >= 3) for (const i of ps) pos3[i * 26 + c]++;
+      }
+    }
+    return { N, k, pos1, pos2, pos3, occ, base };
+  }
+
+  function positionnelScoreUI(m, model, degree, config) {
+    const { N, k, pos1, pos2, pos3, occ, base } = model;
+    if (!N || !k) return 0;
+    const baseWeight = config.baseWeight ?? 0.05;
+    const degree2Weight = config.degree2Weight ?? 0.5;
+    const degree3Weight = config.degree3Weight ?? 0.25;
+    for (const c of positionnelScoreLettresUI) positionnelScorePositionsUI[c].length = 0;
+    positionnelScoreLettresUI.length = 0;
+    for (let i = 0; i < k; i++) {
+      const c = m.codes[i];
+      if (!positionnelScorePositionsUI[c].length) positionnelScoreLettresUI.push(c);
+      positionnelScorePositionsUI[c].push(i);
+    }
+    let raw = 0;
+    if (degree === 'd1') {
+      for (let i = 0; i < k; i++) raw += pos1[i * 26 + m.codes[i]] / N;
+    } else {
+      const maxDegree = degree === 'occ2' || degree === 'atleast2' ? 2 : 3;
+      const atLeast = degree.startsWith('atleast');
+      if (!['occ2', 'occ3', 'atleast2', 'atleast3'].includes(degree)) throw new Error(`degré positionnel inconnu : ${degree}`);
+      for (const c of positionnelScoreLettresUI) {
+        const ps = positionnelScorePositionsUI[c];
+        const i0 = ps[0];
+        if (atLeast) {
+          raw += pos1[i0 * 26 + c] / N;
+          if (maxDegree >= 2) raw += degree2Weight * pos2[i0 * 26 + c] / N;
+          if (maxDegree >= 3) raw += degree3Weight * pos3[i0 * 26 + c] / N;
+          for (let d = 1; d < ps.length && d < maxDegree; d++) {
+            const i = ps[d];
+            raw += (d === 1 ? degree2Weight : degree3Weight) * (d === 1 ? pos2[i * 26 + c] : pos3[i * 26 + c]) / N;
+          }
+        } else {
+          raw += occ[0][i0 * 26 + c] / N;
+          if (maxDegree >= 2) raw += degree2Weight * occ[1][i0 * 26 + c] / N;
+          if (maxDegree >= 3) raw += degree3Weight * occ[2][i0 * 26 + c] / N;
+          for (let d = 1; d < ps.length && d < maxDegree; d++) {
+            const i = ps[d];
+            raw += (d === 1 ? degree2Weight : degree3Weight) * occ[d][i * 26 + c] / N;
+          }
+        }
+      }
+    }
+    for (const c of positionnelScoreLettresUI) raw += baseWeight * base[c] / N;
+    return raw / k;
+  }
+
+  function positionnelStatsUI(k) {
+    let stats = POSITIONNEL_STATS_UI.get(k);
+    if (stats) return stats;
+    const n = 3 ** k;
+    const green = new Int32Array(n), yellow = new Int32Array(n), gray = new Int32Array(n);
+    for (let code = 0; code < n; code++) {
+      let x = code;
+      for (let i = 0; i < k; i++) {
+        const d = x % 3;
+        x = Math.floor(x / 3);
+        if (d === 2) green[code]++;
+        else if (d === 1) yellow[code]++;
+        else gray[code]++;
+      }
+    }
+    stats = { green, yellow, gray };
+    POSITIONNEL_STATS_UI.set(k, stats);
+    return stats;
+  }
+
+  function frequenceBruteUI(mot) {
+    if (freqVal) return Math.log10((freqVal.get(mot) || 0) + 1);
+    if (freq) return 1 / Math.log2((freq.get(mot) ?? 1000000) + 1);
+    return 0.5;
+  }
+
+  function finaliserScanUI(base, items, topN, refMot, refAdv) {
+    const top = items.slice(0, topN);
+    let rangRef = null, infoRef = null, rangAdv = null, infoAdv = null;
+    if (refMot) {
+      const idx = items.findIndex(x => x.mot.w === refMot);
+      if (idx >= 0) { rangRef = idx + 1; infoRef = items[idx]; }
+    }
+    if (refAdv) {
+      const idx = items.findIndex(x => x.mot.w === refAdv);
+      if (idx >= 0) { rangAdv = idx + 1; infoAdv = items[idx]; }
+    }
+    const Ebest = top.length ? top[0].R : null;
+    let nbQuasi = 0;
+    if (Ebest !== null) for (const item of items) if (item.R <= Ebest + QUASI) nbQuasi++;
+    let maxLoseBest = Infinity;
+    for (const item of items) if (item.maxLose < maxLoseBest) maxLoseBest = item.maxLose;
+    return { ...base, top, total: items.length, rangRef, infoRef, rangAdv, infoAdv, Ebest, nbQuasi, maxLoseBest, bestMot: top.length ? top[0].mot.w : null };
+  }
+
+  function positionnelTop(crit, pool, remaining, k, attemptsLeft, topN, refEc, refMot, filtreOuverture, refAdv) {
+    const config = { candidateBonus: 0.15, baseWeight: 0.05, degree2Weight: 0.5, degree3Weight: 0.25, feedbackWeight: 0, futureWeight: 0, frequencyWeight: 0, greenWeight: 1, grayWeight: 0.5, yellowWeight: 0, ...POSITIONNEL_UI[crit] };
+    const base = criteriumTop('quad-proba', pool, remaining, k, attemptsLeft, 1000000, refEc, refMot, filtreOuverture, refAdv);
+    if (!base) return null;
+    let items = base.top.map(item => ({ ...item }));
+    if (config.candidateOnlyAfterFirst && attemptsLeft < MAX_ATTEMPTS) {
+      const candidats = items.filter(item => item.cand);
+      if (candidats.length) items = candidats;
+    }
+    const model = positionnelModeleUI(remaining, k);
+    const nClasses = 3 ** k, toutVert = nClasses - 1, N = remaining.length;
+    const stats = positionnelStatsUI(k);
+    let F = null, fsum = 1;
+    if (config.futureWeight > 0) {
+      if (!modeleTrigrammes() || !remaining.length) return null;
+      const fm = fMapDe(fstatDe(k, remaining[0].w[0]), remaining, k);
+      F = fm.F; fsum = fm.fsum || 1;
+    }
+    let maxFrequence = 0;
+    if (config.frequencyWeight > 0) for (const item of items) maxFrequence = Math.max(maxFrequence, frequenceBruteUI(item.mot.w));
+    const cnt = new Int32Array(nClasses), massF = new Float64Array(nClasses);
+    for (const item of items) {
+      cnt.fill(0); if (F) massF.fill(0);
+      for (const s of remaining) {
+        const code = feedbackCode(item.mot.codes, s.codes, k);
+        cnt[code]++;
+        if (F) massF[code] += F.get(s.w) || 0;
+      }
+      let useful = 0, future = 0;
+      for (let c = 0; c < nClasses; c++) {
+        const n = cnt[c];
+        if (!n || c === toutVert) continue;
+        const p = n / N;
+        useful += p * (config.greenWeight * stats.green[c] + config.grayWeight * stats.gray[c] + config.yellowWeight * stats.yellow[c]);
+        if (F) future += p * ((massF[c] / fsum) / (1 + Math.log2(n)));
+      }
+      const pos = positionnelScoreUI(item.mot, model, config.degree, config);
+      const frequency = config.frequencyWeight > 0 ? (maxFrequence > 0 ? frequenceBruteUI(item.mot.w) / maxFrequence : 0.5) : 0;
+      item.primary = -pos;
+      item.secondary = -(config.feedbackWeight * useful + config.futureWeight * future + config.frequencyWeight * frequency + config.candidateBonus * (item.cand ? 1 : 0));
+      item.S = item.primary + item.secondary;
+      item.garanti = item.maxLose <= attemptsLeft - 1;
+    }
+    items.sort((a, b) => (b.garanti - a.garanti) || (a.S - b.S) || rangDe(a.mot.w) - rangDe(b.mot.w));
+    return finaliserScanUI(base, items, topN, refMot, refAdv);
+  }
+
+  function normaliserEnsembleUI(items, getter, lowerBetter, target) {
+    let min = Infinity, max = -Infinity;
+    for (const item of items) {
+      const value = getter(item);
+      if (value < min) min = value;
+      if (value > max) max = value;
+    }
+    const range = max - min;
+    for (const item of items) item[target] = range > 1e-12 ? (lowerBetter ? (max - getter(item)) / range : (getter(item) - min) / range) : 0.5;
+  }
+
+  function ensembleTop(crit, pool, remaining, k, attemptsLeft, topN, refEc, refMot, filtreOuverture, refAdv) {
+    const weights = ENSEMBLE_UI[crit];
+    const components = Object.entries(weights).filter(([, weight]) => weight > 0).map(([key, weight]) => ({ key, weight, crit: COMPOSANTS_ENSEMBLE_UI[key] }));
+    const scans = components.map(component => ({ ...component, scan: criteriumTop(component.crit, pool, remaining, k, attemptsLeft, 1000000, refEc, refMot, filtreOuverture, refAdv) }));
+    if (scans.some(x => !x.scan)) return null;
+    const maps = scans.map(x => new Map(x.scan.top.map(item => [item.mot.w, item])));
+    const words = scans[0].scan.top.map(x => x.mot.w).filter(w => maps.every(map => map.has(w)));
+    let items = words.map(w => ({ ...maps[0].get(w), scores: scans.map((_, i) => maps[i].get(w).S) }));
+    if (attemptsLeft < MAX_ATTEMPTS) {
+      const candidats = items.filter(item => item.cand);
+      if (candidats.length) items = candidats;
+    }
+    for (let j = 0; j < scans.length; j++) normaliserEnsembleUI(items, item => item.scores[j], true, `n${j}`);
+    normaliserEnsembleUI(items, item => frequenceBruteUI(item.mot.w), false, 'n_frequency');
+    const totalWeight = components.reduce((sum, component) => sum + component.weight, 0);
+    for (const item of items) {
+      item.primary = components.reduce((sum, component, j) => sum + component.weight * item[`n${j}`], 0) / totalWeight;
+      item.secondary = 0.5 * item.n_frequency + 0.15 * (item.cand ? 1 : 0);
+      item.S = 1 - (item.primary + item.secondary);
+      item.garanti = item.maxLose <= attemptsLeft - 1;
+    }
+    items.sort((a, b) => (b.garanti - a.garanti) || (a.S - b.S) || rangDe(a.mot.w) - rangDe(b.mot.w));
+    return finaliserScanUI(scans[0].scan, items, topN, refMot, refAdv);
+  }
+
   // ---- Scan des critères alternatifs : même forme de sortie que eattTop
   // (top, Ebest, rangRef, infoAdv…). E et R restent les valeurs EATT pour
   // les barres de référence ; le champ S porte le score du critère actif,
@@ -774,6 +1013,8 @@
   // cf. étage garantie du banc), puis score du critère croissant, puis rang
   // de fréquence — le top 1 est le coup que la stratégie jouerait.
   function criteriumTop(crit, pool, remaining, k, attemptsLeft, topN, refEc, refMot, filtreOuverture, refAdv) {
+    if (POSITIONNEL_UI[crit]) return positionnelTop(crit, pool, remaining, k, attemptsLeft, topN, refEc, refMot, filtreOuverture, refAdv);
+    if (ENSEMBLE_UI[crit]) return ensembleTop(crit, pool, remaining, k, attemptsLeft, topN, refEc, refMot, filtreOuverture, refAdv);
     let W = prefiltrer(pool, remaining, k, MAX_PAIRS);
     if (refMot && !W.some(m => m.w === refMot)) {
       W = W.concat([{ w: refMot, codes: Uint8Array.from(refMot, c => c.charCodeAt(0) - 97) }]);
@@ -4765,6 +5006,7 @@
   // moteur depuis la console ou depuis un harnais Node.
   window.__TR_DEBUG = {
     eattTop, eDuMot, criteriumTop, scanCriterium, defCriterium, feedbackCode, poolPour, remainingAvant, analyserCoup, bitsEREAvant, avancerBot,
+    positionnelTop, ensembleTop, positionnelModeleUI, positionnelScoreUI,
     croyanceHumaine, analyseFeedbackHumain, accessibilitesCoups, deltaActif, avanceActive,
     etatERE, gainERE, ereGainMot, surveiller, revuesList: () => revues,
     aFreq: (w) => (freq ? freq.has(w) : false),
