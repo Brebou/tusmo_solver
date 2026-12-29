@@ -26,6 +26,33 @@ Les stratégies sont enregistrées dans `tools/benchmark_find.mjs` et implément
 
 Le score positionnel est normalisé par la longueur du mot. Le bonus candidat vaut 0,15 pour les variantes pures et 0,1 pour les variantes quadratiques. Le bonus de présence de lettre vaut 0,05 par défaut.
 
+Les nouvelles variantes `pos-d1-cand`, `pos-d1-fb-cand`, `pos-d1-freq-cand` et `pos-d1-freq-fb-cand` imposent un mot candidat après le premier coup. `pos-d1-freq*` ajoute aussi un score de fréquence basé sur le logarithme des occurrences du corpus, normalisé sur les coups évalués et utilisé comme départage avec un poids de 0,5.
+
+## Ce que fait exactement `find-quad`
+
+`find-quad` ne remplace pas la probabilité des mots par les probabilités positionnelles de degrés 1–3. Il combine deux grandeurs distinctes pour chaque mot secret encore possible `s` :
+
+- `π_s` : une probabilité objective dérivée des fréquences du corpus, avec `count(s)^0.3` mélangé à une distribution uniforme ;
+- `F_s` : la trouvabilité du mot, calculée à partir des n-grammes et du modèle de familiarité.
+
+Pour un coup et une classe de feedback `c`, on calcule `P_c = Σ π_s` et `M_c = Σ F_s`. Le score est :
+
+- `find-quad` : `Σ_c P_c × (M_c / ΣF)²` ;
+- `find-quad1` : `Σ_c P_c × (M_c / ΣF)`.
+
+Les variantes `-freq` ajoutent un biais multiplicatif basé sur le rang de fréquence du coup proposé. Les variantes `-tie` utilisent la fréquence seulement dans la fenêtre d’équivalence. Ce n’est donc pas le même mécanisme que le score positionnel ou que le nouveau score de fréquence normalisé.
+
+## Ensemble pondéré
+
+`tools/ensemble.mjs` évalue les mêmes coups avec quatre scores :
+
+- score positionnel, à maximiser ;
+- score quadratique de type `quad-proba`, à minimiser ;
+- score `find-quad`, à minimiser ;
+- coût du modèle humain, à minimiser.
+
+Chaque score est normalisé entre 0 et 1 sur les coups évalués par min-max (0,5 si tous les coups ont le même score), puis les quatre scores sont additionnés avec leurs poids. `ensemble-4` utilise des poids égaux, `ensemble-3` exclude le modèle humain et `ensemble-35` utilise `0,25 / 0,20 / 0,20 / 0,35`. `ensemble-humain` donne un poids de 0,5 au modèle humain. La fréquence normalisée et le bonus candidat restent des départages secondaires ; les ensembles imposent aussi un candidat après l’ouverture.
+
 ## Résultats sur 1 027 tirages
 
 Protocole commun : `data/tirages_collectes.txt`, `--stride 8`, `--max-pairs 1000000`, `--human-metrics`, `--warmup 0`.
@@ -49,6 +76,13 @@ Les temps de décision du prototype sont d'environ 45–54 ms en moyenne sur ce 
 
 ```bash
 node tools/test_positionnel.mjs
+node tools/test_ensemble.mjs
+
+node tools/benchmark_find.mjs \
+  --solutions data/tirages_collectes.txt --stride 8 \
+  --algos pos-d1-freq-fb-cand,ensemble-4,ensemble-35,ensemble-humain,quad-proba \
+  --human-metrics --warmup 0 --max-pairs 1000000 \
+  --out /tmp/positionnel-ensemble.json
 
 node tools/benchmark_find.mjs \
   --solutions data/tirages_collectes.txt --stride 8 \
@@ -71,6 +105,21 @@ node tools/benchmark_find.mjs \
   --algos pos-d1,pos-d1-fb,pos-d1-future,quad-proba \
   --human-metrics --warmup 0 --max-pairs 1000000
 ```
+
+## Résultats des corrections candidat/fréquence et des ensembles
+
+Mêmes 1 027 tirages et mêmes proxies que ci-dessus.
+
+| Moteur | Victoires | Coups moyens | Jaunes/coup | Charge attendue | Coût humain proxy |
+|---|---:|---:|---:|---:|---:|
+| `pos-d1-freq-fb-cand` | 1026/1027 | **2,896** | 0,814 | 1,293 | 2,282 |
+| `ensemble-4` | 1026/1027 | **2,731** | 0,813 | 1,265 | 2,293 |
+| `ensemble-35` | 1026/1027 | 2,765 | 0,802 | 1,240 | 2,293 |
+| `ensemble-humain` | 1026/1027 | 2,817 | **0,777** | **1,197** | **2,285** |
+
+`ensemble-4` est le meilleur compromis en nombre de coups. `ensemble-35` améliore légèrement les jaunes, la charge attendue et le rang humain. `ensemble-humain` est la variante la plus aggressive pour réduire les jaunes et la charge attendue, au prix d’un nombre effectif de candidats plus élevé et de 2,817 coups en moyenne.
+
+Le filtre candidat supprime aussi le symptôme signalé : sur un contrôle instrumenté de 42 tirages, l’ancien `pos-d1` produisait 3 coups non candidats après l’ouverture, contre 0 pour `pos-d1-freq-fb-cand` et `ensemble-4`.
 
 ## Validation humaine requise
 

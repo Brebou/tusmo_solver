@@ -27,6 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { chargerCounts, construireTrigrammes, construireF, fMap, DEFAUTS } from './findabilite.mjs';
 import { HUMAIN_DEFAUTS, analyseFeedback, accessibilitesCoups, construireCroyanceHumaine } from './humain.mjs';
 import { choisirCoupPositionnel } from './positionnel.mjs';
+import { choisirCoupEnsemble } from './ensemble.mjs';
 
 const RACINE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_ATTEMPTS = 6;
@@ -1109,6 +1110,11 @@ Object.assign(STRATEGIES, {
   'pos-atleast': strategiePositionnelle('pos', 'atleast3', { candidateBonus: 0.15 }),
   'pos-d1-fb': strategiePositionnelle('pos', 'd1', { candidateBonus: 0.15, feedbackWeight: 1 }),
   'pos-d1-future': strategiePositionnelle('pos', 'd1', { candidateBonus: 0.15, futureWeight: 1 }),
+  'pos-d1-cand': strategiePositionnelle('pos', 'd1', { candidateBonus: 0.15, candidateOnlyAfterFirst: true }),
+  'pos-d1-fb-cand': strategiePositionnelle('pos', 'd1', { candidateBonus: 0.15, feedbackWeight: 1, candidateOnlyAfterFirst: true }),
+  'pos-d1-freq': strategiePositionnelle('pos', 'd1', { candidateBonus: 0.15, frequencyWeight: 0.5 }),
+  'pos-d1-freq-cand': strategiePositionnelle('pos', 'd1', { candidateBonus: 0.15, frequencyWeight: 0.5, candidateOnlyAfterFirst: true }),
+  'pos-d1-freq-fb-cand': strategiePositionnelle('pos', 'd1', { candidateBonus: 0.15, feedbackWeight: 1, frequencyWeight: 0.5, candidateOnlyAfterFirst: true }),
   'pos-quad': strategiePositionnelle('quad', 'occ3', { candidateBonus: 0.1 }),
   'pos-quad-d1': strategiePositionnelle('quad', 'd1', { candidateBonus: 0.1 }),
   'pos-quad-d2': strategiePositionnelle('quad', 'occ2', { candidateBonus: 0.1 }),
@@ -1116,6 +1122,24 @@ Object.assign(STRATEGIES, {
   'pos-quad-atleast': strategiePositionnelle('quad', 'atleast3', { candidateBonus: 0.1 }),
   'pos-quad-d1-fb': strategiePositionnelle('quad', 'd1', { candidateBonus: 0.1, feedbackWeight: 1 }),
   'pos-quad-d1-future': strategiePositionnelle('quad', 'd1', { candidateBonus: 0.1, futureWeight: 1 }),
+});
+
+function strategieEnsemble(config = {}) {
+  return {
+    pick: ({ pool, remaining, attemptsLeft, k, maxPairs, freq, algoCfg = {}, fctx }) =>
+      choisirCoupEnsemble({
+        pool, remaining, k, attemptsLeft, maxPairs, freq, fctx,
+        config: { ...algoCfg, ...config },
+        outils: outilsPositionnel,
+      }),
+  };
+}
+
+Object.assign(STRATEGIES, {
+  'ensemble-4': strategieEnsemble(),
+  'ensemble-3': strategieEnsemble({ weights: { pos: 0.34, quad: 0.33, find: 0.33, human: 0 } }),
+  'ensemble-humain': strategieEnsemble({ weights: { pos: 0.2, quad: 0.15, find: 0.15, human: 0.5 } }),
+  'ensemble-35': strategieEnsemble({ weights: { pos: 0.25, quad: 0.2, find: 0.2, human: 0.35 } }),
 });
 
 // Variantes fréquence des critères find (mêmes hyperparamètres que l'UI bêta,

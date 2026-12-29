@@ -11,6 +11,9 @@ export const POSITIONNEL_DEFAUTS = Object.freeze({
   greenWeight: 1,
   grayWeight: 0.5,
   yellowWeight: 0,
+  frequencyWeight: 0,
+  candidateOnlyAfterFirst: false,
+  maxAttempts: 6,
   tieEps: 0.005,
 });
 
@@ -96,6 +99,18 @@ export function scorePositionnel(m, model, degree = 'd1', config = {}) {
   return raw / k;
 }
 
+export function scoreFrequence(m, config = {}, freq = null, maxLog = 1) {
+  if (config.countsMap) {
+    const value = Math.log10((config.countsMap.get(m.w) || 0) + 1);
+    return maxLog > 0 ? value / maxLog : 0.5;
+  }
+  if (freq) {
+    const rank = freq.get(m.w) ?? 1000000;
+    return 1 / Math.log2(rank + 1);
+  }
+  return 0.5;
+}
+
 export function choisirCoupPositionnel({
   pool,
   remaining,
@@ -115,11 +130,16 @@ export function choisirCoupPositionnel({
   if (!['pos', 'quad'].includes(mode)) throw new Error(`mode positionnel inconnu : ${mode}`);
   const cfg = { ...POSITIONNEL_DEFAUTS, ...config };
   const endgame = remaining.length <= attemptsLeft;
-  const source = endgame ? remaining : pool;
+  const candidats = new Set(remaining.map(s => s.w));
+  let source = endgame ? remaining : pool;
+  if (cfg.candidateOnlyAfterFirst && attemptsLeft < cfg.maxAttempts) {
+    const candidatsSource = source.filter(m => candidats.has(m.w));
+    if (candidatsSource.length) source = candidatsSource;
+  }
   const model = construireModelePositionnel(remaining, k);
   const nMax = Math.max(1, Math.floor(maxPairs / Math.max(1, remaining.length)));
   let W;
-  if (mode === 'quad' && !endgame && outils.prefiltrer) W = outils.prefiltrer(pool, remaining, k, maxPairs);
+  if (mode === 'quad' && !endgame && outils.prefiltrer) W = outils.prefiltrer(source, remaining, k, maxPairs);
   else if (source.length <= nMax) W = source;
   else {
     const scored = source.map(m => ({ m, sc: scorePositionnel(m, model, degree, cfg) }));
@@ -130,8 +150,11 @@ export function choisirCoupPositionnel({
   const toutVert = nClasses - 1;
   const stats = statsFeedback(k);
   const cnt = new Int32Array(nClasses);
-  const candidats = new Set(remaining.map(s => s.w));
   const N = remaining.length;
+  let maxLog = 0;
+  if (cfg.frequencyWeight > 0 && cfg.countsMap) {
+    for (const m of source) maxLog = Math.max(maxLog, Math.log10((cfg.countsMap.get(m.w) || 0) + 1));
+  }
   let pi = null;
   const priorAlpha = cfg.priorAlpha ?? 0.3;
   const priorMix = cfg.priorMix ?? 0.965;
@@ -186,6 +209,7 @@ export function choisirCoupPositionnel({
     }
     const pos = scorePositionnel(m, model, degree, cfg);
     const cand = candidats.has(m.w);
+    const frequence = cfg.frequencyWeight > 0 ? scoreFrequence(m, cfg, freq, maxLog) : 0;
     let primaryScore = quad;
     if (mode === 'quad' && rangBest !== Infinity) {
       const rank = freq ? (freq.get(m.w) ?? 1000000) : 0;
@@ -196,8 +220,8 @@ export function choisirCoupPositionnel({
       ? -cfg.quadWeight * primaryScore
       : cfg.infoWeight * entropy + cfg.posWeight * pos;
     const secondary = mode === 'quad'
-      ? cfg.posWeight * pos + cfg.feedbackWeight * useful + cfg.futureWeight * future + cfg.candidateBonus * (cand ? 1 : 0)
-      : cfg.feedbackWeight * useful + cfg.futureWeight * future + cfg.candidateBonus * (cand ? 1 : 0);
+      ? cfg.posWeight * pos + cfg.feedbackWeight * useful + cfg.futureWeight * future + cfg.frequencyWeight * frequence + cfg.candidateBonus * (cand ? 1 : 0)
+      : cfg.feedbackWeight * useful + cfg.futureWeight * future + cfg.frequencyWeight * frequence + cfg.candidateBonus * (cand ? 1 : 0);
     const score = primary + secondary;
     const garanti = maxLose <= attemptsLeft - 1;
     const rank = freq ? (freq.get(m.w) ?? 1000000) : 0;
@@ -218,7 +242,7 @@ export function choisirCoupPositionnel({
   return best ? best.m : null;
 }
 
-function statsFeedback(k) {
+export function statsFeedback(k) {
   let stats = statsCache.get(k);
   if (stats) return stats;
   const n = 3 ** k;
