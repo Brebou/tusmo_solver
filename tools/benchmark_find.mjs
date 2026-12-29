@@ -25,6 +25,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chargerCounts, construireTrigrammes, construireF, fMap, DEFAUTS } from './findabilite.mjs';
+import { HUMAIN_DEFAUTS, analyseFeedback, accessibilitesCoups, construireCroyanceHumaine } from './humain.mjs';
 
 const RACINE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_ATTEMPTS = 6;
@@ -32,7 +33,7 @@ const MAX_ATTEMPTS = 6;
 // ==================== CLI ====================
 
 function parseArgs(argv) {
-  const args = { list: 'coeur', solList: null, n: 200, algos: 'openers1-eatt,quad-proba,find-rank,find-quad,find-quad1', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, stride: 1, out: null, bits: 12, freq: true, freqBias: null, biasOpen: 0.01, biasMid: 0.032, priorAlpha: 0.3, priorMix: 0.965, openers: null, warmup: 10, trace: false, findAf: DEFAUTS.af, findAw: DEFAUTS.aw, findProd: DEFAUTS.prod, findKc: DEFAUTS.kc, findCompMax: DEFAUTS.compMax, findBits: null, findFreqBeta: 0.1, findTieW: 0.05, tablesDir: null };
+  const args = { list: 'coeur', solList: null, n: 200, algos: 'openers1-eatt,quad-proba,find-rank,find-quad,find-quad1', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, stride: 1, out: null, bits: 12, freq: true, freqBias: null, biasOpen: 0.01, biasMid: 0.032, priorAlpha: 0.3, priorMix: 0.965, openers: null, warmup: 10, trace: false, findAf: DEFAUTS.af, findAw: DEFAUTS.aw, findProd: DEFAUTS.prod, findKc: DEFAUTS.kc, findCompMax: DEFAUTS.compMax, findBits: null, findFreqBeta: 0.1, findTieW: 0.05, tablesDir: null, humanTopK: HUMAIN_DEFAUTS.topK, humanLoad: HUMAIN_DEFAUTS.load, humanGuess: HUMAIN_DEFAUTS.guess, humanYellow: HUMAIN_DEFAUTS.yellow, humanDistinctYellow: HUMAIN_DEFAUTS.distinctYellow, humanGray: HUMAIN_DEFAUTS.gray, humanDuplicate: HUMAIN_DEFAUTS.duplicate, humanMetrics: false };
   for (let i = 2; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === '--list') args.list = argv[++i];
@@ -66,6 +67,14 @@ function parseArgs(argv) {
     else if (flag === '--find-freq-beta') args.findFreqBeta = parseFloat(argv[++i]);
     else if (flag === '--find-tie-w') args.findTieW = parseFloat(argv[++i]);
     else if (flag === '--tables-dir') args.tablesDir = argv[++i];
+    else if (flag === '--human-top-k') args.humanTopK = parseInt(argv[++i], 10);
+    else if (flag === '--human-load') args.humanLoad = parseFloat(argv[++i]);
+    else if (flag === '--human-guess') args.humanGuess = parseFloat(argv[++i]);
+    else if (flag === '--human-yellow') args.humanYellow = parseFloat(argv[++i]);
+    else if (flag === '--human-distinct-yellow') args.humanDistinctYellow = parseFloat(argv[++i]);
+    else if (flag === '--human-gray') args.humanGray = parseFloat(argv[++i]);
+    else if (flag === '--human-duplicate') args.humanDuplicate = parseFloat(argv[++i]);
+    else if (flag === '--human-metrics') args.humanMetrics = true;
     else { console.error(`Option inconnue : ${flag}`); process.exit(1); }
   }
   if (args.solList === null) args.solList = args.list === 'coeur' ? 'coeur-sol' : (args.list === 'etendu' ? 'etendu-sol' : 'none');
@@ -843,6 +852,110 @@ function findGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, fctx, cf
     : findQuadWord(pool, remaining, k, maxPairs, freq, attemptsLeft, fctx, cfg);
 }
 
+function humanWord(pool, remaining, k, maxPairs, freq, attemptsLeft, fctx, cfg) {
+  if (!remaining.length) return null;
+  const garantie = cfg.guarantee !== false;
+  const quad = cfg.humanMode === 'quad';
+  const W = prefiltrer(pool, remaining, k, maxPairs);
+  const nClasses = 3 ** k;
+  const toutVert = nClasses - 1;
+  const N = remaining.length;
+  const belief = construireCroyanceHumaine(remaining, fctx, cfg.humanTopK ?? HUMAIN_DEFAUTS.topK);
+  const access = accessibilitesCoups(W, cfg.countsMap);
+  const cnt = new Int32Array(nClasses);
+  const H = new Float64Array(nClasses);
+  const rankSum = new Float64Array(nClasses);
+  const biais = biaisDeFreq(attemptsLeft, N);
+  let rangBest = Infinity;
+  if (freq && biais > 0) {
+    for (const s of remaining) {
+      const r = freq.get(s.w);
+      if (r !== undefined && r < rangBest) rangBest = r;
+    }
+  }
+  const findBits = cfg.findBits ?? 12;
+  const f = x => x <= 1 ? 1 : 1 + Math.log2(x) / findBits;
+  const loadWeight = cfg.humanLoad ?? HUMAIN_DEFAUTS.load;
+  const guessWeight = cfg.humanGuess ?? HUMAIN_DEFAUTS.guess;
+  const feedbackWeights = {
+    yellow: cfg.humanYellow ?? HUMAIN_DEFAUTS.yellow,
+    distinctYellow: cfg.humanDistinctYellow ?? HUMAIN_DEFAUTS.distinctYellow,
+    gray: cfg.humanGray ?? HUMAIN_DEFAUTS.gray,
+    duplicate: cfg.humanDuplicate ?? HUMAIN_DEFAUTS.duplicate,
+  };
+  const epsDe = quad ? s => Math.max(1e-12, 0.005 * Math.abs(s)) : () => 0.01;
+  let best = null, bestS = Infinity, bestRank = Infinity, bestLose = 0;
+  let bestSafe = null, bestSafeS = Infinity, bestSafeRank = Infinity;
+  let bestScindeur = null, bestScindeurLose = Infinity, bestScindeurS = Infinity, bestScindeurRank = Infinity;
+  const { idx, mat, P: PL } = matriceDe(pool);
+  const ridx = new Int32Array(N);
+  for (let i = 0; i < N; i++) ridx[i] = idx.get(remaining[i]);
+  const vus = [];
+  for (const m of W) {
+    const rowBase = idx.get(m) * PL;
+    vus.length = 0;
+    for (const i of belief.order) {
+      const code = mat[rowBase + ridx[i]];
+      if (cnt[code] === 0) vus.push(code);
+      cnt[code]++;
+      H[code] += belief.h[i];
+      rankSum[code] += belief.h[i] * belief.ranks[i];
+    }
+    vus.sort((a, b) => a - b);
+    let S = quad ? 0 : 1, maxLose = 0, winMass = 0;
+    for (const c of vus) {
+      const n = cnt[c];
+      if (c === toutVert) {
+        winMass = H[c];
+        continue;
+      }
+      const h = H[c] || 0;
+      const rank = h > 0 ? rankSum[c] / h : 1;
+      const load = analyseFeedback(m.codes, c, k, feedbackWeights).load;
+      const factor = 1 + loadWeight * load;
+      if (quad) S += h * h * factor;
+      else S += h * f(rank) * factor;
+      if (n > maxLose) maxLose = n;
+    }
+    if (!quad && guessWeight) S -= guessWeight * winMass * (access.get(m.w) || 0);
+    for (const c of vus) { cnt[c] = 0; H[c] = 0; rankSum[c] = 0; }
+    const garanti = !garantie || maxLose <= attemptsLeft - 1;
+    const rank = freq ? (freq.get(m.w) ?? 1000000) : 0;
+    let Saj = S;
+    if (rangBest !== Infinity) {
+      const ratio = rank <= rangBest ? 1 : rangBest / rank;
+      Saj = S * (1 + biais * (1 - ratio));
+    }
+    if (garanti) {
+      if (bestSafe === null || Saj < bestSafeS - epsDe(bestSafeS)) {
+        bestSafeS = Saj; bestSafeRank = rank; bestSafe = m;
+      } else if (Saj < bestSafeS + epsDe(bestSafeS) && rank < bestSafeRank) {
+        bestSafeS = Math.min(bestSafeS, Saj); bestSafeRank = rank; bestSafe = m;
+      }
+    }
+    if (maxLose < bestScindeurLose || (maxLose === bestScindeurLose && (Saj < bestScindeurS - epsDe(bestScindeurS) || (Saj < bestScindeurS + epsDe(bestScindeurS) && rank < bestScindeurRank)))) {
+      bestScindeurLose = maxLose; bestScindeurS = Saj; bestScindeurRank = rank; bestScindeur = m;
+    }
+    if (best === null || Saj < bestS - epsDe(bestS)) {
+      bestS = Saj; bestRank = rank; best = m; bestLose = maxLose;
+    } else if (Saj < bestS + epsDe(bestS) && rank < bestRank) {
+      bestS = Math.min(bestS, Saj); bestRank = rank; best = m; bestLose = maxLose;
+    }
+  }
+  if (garantie && bestSafe !== null) return bestSafe;
+  if (garantie && !quad && bestScindeur !== null) return bestScindeur;
+  if (quad && bestLose >= remaining.length - 1 && bestScindeur !== null && bestScindeurLose < bestLose) return bestScindeur;
+  return best;
+}
+
+function humanGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, fctx, cfg) {
+  if (remaining.length <= attemptsLeft) {
+    if (remaining.length === 1) return remaining[0];
+    return humanWord(remaining, remaining, k, maxPairs, freq, attemptsLeft, fctx, cfg);
+  }
+  return humanWord(pool, remaining, k, maxPairs, freq, attemptsLeft, fctx, cfg);
+}
+
 // ==================== OUVREURS ====================
 
 function chargerOuvreurs(cheminArg) {
@@ -922,6 +1035,22 @@ const STRATEGIES = {
     cfg: { openersFile: 'data/ouvreurs_find_rank.json' },
     pick: ouvreursFindPick('find-rank'),
   },
+  'human-eatt': {
+    pick: ({ pool, remaining, attemptsLeft, k, maxPairs, freq, algoCfg, fctx }) =>
+      humanGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, fctx, { ...algoCfg, humanMode: 'eatt' }),
+  },
+  'human-quad': {
+    pick: ({ pool, remaining, attemptsLeft, k, maxPairs, freq, algoCfg, fctx }) =>
+      humanGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, fctx, { ...algoCfg, humanMode: 'quad' }),
+  },
+  'openers1-human-eatt': {
+    cfg: { openersFile: 'data/ouvreurs.json' },
+    pick: ouvreursHumanPick('eatt'),
+  },
+  'openers1-human-quad': {
+    cfg: { openersFile: 'data/ouvreurs.json' },
+    pick: ouvreursHumanPick('quad'),
+  },
 };
 
 // Fabrique le pick des stratégies find avec table d'ouvreurs : coup 1 = w1 de
@@ -941,6 +1070,21 @@ function ouvreursFindPick(crit) {
       if (w2) return w2;
     }
     return findGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, fctx, { ...algoCfg, findRank: base === 'find-rank', findPow: base === 'find-quad1' ? 1 : 2, variante });
+  };
+}
+
+function ouvreursHumanPick(mode) {
+  return ({ pool, remaining, attempts, attemptsLeft, k, maxPairs, freq, algoCfg, fctx, lettre, dernierCode, table }) => {
+    if (attempts.length === 0) {
+      const w1 = motDeTable(table, k, lettre, pool);
+      if (w1) return w1;
+      return heuristicWord(pool, remaining, k);
+    }
+    if (attempts.length === 1 && dernierCode !== null) {
+      const w2 = motDeClasse(table, k, lettre, dernierCode, pool);
+      if (w2) return w2;
+    }
+    return humanGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, fctx, { ...algoCfg, humanMode: mode });
   };
 }
 
@@ -1021,6 +1165,68 @@ function metriquesFind(choix, remaining, k, fctx, solution) {
   return { maxM, postM: masses[codeSecret] / fsum, fPct: below / remaining.length };
 }
 
+function metriquesHumaines(choix, remaining, k, fctx, solution, opts) {
+  const belief = construireCroyanceHumaine(remaining, fctx, opts.humanTopK ?? HUMAIN_DEFAUTS.topK);
+  const nClasses = 3 ** k;
+  const toutVert = nClasses - 1;
+  const masses = new Float64Array(nClasses);
+  const rankMass = new Float64Array(nClasses);
+  const codes = new Int32Array(remaining.length);
+  let secretIndex = -1, codeSecret = 0;
+  for (let i = 0; i < remaining.length; i++) {
+    const code = feedbackCode(choix.codes, remaining[i].codes, k);
+    codes[i] = code;
+    masses[code] += belief.h[i];
+    rankMass[code] += belief.h[i] * belief.ranks[i];
+    if (remaining[i].w === solution.w) { secretIndex = i; codeSecret = code; }
+  }
+  if (secretIndex < 0) return null;
+  const loadWeight = opts.humanLoad ?? HUMAIN_DEFAUTS.load;
+  const feedbackWeights = {
+    yellow: opts.humanYellow ?? HUMAIN_DEFAUTS.yellow,
+    distinctYellow: opts.humanDistinctYellow ?? HUMAIN_DEFAUTS.distinctYellow,
+    gray: opts.humanGray ?? HUMAIN_DEFAUTS.gray,
+    duplicate: opts.humanDuplicate ?? HUMAIN_DEFAUTS.duplicate,
+  };
+  const actual = analyseFeedback(choix.codes, codeSecret, k, feedbackWeights);
+  const findBits = opts.findBits ?? 12;
+  const f = x => x <= 1 ? 1 : 1 + Math.log2(x) / findBits;
+  let expectedLoad = 0, quad = 0, cost = 1;
+  for (let c = 0; c < nClasses; c++) {
+    const h = masses[c];
+    if (h <= 0 || c === toutVert) continue;
+    const load = analyseFeedback(choix.codes, c, k, feedbackWeights).load;
+    const factor = 1 + loadWeight * load;
+    expectedLoad += h * load;
+    quad += h * h * factor;
+    cost += h * f(rankMass[c] / h) * factor;
+  }
+  let effectiveN = 0;
+  if (masses[codeSecret] > 0) {
+    let sumSq = 0;
+    for (let i = 0; i < remaining.length; i++) {
+      if (codes[i] !== codeSecret) continue;
+      const p = belief.h[i] / masses[codeSecret];
+      sumSq += p * p;
+    }
+    effectiveN = sumSq > 0 ? 1 / sumSq : 0;
+  }
+  const classMass = masses[codeSecret];
+  return {
+    humanMass: belief.h[secretIndex],
+    humanRank: belief.ranks[secretIndex],
+    humanTopK: belief.topK > 0 && belief.ranks[secretIndex] <= belief.topK ? 1 : 0,
+    humanClassMass: classMass,
+    humanClassRank: classMass > 0 ? rankMass[codeSecret] / classMass : belief.ranks[secretIndex],
+    humanEffectiveN: effectiveN,
+    yellow: actual.yellow,
+    yellowLoad: actual.load,
+    humanExpectedLoad: expectedLoad,
+    humanQuad: quad,
+    humanCost: cost,
+  };
+}
+
 function percentile(times, p) {
   if (!times.length) return 0;
   const s = [...times].sort((a, b) => a - b);
@@ -1032,6 +1238,27 @@ function statsTemps(d) {
   const moy = d.reduce((a, b) => a + b, 0) / d.length;
   const varr = d.reduce((a, b) => a + (b - moy) * (b - moy), 0) / d.length;
   return { moy, med: percentile(d, 50), std: Math.sqrt(varr), p95: percentile(d, 95), max: percentile(d, 100) };
+}
+
+function resumeHumain(metriques) {
+  const ms = metriques.filter(m => m.humanRank !== undefined);
+  if (!ms.length) return null;
+  const moy = key => ms.reduce((sum, m) => sum + (m[key] || 0), 0) / ms.length;
+  return {
+    n: ms.length,
+    yellow: moy('yellow'),
+    yellowLoad: moy('yellowLoad'),
+    yellow3Plus: ms.filter(m => m.yellow >= 3).length / ms.length,
+    humanExpectedLoad: moy('humanExpectedLoad'),
+    humanMass: moy('humanMass'),
+    humanRank: moy('humanRank'),
+    humanTopK: moy('humanTopK'),
+    humanClassMass: moy('humanClassMass'),
+    humanClassRank: moy('humanClassRank'),
+    humanEffectiveN: moy('humanEffectiveN'),
+    humanQuad: moy('humanQuad'),
+    humanCost: moy('humanCost'),
+  };
 }
 
 // ==================== SIMULATION D'UNE PARTIE ====================
@@ -1051,7 +1278,8 @@ function simuler(itemSolution, pool, cand, k, pickFn, opts) {
     decisions.push(performance.now() - t0);
     if (!choix) return { win: false, attempts: t, decisions, coups: attempts.map(a => a.w), metriques, raison: 'blocage' };
     const mf = metriquesFind(choix, remaining, k, fctx, itemSolution);
-    metriques.push({ t, ...metriquesPartition(choix, remaining, k, opts.poids), ...(mf || {}) });
+    const mh = opts.humanMetrics ? metriquesHumaines(choix, remaining, k, fctx, itemSolution, opts) : null;
+    metriques.push({ t, ...metriquesPartition(choix, remaining, k, opts.poids), ...(mf || {}), ...(mh || {}) });
     if (choix.w === itemSolution.w) {
       metriques[metriques.length - 1].postN = 0;
       return { win: true, attempts: t, decisions, coups: attempts.map(a => a.w), metriques, raison: null };
@@ -1160,8 +1388,8 @@ async function main() {
     console.error(`Table ${a} : ${path.basename(chemin)}`);
   }
 
-  const baseCfg = { priorAlpha: args.priorAlpha, priorMix: args.priorMix, countsMap: counts, findBits, findFreqBeta: args.findFreqBeta, findTieW: args.findTieW, ply2FirstOnly: args.ply2FirstOnly };
-  const optsCommuns = { maxPairs: args.maxPairs, bits: args.bits, freq, findKc: args.findKc, findCompMax: args.findCompMax, tablesAlgo };
+  const baseCfg = { priorAlpha: args.priorAlpha, priorMix: args.priorMix, countsMap: counts, findBits, findFreqBeta: args.findFreqBeta, findTieW: args.findTieW, ply2FirstOnly: args.ply2FirstOnly, humanTopK: args.humanTopK, humanLoad: args.humanLoad, humanGuess: args.humanGuess, humanYellow: args.humanYellow, humanDistinctYellow: args.humanDistinctYellow, humanGray: args.humanGray, humanDuplicate: args.humanDuplicate };
+  const optsCommuns = { maxPairs: args.maxPairs, bits: args.bits, freq, findKc: args.findKc, findCompMax: args.findCompMax, tablesAlgo, humanTopK: args.humanTopK, humanLoad: args.humanLoad, humanGuess: args.humanGuess, humanYellow: args.humanYellow, humanDistinctYellow: args.humanDistinctYellow, humanGray: args.humanGray, humanDuplicate: args.humanDuplicate, humanMetrics: args.humanMetrics, findBits, countsMap: counts };
 
   const resultats = {};
   for (const algo of algoNoms) resultats[algo] = { parties: [], decisionsMs: [], ouvreurs: new Map() };
@@ -1215,9 +1443,10 @@ async function main() {
       coupsMoyensTous: avgTous,
       histogramme: hist,
       decisions: { ...st, totalMs: resultats[algo].tempsTotalMs },
+      ...(args.humanMetrics ? { humain: resumeHumain(parties.flatMap(p => p.metriques)) } : {}),
       // Détail par partie (comparaisons appariées entre algorithmes — les
       // simulations sont déterministes, l'appariement par index est exact).
-      partiesDetail: parties.map(p => ({ win: p.win, n: p.attempts })),
+      partiesDetail: parties.map(p => ({ win: p.win, n: p.attempts, ...(args.humanMetrics ? { humain: resumeHumain(p.metriques) } : {}) })),
     };
     lignesTableau.push({
       algo,
@@ -1293,9 +1522,40 @@ async function main() {
     for (const l of lignesM) console.log(clesM.map(c => fmtM(l[c], c)).join('  '));
   }
 
+  if (args.humanMetrics) {
+    const rows = [];
+    for (const algo of algoNoms) {
+      const byCoup = new Map();
+      for (const p of resultats[algo].parties) {
+        for (const m of p.metriques) {
+          if (m.humanRank === undefined || m.t > 3) continue;
+          if (!byCoup.has(m.t)) byCoup.set(m.t, []);
+          byCoup.get(m.t).push(m);
+        }
+      }
+      for (const [coup, ms] of [...byCoup.entries()].sort((a, b) => a[0] - b[0])) {
+        const moy = key => ms.reduce((sum, m) => sum + (m[key] || 0), 0) / ms.length;
+        rows.push({
+          algo, coup, n: ms.length,
+          jaunes: +moy('yellow').toFixed(3),
+          charge: +moy('yellowLoad').toFixed(3),
+          chargeAtt: +moy('humanExpectedLoad').toFixed(3),
+          rang: +moy('humanRank').toFixed(2),
+          topK: +moy('humanTopK').toFixed(3),
+          masse: +moy('humanClassMass').toFixed(3),
+          effN: +moy('humanEffectiveN').toFixed(2),
+        });
+      }
+    }
+    if (rows.length) {
+      console.log('\nPerspective humaine (moyennes par coup) :');
+      console.table(rows);
+    }
+  }
+
   // Comparaisons appariées : chaque critère find contre chaque référence.
-  const refs = algoNoms.filter(a => !a.includes('find'));
-  const finds = algoNoms.filter(a => a.includes('find'));
+  const refs = algoNoms.filter(a => !a.includes('find') && !a.includes('human'));
+  const finds = algoNoms.filter(a => a.includes('find') || a.includes('human'));
   if (refs.length && finds.length) {
     console.log('\nComparaisons appariées (Δ = Σ coups, signe + = le critère find coûte plus cher) :');
     for (const f of finds) {

@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict';
+import { analyseFeedback, accessibilitesCoups, construireCroyanceHumaine } from './humain.mjs';
+
+const remaining = ['a', 'b', 'c', 'd'].map(w => ({ w }));
+const F = new Map([['a', 0.4], ['b', 0.3], ['c', 0.2], ['d', 0.1]]);
+const belief = construireCroyanceHumaine(remaining, { F, fsum: 1 }, 2);
+assert.equal(belief.h[0], 0.4);
+assert.equal(belief.h[1], 0.3);
+assert.ok(Math.abs(belief.h[2] - 0.15) < 1e-12);
+assert.ok(Math.abs(belief.h[3] - 0.15) < 1e-12);
+assert.equal(belief.ranks[2], 3.5);
+assert.equal(belief.ranks[3], 3.5);
+assert.ok(Math.abs([...belief.h].reduce((a, b) => a + b, 0) - 1) < 1e-12);
+const uniform = construireCroyanceHumaine(remaining, { F, fsum: 1 }, 0);
+assert.ok([...uniform.h].every(x => x === 0.25));
+assert.ok([...uniform.ranks].every(x => x === 2.5));
+const noModel = construireCroyanceHumaine(remaining, null, 2);
+assert.ok([...noModel.h].every(x => x === 0.25));
+assert.ok([...noModel.ranks].every(x => x === 2.5));
+
+const yellow = analyseFeedback(Uint8Array.from([0, 1, 2]), 13, 3);
+assert.equal(yellow.yellow, 3);
+assert.equal(yellow.distinctYellow, 3);
+assert.equal(yellow.load, 3.5);
+assert.equal(analyseFeedback(Uint8Array.from([0, 1, 2]), 26, 3).load, 0);
+assert.equal(analyseFeedback(Uint8Array.from([0, 0, 1]), 11, 3).duplicate, 1);
+assert.equal(analyseFeedback(Uint8Array.from([0, 0, 1, 2]), 35, 4).duplicate, 0);
+const access = accessibilitesCoups([{ w: 'commun' }, { w: 'rare' }, { w: 'inconnu' }], new Map([['commun', 1000], ['rare', 1]]));
+assert.ok(access.get('commun') > access.get('rare'));
+assert.ok(access.get('rare') > access.get('inconnu'));
+assert.ok([...access.values()].every(x => x >= 0.05 && x <= 1));
+console.log('tests humain: OK');
