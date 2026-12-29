@@ -26,6 +26,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chargerCounts, construireTrigrammes, construireF, fMap, DEFAUTS } from './findabilite.mjs';
 import { HUMAIN_DEFAUTS, analyseFeedback, accessibilitesCoups, construireCroyanceHumaine } from './humain.mjs';
+import { choisirCoupPositionnel } from './positionnel.mjs';
 
 const RACINE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_ATTEMPTS = 6;
@@ -1087,6 +1088,35 @@ function ouvreursHumanPick(mode) {
     return humanGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, fctx, { ...algoCfg, humanMode: mode });
   };
 }
+
+const outilsPositionnel = { feedbackCode, prefiltrer, poidsPrior, biaisDeFreq };
+
+function strategiePositionnelle(mode, degree, config = {}) {
+  return {
+    pick: ({ pool, remaining, attemptsLeft, k, maxPairs, freq, algoCfg = {}, fctx }) =>
+      choisirCoupPositionnel({
+        pool, remaining, k, attemptsLeft, maxPairs, freq, mode, degree, fctx,
+        config: { ...algoCfg, ...config },
+        outils: outilsPositionnel,
+      }),
+  };
+}
+
+Object.assign(STRATEGIES, {
+  'pos-d1': strategiePositionnelle('pos', 'd1', { candidateBonus: 0.15 }),
+  'pos-d2': strategiePositionnelle('pos', 'occ2', { candidateBonus: 0.15 }),
+  'pos-d3': strategiePositionnelle('pos', 'occ3', { candidateBonus: 0.15 }),
+  'pos-atleast': strategiePositionnelle('pos', 'atleast3', { candidateBonus: 0.15 }),
+  'pos-d1-fb': strategiePositionnelle('pos', 'd1', { candidateBonus: 0.15, feedbackWeight: 1 }),
+  'pos-d1-future': strategiePositionnelle('pos', 'd1', { candidateBonus: 0.15, futureWeight: 1 }),
+  'pos-quad': strategiePositionnelle('quad', 'occ3', { candidateBonus: 0.1 }),
+  'pos-quad-d1': strategiePositionnelle('quad', 'd1', { candidateBonus: 0.1 }),
+  'pos-quad-d2': strategiePositionnelle('quad', 'occ2', { candidateBonus: 0.1 }),
+  'pos-quad-d3': strategiePositionnelle('quad', 'occ3', { candidateBonus: 0.1 }),
+  'pos-quad-atleast': strategiePositionnelle('quad', 'atleast3', { candidateBonus: 0.1 }),
+  'pos-quad-d1-fb': strategiePositionnelle('quad', 'd1', { candidateBonus: 0.1, feedbackWeight: 1 }),
+  'pos-quad-d1-future': strategiePositionnelle('quad', 'd1', { candidateBonus: 0.1, futureWeight: 1 }),
+});
 
 // Variantes fréquence des critères find (mêmes hyperparamètres que l'UI bêta,
 // --find-freq-beta / --find-tie-w) : décisions live + tables d'ouvreurs
