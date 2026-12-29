@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { construireModelePositionnel, scorePositionnel, choisirCoupPositionnel } from './positionnel.mjs';
+import { construireModelePositionnel, scorePositionnel, scoreFrequence, choisirCoupPositionnel } from './positionnel.mjs';
 
 function mot(w) {
   return { w, codes: Uint8Array.from(w, c => c.charCodeAt(0) - 97) };
@@ -89,5 +89,23 @@ const quadScores = pool.map(m => {
 });
 const bestQuad = Math.min(...quadScores.map(x => x.q));
 assert.equal(quadScores.find(x => x.m === quadChoice).q, bestQuad);
+
+const afterOpeningChoice = choisirCoupPositionnel({
+  pool,
+  remaining: endRemaining,
+  k: 5,
+  attemptsLeft: 5,
+  maxPairs: 1000,
+  mode: 'pos',
+  degree: 'd1',
+  config: { candidateBonus: 0, candidateOnlyAfterFirst: true },
+  outils: { feedbackCode, prefiltrer: p => p },
+});
+assert.ok(endRemaining.includes(afterOpeningChoice));
+
+const frequent = mot('abcde');
+const rare = mot('abcfg');
+const counts = new Map([['abcde', 1000], ['abcfg', 1]]);
+assert.ok(scoreFrequence(frequent, { countsMap: counts }, null, 3) > scoreFrequence(rare, { countsMap: counts }, null, 3));
 
 console.log('tests positionnel: OK');
