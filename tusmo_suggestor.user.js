@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Tusmo Suggestor
 // @namespace    https://tusmo.fr/
-// @version      0.1.0-suggestor
-// @description  SUGGESTOR — aide de jeu LIVE : lit la grille pendant la manche (essais + couleurs), recalcule les candidats restants et affiche le top 5 des coups sous le critère choisi (eatt, quad-proba, find-*). Même moteur que la revue bêta, panneau latéral réutilisé. AFFICHAGE SEUL : ne saisit jamais rien, ne joue jamais, ne triche pas à ta place — c'est TOI qui décides.
+// @version      0.2.0-suggestor
+// @description  SUGGESTOR — aide de jeu LIVE : lit la grille pendant la manche (essais + couleurs), recalcule les candidats restants et affiche le top 5 des coups sous le critère choisi (eatt, quad-proba, find-*, human-eatt/human-quad). Même moteur que la revue bêta, panneau latéral réutilisé. AFFICHAGE SEUL : ne saisit jamais rien, ne joue jamais, ne triche pas à ta place — c'est TOI qui décides.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
 // @match        *://*.tusmo.xyz/*
@@ -21,7 +21,7 @@
   // ligne, le userscript n'est pas chargé (mauvaise version, install
   // périmée) ; avec cette ligne mais rien après, le DOM est illisible.
   try {
-    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.1.0-suggestor';
+    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.2.0-suggestor';
     console.warn('[TS-SONDE] Suggestor ' + v + ' chargé — ' + (typeof location !== 'undefined' ? location.href : ''));
   } catch (e) {}
 
@@ -446,10 +446,10 @@
     // comptage tolérant (EPS) indépendant donnait des numéros incohérents avec
     // la liste affichée (annoncé 2e alors qu'il est 4e dans le top 5) : un
     // seul ordre de classement, partout, pour une cohérence totale.
-    let rangRef = null;
+    let rangRef = null, infoRef = null;
     if (refMot) {
       const idx = scores.findIndex(s => s.mot.w === refMot);
-      if (idx >= 0) rangRef = idx + 1;
+      if (idx >= 0) { rangRef = idx + 1; infoRef = scores[idx]; }
     }
     let maxLoseBest = Infinity;
     for (const s of scores) if (s.maxLose < maxLoseBest) maxLoseBest = s.maxLose;
@@ -459,7 +459,7 @@
       const idxA = scores.findIndex(s => s.mot.w === refAdv);
       if (idxA >= 0) { rangAdv = idxA + 1; infoAdv = scores[idxA]; }
     }
-    return { top: scores.slice(0, topN), Ebest, nbQuasi, total: scores.length, rangRef, maxLoseBest, gainEREJoue: refGain, rangAdv, infoAdv };
+    return { top: scores.slice(0, topN), Ebest, nbQuasi, total: scores.length, rangRef, maxLoseBest, gainEREJoue: refGain, rangAdv, infoAdv, infoRef, bestMot: scores.length ? scores[0].mot.w : null };
   }
 
   // E du mot joué, calculé indépendamment (même critère, sans biais relatif).
@@ -487,9 +487,9 @@
 
   // ==================== BÊTA : SÉLECTEUR D'ALGORITHME DE CLASSEMENT ====================
   // Copie de travail pour COMPARER les critères à l'œil sur une même partie :
-  // l'affichage (barres, E, ERE, verdicts en « coups attendus ») reste
-  // identique à la production ; seul l'ORDRE de classement change — top 5,
-  // rangs, « ★ meilleur » et Δ suivent le critère choisi dans le bandeau.
+  // E, ERE et les barres restent des références EATT ; le top 5, les rangs,
+  // les verdicts et Δ suivent le critère actif. Les deltas quadratiques sont
+  // normalisés par le meilleur score pour rester comparables aux seuils EATT.
   //   eatt        : moteur déployé (eattTop, inchangé)
   //   quad-proba  : SOTA du banc — perte quadratique de masse, prior π
   //   find-quad1  : trouvabilité F(w|état), masse linéaire — Σ P(c)·M_c/ΣF
@@ -511,6 +511,8 @@
     'find-quad1-tie':  { label: 'find-quad1 éq→fréq' },
     'find-quad-tie':   { label: 'find-quad éq→fréq' },
     'find-rank-tie':   { label: 'find-rank éq→fréq' },
+    'human-eatt':      { label: 'human-eatt (modèle humain)' },
+    'human-quad':      { label: 'human-quad (modèle humain)' },
   };
   const CLE_CRITERE = 'tr-critere-beta';
   // Poids du modèle F (prototype, cf. tools/findabilite.mjs — DEFAUTS).
@@ -685,10 +687,89 @@
     return { F, fsum };
   }
 
+  const HUMAN_DEFAUTS = { topK: 32, load: 0.15, guess: 1, yellow: 1, distinctYellow: 0.25, gray: 0.1, duplicate: 0.5 };
+
+  function croyanceHumaine(remaining, fctx, topK = HUMAN_DEFAUTS.topK) {
+    const n = remaining.length;
+    const order = remaining.map((_, i) => i).sort((a, b) =>
+      (fctx?.F?.get(remaining[b].w) || 0) - (fctx?.F?.get(remaining[a].w) || 0));
+    const h = new Float64Array(n);
+    const ranks = new Float64Array(n);
+    if (!n) return { h, ranks, order, accessibleMass: 0, topK: 0 };
+    const k = Math.max(0, Math.min(n, Math.floor(Number.isFinite(topK) ? topK : HUMAN_DEFAUTS.topK)));
+    if (!fctx?.F || !(fctx.fsum > 0)) {
+      for (let j = 0; j < n; j++) {
+        const i = order[j];
+        h[i] = 1 / n;
+        ranks[i] = (n + 1) / 2;
+      }
+      return { h, ranks, order, accessibleMass: 1, topK: 0 };
+    }
+    let accessibleMass = 0;
+    for (let j = 0; j < k; j++) {
+      const i = order[j];
+      h[i] = (fctx.F.get(remaining[i].w) || 0) / fctx.fsum;
+      ranks[i] = j + 1;
+      accessibleMass += h[i];
+    }
+    const tail = Math.max(0, 1 - accessibleMass);
+    if (k < n) {
+      for (let j = k; j < n; j++) {
+        const i = order[j];
+        h[i] = tail / (n - k);
+        ranks[i] = k + (n - k + 1) / 2;
+      }
+    }
+    return { h, ranks, order, accessibleMass, topK: k };
+  }
+
+  function analyseFeedbackHumain(codes, code, k, weights = {}) {
+    const w = { ...HUMAN_DEFAUTS, ...weights };
+    if (code === 3 ** k - 1) return { load: 0, yellow: 0, distinctYellow: 0, gray: 0, duplicate: 0 };
+    let x = code;
+    let yellow = 0;
+    const yellowLetters = new Set();
+    const grayLetters = new Set();
+    const counts = new Int32Array(26);
+    for (let j = 0; j < k; j++) {
+      const d = x % 3;
+      x = Math.floor(x / 3);
+      const letter = codes[j];
+      counts[letter]++;
+      if (d === 1) {
+        yellow++;
+        yellowLetters.add(letter);
+      } else if (d === 0) {
+        grayLetters.add(letter);
+      }
+    }
+    let duplicate = 0;
+    for (const letter of yellowLetters) if (counts[letter] > 1) duplicate = 1;
+    for (const letter of grayLetters) if (counts[letter] > 1) duplicate = 1;
+    const load = yellow * w.yellow
+      + Math.max(0, yellowLetters.size - 1) * w.distinctYellow
+      + grayLetters.size * w.gray
+      + duplicate * w.duplicate;
+    return { load, yellow, distinctYellow: yellowLetters.size, gray: grayLetters.size, duplicate };
+  }
+
+  function accessibilitesCoups(mots, countsMap) {
+    const values = new Map();
+    let max = 0;
+    for (const m of mots) {
+      const value = Math.log10((countsMap?.get(m.w) || 0) + 1);
+      values.set(m.w, value);
+      if (value > max) max = value;
+    }
+    const out = new Map();
+    for (const m of mots) out.set(m.w, max > 0 ? 0.05 + 0.95 * values.get(m.w) / max : 0.5);
+    return out;
+  }
+
   // ---- Scan des critères alternatifs : même forme de sortie que eattTop
-  // (top, Ebest, rangRef, infoAdv…). E et R restent les valeurs EATT
-  // (barres, verdicts et Δ comparables entre critères et en coups attendus) ;
-  // le champ S porte le score du critère actif, qui pilote l'ordre.
+  // (top, Ebest, rangRef, infoAdv…). E et R restent les valeurs EATT pour
+  // les barres de référence ; le champ S porte le score du critère actif,
+  // qui pilote l'ordre, les verdicts et les deltas normalisés.
   // Ordre de classement : coups GARANTIS d'abord (maxLose ≤ essais restants,
   // cf. étage garantie du banc), puis score du critère croissant, puis rang
   // de fréquence — le top 1 est le coup que la stratégie jouerait.
@@ -719,6 +800,7 @@
     const base = crit.replace(/-(freq|tie)$/, '');
     const variante = crit !== base ? crit.slice(base.length + 1) : null;
     const findCrit = base !== 'quad-proba';
+    const humanCrit = base === 'human-eatt' || base === 'human-quad';
     let F = null, fsum = 1, ordre = null;
     if (findCrit) {
       if (!modeleTrigrammes() || !remaining.length) return null;
@@ -729,6 +811,11 @@
         ordre = remaining.map((_, i) => i);
         ordre.sort((a, b) => (F.get(remaining[b].w) || 0) - (F.get(remaining[a].w) || 0));
       }
+    }
+    let belief = null, access = null;
+    if (humanCrit) {
+      belief = croyanceHumaine(remaining, { F, fsum }, HUMAN_DEFAUTS.topK);
+      access = accessibilitesCoups(W, freqVal);
     }
     const p = base === 'find-quad1' ? 1 : 2;
     const fRank = (x) => (x <= 1 ? 1 : 1 + Math.log2(x) / EATT_BITS);
@@ -741,7 +828,14 @@
     for (const m of W) {
       cnt.fill(0); P.fill(0); masse.fill(0); rankSum.fill(0); rankCnt.fill(0);
       const mCodes = m.codes;
-      if (base === 'find-rank') {
+      if (humanCrit) {
+        for (const i of belief.order) {
+          const code = feedbackCode(mCodes, remaining[i].codes, k);
+          cnt[code]++;
+          masse[code] += belief.h[i];
+          rankSum[code] += belief.h[i] * belief.ranks[i];
+        }
+      } else if (base === 'find-rank') {
         for (const i of ordre) {
           const s = remaining[i];
           const code = feedbackCode(mCodes, s.codes, k);
@@ -758,7 +852,24 @@
         }
       }
       let S = 0, maxLose = 0;
-      if (base === 'find-rank') {
+      if (humanCrit) {
+        const quadHuman = base === 'human-quad';
+        S = quadHuman ? 0 : 1;
+        let winMass = 0;
+        for (let c = 0; c < nClasses; c++) {
+          const n = cnt[c];
+          if (!n) continue;
+          if (c === toutVert) { winMass = masse[c]; continue; }
+          const h = masse[c];
+          const rank = h > 0 ? rankSum[c] / h : 1;
+          const load = analyseFeedbackHumain(mCodes, c, k).load;
+          const factor = 1 + HUMAN_DEFAUTS.load * load;
+          if (quadHuman) S += h * h * factor;
+          else S += h * fRank(rank) * factor;
+          if (n > maxLose) maxLose = n;
+        }
+        if (!quadHuman) S -= HUMAN_DEFAUTS.guess * winMass * (access.get(m.w) || 0);
+      } else if (base === 'find-rank') {
         S = 1;
         for (let c = 0; c < nClasses; c++) {
           const n = cnt[c];
@@ -809,7 +920,8 @@
       // pénalité additive bornée (-tie). Sans données de fréquence, ratio = 1
       // → identique au critère de base.
       let Sfin = S;
-      if (variante === 'freq') Sfin = S * (1 + FIND_FREQ_BETA * (1 - ratio));
+      if (humanCrit && rangBest !== Infinity) Sfin = S * (1 + biais * (1 - ratio));
+      else if (variante === 'freq') Sfin = S * (1 + FIND_FREQ_BETA * (1 - ratio));
       const R = Eaj - (cand && coup > 0 ? BONUS_CAND : 0);
       const garanti = maxLose <= attemptsLeft - 1;
       scores.push({ mot: m, S: Sfin, E, R, maxLose, cand, garanti });
@@ -2738,6 +2850,38 @@
     return rem;
   }
 
+  function critQuadratique(crit) {
+    return crit.includes('quad') && !crit.includes('rank');
+  }
+
+  function scoreActifBrut(scan, item) {
+    return scan.crit === 'eatt' ? item.R : item.S;
+  }
+
+  function meilleurScoreActif(scan) {
+    return scan.crit === 'eatt' ? scan.Ebest : scan.Sbest;
+  }
+
+  function echelleActif(scan) {
+    if (!critQuadratique(scan.crit)) return 1;
+    return Math.max(1e-9, Math.abs(meilleurScoreActif(scan) || 0));
+  }
+
+  function deltaActif(scan, item) {
+    const best = meilleurScoreActif(scan);
+    const raw = scoreActifBrut(scan, item);
+    if (!Number.isFinite(best) || !Number.isFinite(raw)) return 0;
+    return Math.max(0, (raw - best) / echelleActif(scan));
+  }
+
+  function avanceActive(scan) {
+    if (scan.top.length < 2) return Infinity;
+    const best = meilleurScoreActif(scan);
+    const second = scoreActifBrut(scan, scan.top[1]);
+    if (!Number.isFinite(best) || !Number.isFinite(second)) return Infinity;
+    return Math.max(0, (second - best) / echelleActif(scan));
+  }
+
   async function analyserCoup(i, partie, maj) {
     const cle = i;
     const cache = partie.analyses;
@@ -2767,11 +2911,12 @@
     // Gagné = le mot joué EST la solution (et non « dernier essai ») : en duel
     // une manche peut être PERDUE, le dernier essai n'est alors pas gagnant.
     const gagne = motJoue === partie.solution;
-    // VERDICT : EPS (0.03) partout — un coup dans les 3 % du meilleur EST un
-    // meilleur coup, à l'ouverture comme ensuite. C'est le RANG qui reste
-    // strict à l'ouverture (fait dans eattTop), pas la cote.
-    const estMeilleur = joue.R <= scan.Ebest + EPS || scan.bestMot === motJoue;
-    const delta = Math.max(0, joue.R - scan.Ebest);
+    // VERDICT : le delta est exprimé dans l'échelle normalisée du critère
+    // actif. EPS reste le seuil d'équivalence ; le rang strict de l'ouverture
+    // est celui du tableau trié, pas une cote EATT.
+    const joueCrit = scan.infoRef || (scan.crit === 'eatt' ? joue : null);
+    const delta = joueCrit ? deltaActif(scan, joueCrit) : 0;
+    const estMeilleur = joueCrit ? (delta <= EPS || scan.bestMot === motJoue) : scan.bestMot === motJoue;
     const nbCandidats = remaining.length;
     const coupsApres = MAX_ATTEMPTS - i - 1;
     // La victoire n'est plus garantie : le coup brise une ligne gagnante qui
@@ -2779,8 +2924,8 @@
     // gaffe « réelle », comme aux échecs. À l'ouverture, AUCUN coup ne garantit
     // encore la victoire (classes géantes) → pas de gaffe possible.
     const perdGagne = !gagne && joue.maxLose > coupsApres && scan.maxLoseBest <= coupsApres;
-    // Avance du meilleur sur son dauphin (échelle de classement R).
-    const avance = scan.top.length >= 2 ? Math.max(0, scan.top[1].R - scan.top[0].R) : Infinity;
+    // Avance normalisée du meilleur sur son dauphin dans le critère actif.
+    const avance = avanceActive(scan);
     // Brillant = génie d'INFORMATION (avance écrasante sur le dauphin), pas la
     // chance de tomber sur le bon mot : un coup gagnant n'est jamais brillant
     // par lui-même (l'écran affiche déjà « coup gagnant 🎯 »). AUCUN critère
@@ -2807,16 +2952,16 @@
     // nettement au classement. Sinon, au pire imprécision.
     if (perdGagne && !estMeilleur && !forcer && !manque && !gagne && delta >= SEUIL_CORRECT) verdict = GAFFE;
     const alternatives = scan.top.map((t, iTop) => {
-      const estBest = t.R <= scan.Ebest + EPS;
+      const dT = deltaActif(scan, t);
+      const estBest = dT <= EPS || t.mot.w === scan.bestMot;
       const br = estBest && nbCandidats >= 2
-        && (scan.top.length >= 2 ? (t.R <= scan.top[0].R + EPS && avance >= SEUIL_BRILLANT) : true);
+        && (scan.top.length >= 2 ? (dT <= EPS && avance >= SEUIL_BRILLANT) : true);
       const perd = t.maxLose > coupsApres;
       let v;
       if (forcer && t.mot.w === motJoue) v = FORCE;
       else if (t.mot.w === motJoue && gagne) v = GAGNANT;
       else {
         const perdT = t.maxLose > coupsApres && scan.maxLoseBest <= coupsApres;
-        const dT = Math.max(0, t.R - scan.Ebest);
         v = verdictDe(estBest, dT, br);
         if (perdT && !estBest && dT >= SEUIL_CORRECT) v = GAFFE;
         else if (v.cls === 'gaffe') v = IMPR;
@@ -2825,6 +2970,8 @@
         mot: t.mot.w,
         E: t.E,
         R: t.R,
+        S: t.S,
+        delta: dT,
         rang: iTop + 1,
         ere: t.gainERE !== undefined ? t.gainERE : ereGainMot(t.mot.w, remaining, partie.k),
         cand: t.cand,
@@ -2833,7 +2980,7 @@
       };
     });
     const idxJoue = alternatives.findIndex(a => a.joue);
-    if (idxJoue > 0 && alternatives[idxJoue].R <= scan.Ebest + EPS) {
+    if (idxJoue > 0 && alternatives[idxJoue].delta <= EPS) {
       alternatives.unshift(...alternatives.splice(idxJoue, 1));
     }
     // Classement du coup adverse sur le classement pur (même pipeline que le
@@ -2844,12 +2991,12 @@
       const solo = info ? null : eDuMot(motAdv, remaining, partie.k, i);
       const Eadv = info ? info.E : solo.E;
       const Radv = info ? info.R : solo.R;
-      const dAdv = Math.max(0, Radv - scan.Ebest);
+      const dAdv = info ? deltaActif(scan, info) : Math.max(0, Radv - scan.Ebest);
       advCoup = {
         mot: motAdv, E: Eadv,
         rang: info ? scan.rangAdv : null,
         cand: info ? info.cand : !!solo.candidat,
-        verdict: (info && info.R <= scan.Ebest + EPS)
+        verdict: (info && dAdv <= EPS)
           ? { glyph: '\u2605', label: 'Meilleur coup', cls: 'meilleur' }
           : verdictDe(false, dAdv, false),
       };
@@ -2991,7 +3138,7 @@
       <div class="ts-sug${j === 0 ? ' top' : ''}">
         <span class="ts-sug-r">${j + 1}</span>
         <span class="ts-sug-w">${t.mot.w}</span>
-        <span class="ts-sug-e">E ${t.E.toFixed(2)}</span>
+        <span class="ts-sug-e" title="${scan.critLabel}">E ${t.E.toFixed(2)}${scan.crit !== 'eatt' && t.S != null ? ` · S ${fmtScoreCrit(t.S)}` : ''}</span>
         ${pastilleCand(t.cand)}
       </div>`).join('');
     statut.textContent = `${remaining.length} candidat(s) · ${scan.critLabel} · coup ${essais.length + 1}/${MAX_ATTEMPTS}${essais.length ? '' : ' · ouverture'}`;
@@ -4617,7 +4764,8 @@
   // Hook de debug/test (comme __TS_DEBUG du solveur) : permet de piloter le
   // moteur depuis la console ou depuis un harnais Node.
   window.__TR_DEBUG = {
-    eattTop, eDuMot, feedbackCode, poolPour, remainingAvant, analyserCoup, bitsEREAvant, avancerBot,
+    eattTop, eDuMot, criteriumTop, scanCriterium, defCriterium, feedbackCode, poolPour, remainingAvant, analyserCoup, bitsEREAvant, avancerBot,
+    croyanceHumaine, analyseFeedbackHumain, accessibilitesCoups, deltaActif, avanceActive,
     etatERE, gainERE, ereGainMot, surveiller, revuesList: () => revues,
     aFreq: (w) => (freq ? freq.has(w) : false),
     precisionCoup,
@@ -4626,10 +4774,17 @@
     estPlateauJoueur, lireAdvDirect, victoireExpliciteDuel, signauxFin, relit,
     criblerEcran, lireRecapXYZ,
     lireGrilleDuel, motVertAdversaire, trouverSolutionDOM, choisirPlateauJoueur, lireGrillePlateau, completerTampon,
-    injecter(mots, sols, frq) {
+    injecter(mots, sols, frq, frqVal) {
       dico = mots.map(w => ({ w, codes: Uint8Array.from(w, c => c.charCodeAt(0) - 97) }));
       solutionsSet = new Set(sols);
       freq = frq || null;
+      freqVal = frqVal || null;
+      chargementPromesse = Promise.resolve();
+      dicoSetCache = null;
+      poolCache.clear();
+      FSTAT_CACHE.clear();
+      TRI = null;
+      TRI_TOTAL = 0;
     },
   };
 

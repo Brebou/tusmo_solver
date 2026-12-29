@@ -124,6 +124,7 @@ Tests du noyau :
 ```bash
 node tools/test_humain.mjs
 node tools/test_reviewer_humain.mjs
+node tools/test_suggestor_humain.mjs
 ```
 
 Comparaison sur un échantillon de tirages collectés :
@@ -217,5 +218,7 @@ Pour chaque moteur :
 - les verdicts et le delta suivent le même score actif ;
 - les deltas quadratiques sont normalisés par le meilleur score pour rester lisibles avec les seuils existants ;
 - E, ERE et les barres EATT restent affichés comme référence bot.
+
+Le suggestor expose les mêmes deux moteurs dans sa version `0.2.0-suggestor`. Son panneau live affiche l'EATT et, pour les critères alternatifs, le score `S` du moteur actif à côté de chaque suggestion.
 
 Le reviewer de production `tusmo_reviewer.user.js` n'est pas modifié.
