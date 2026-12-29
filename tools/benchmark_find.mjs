@@ -32,7 +32,7 @@ const MAX_ATTEMPTS = 6;
 // ==================== CLI ====================
 
 function parseArgs(argv) {
-  const args = { list: 'coeur', solList: null, n: 200, algos: 'openers1-eatt,quad-proba,find-rank,find-quad,find-quad1', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, stride: 1, out: null, bits: 12, freq: true, freqBias: null, biasOpen: 0.01, biasMid: 0.032, priorAlpha: 0.3, priorMix: 0.965, openers: null, warmup: 10, trace: false, findAf: DEFAUTS.af, findAw: DEFAUTS.aw, findProd: DEFAUTS.prod, findKc: DEFAUTS.kc, findCompMax: DEFAUTS.compMax, findBits: null };
+  const args = { list: 'coeur', solList: null, n: 200, algos: 'openers1-eatt,quad-proba,find-rank,find-quad,find-quad1', seed: 42, maxPairs: 3000000, k: null, letter: null, solutions: null, stride: 1, out: null, bits: 12, freq: true, freqBias: null, biasOpen: 0.01, biasMid: 0.032, priorAlpha: 0.3, priorMix: 0.965, openers: null, warmup: 10, trace: false, findAf: DEFAUTS.af, findAw: DEFAUTS.aw, findProd: DEFAUTS.prod, findKc: DEFAUTS.kc, findCompMax: DEFAUTS.compMax, findBits: null, findFreqBeta: 0.1, findTieW: 0.05, tablesDir: null };
   for (let i = 2; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === '--list') args.list = argv[++i];
@@ -51,6 +51,7 @@ function parseArgs(argv) {
     else if (flag === '--freq-bias') args.freqBias = parseFloat(argv[++i]);
     else if (flag === '--bias-open') args.biasOpen = parseFloat(argv[++i]);
     else if (flag === '--bias-mid') args.biasMid = parseFloat(argv[++i]);
+    else if (flag === '--ply2-first-only') args.ply2FirstOnly = true;
     else if (flag === '--prior-alpha') args.priorAlpha = parseFloat(argv[++i]);
     else if (flag === '--prior-mix') args.priorMix = parseFloat(argv[++i]);
     else if (flag === '--openers') args.openers = argv[++i];
@@ -62,6 +63,9 @@ function parseArgs(argv) {
     else if (flag === '--find-kc') args.findKc = parseFloat(argv[++i]);
     else if (flag === '--find-comp-max') args.findCompMax = parseInt(argv[++i], 10);
     else if (flag === '--find-bits') args.findBits = parseFloat(argv[++i]); // bits du surrogate f(rank) (défaut : bits)
+    else if (flag === '--find-freq-beta') args.findFreqBeta = parseFloat(argv[++i]);
+    else if (flag === '--find-tie-w') args.findTieW = parseFloat(argv[++i]);
+    else if (flag === '--tables-dir') args.tablesDir = argv[++i];
     else { console.error(`Option inconnue : ${flag}`); process.exit(1); }
   }
   if (args.solList === null) args.solList = args.list === 'coeur' ? 'coeur-sol' : (args.list === 'etendu' ? 'etendu-sol' : 'none');
@@ -98,13 +102,16 @@ function chargerFreq() {
 // ==================== FEEDBACK (oracle, identique au serveur) ====================
 
 const scratch = new Int32Array(26);
+const touches = new Int32Array(16); // lettres incrémentées dans scratch (≤ k distinctes)
 
 function feedbackCode(g, s, k) {
-  scratch.fill(0);
-  let code = 0, pow = 1;
+  // Mêmes codes que la définition de référence ; seul le nettoyage change :
+  // on remet à zéro les cases touchées (≤ k) au lieu de fill(26) par paire —
+  // l'invariant « scratch tout nul entre deux appels » est préservé.
+  let code = 0, pow = 1, nT = 0;
   for (let i = 0; i < k; i++) {
     if (g[i] === s[i]) code += 2 * pow;
-    else scratch[s[i]]++;
+    else { const c = s[i]; if (scratch[c] === 0) touches[nT++] = c; scratch[c]++; }
     pow *= 3;
   }
   pow = 1;
@@ -112,6 +119,7 @@ function feedbackCode(g, s, k) {
     if (g[i] !== s[i] && scratch[g[i]] > 0) { scratch[g[i]]--; code += pow; }
     pow *= 3;
   }
+  for (let x = 0; x < nT; x++) scratch[touches[x]] = 0;
   return code;
 }
 
@@ -122,6 +130,32 @@ function filtre(remaining, guess, code, k) {
     if (feedbackCode(g, item.codes, k) === code) out.push(item);
   }
   return out;
+}
+
+// ==================== MATRICE DE CODES PARTAGÉE (speed-up) ====================
+// Le code de feedback (guess, candidat) ne dépend que du (k, lettre) : il est
+// calculé UNE fois par pool (WeakMap sur l'array du pool, construit
+// paresseusement à la première décision de la clé) puis LU par les boucles
+// internes des critères. Résultats identiques au bit près (mêmes entiers).
+// Les états restreints (pool = remaining ≤ essais) produisent des
+// micro-matrices triviales. Coût mémoire ≈ Σ 2·P² ≈ 350 Mo pour le coeur.
+const matCache = new WeakMap();
+
+function matriceDe(pool) {
+  let c = matCache.get(pool);
+  if (!c) {
+    const P = pool.length;
+    const idx = new Map();
+    for (let i = 0; i < P; i++) idx.set(pool[i], i);
+    const mat = new Uint16Array(P * P); // 3^9 − 1 = 19683 > 255 : Uint8 débordait
+    for (let a = 0; a < P; a++) {
+      const gC = pool[a].codes, base = a * P, kk = pool[a].w.length;
+      for (let b = 0; b < P; b++) mat[base + b] = feedbackCode(gC, pool[b].codes, kk);
+    }
+    c = { idx, mat, P };
+    matCache.set(pool, c);
+  }
+  return c;
 }
 
 // ==================== SCORING DE BASE (portage benchmark.mjs) ====================
@@ -226,17 +260,26 @@ function eattWord(pool, remaining, k, maxPairs, bits, freq, attemptsLeft = 99, c
   let bestSafe = null, bestSafeE = Infinity, bestSafeRank = Infinity;
   let bestScindeur = null, bestScindeurLose = Infinity, bestScindeurE = Infinity, bestScindeurRank = Infinity;
   const EPS = 0.01;
+  const { idx, mat, P: PL } = matriceDe(pool);
+  const ridx = new Int32Array(N);
+  for (let i = 0; i < N; i++) ridx[i] = idx.get(remaining[i]);
+  const vus = [];
   for (const m of W) {
-    classes.fill(0);
-    const mCodes = m.codes;
+    const rowBase = idx.get(m) * PL;
+    vus.length = 0;
     let E = 1, maxLose = 0;
-    for (const s of remaining) classes[feedbackCode(mCodes, s.codes, k)]++;
-    for (let c = 0; c < nClasses; c++) {
-      const cnt = classes[c];
-      if (!cnt) continue;
-      E += (cnt * invN) * f(cnt);
-      if (c !== toutVert && cnt > maxLose) maxLose = cnt;
+    for (let i = 0; i < N; i++) {
+      const code = mat[rowBase + ridx[i]];
+      if (classes[code] === 0) vus.push(code);
+      classes[code]++;
     }
+    vus.sort((a, b) => a - b);
+    for (let x = 0; x < vus.length; x++) {
+      const cnt = classes[vus[x]];
+      E += (cnt * invN) * f(cnt);
+      if (vus[x] !== toutVert && cnt > maxLose) maxLose = cnt;
+    }
+    for (let x = 0; x < vus.length; x++) classes[vus[x]] = 0;
     if (candBonus && candidats.has(m.w)) E -= invN;
     const garanti = !garantie || maxLose <= attemptsLeft - 1;
     const rank = freq ? (freq.get(m.w) ?? 1000000) : 0;
@@ -313,35 +356,45 @@ function quadWord(pool, remaining, k, maxPairs, freq, attemptsLeft = 99, cfg = {
   }
   const EPSREL = 0.005;
   const epsDe = s => Math.max(1e-12, EPSREL * Math.abs(s));
+  const { idx, mat, P: PL } = matriceDe(pool);
+  const ridx = new Int32Array(N);
+  for (let i = 0; i < N; i++) ridx[i] = idx.get(remaining[i]);
+  const vus = [];
   for (const m of W) {
-    classes.fill(0);
-    const mCodes = m.codes;
+    const rowBase = idx.get(m) * PL;
+    vus.length = 0;
     let S, maxLose = 0;
     if (pi) {
-      const P = probaP;
-      P.fill(0);
-      for (let i = 0; i < remaining.length; i++) {
-        const code = feedbackCode(mCodes, remaining[i].codes, k);
+      for (let i = 0; i < N; i++) {
+        const code = mat[rowBase + ridx[i]];
+        if (classes[code] === 0) vus.push(code);
         classes[code]++;
-        P[code] += pi[i];
+        probaP[code] += pi[i];
       }
+      vus.sort((a, b) => a - b);
       S = 0;
-      for (let c = 0; c < nClasses; c++) {
-        const cnt = classes[c];
-        if (!cnt || c === toutVert) continue;
-        S += P[c] * P[c];
+      for (let x = 0; x < vus.length; x++) {
+        const c = vus[x], cnt = classes[c];
+        if (c === toutVert) continue;
+        S += probaP[c] * probaP[c];
         if (cnt > maxLose) maxLose = cnt;
       }
+      for (let x = 0; x < vus.length; x++) { classes[vus[x]] = 0; probaP[vus[x]] = 0; }
     } else {
-      for (const s of remaining) classes[feedbackCode(mCodes, s.codes, k)]++;
+      for (let i = 0; i < N; i++) {
+        const code = mat[rowBase + ridx[i]];
+        if (classes[code] === 0) vus.push(code);
+        classes[code]++;
+      }
+      vus.sort((a, b) => a - b);
       let Q = 0;
-      for (let c = 0; c < nClasses; c++) {
-        const cnt = classes[c];
-        if (!cnt || c === toutVert) continue;
-        Q += cnt * cnt;
+      for (let x = 0; x < vus.length; x++) {
+        const c = vus[x], cnt = classes[c];
+        if (c !== toutVert) Q += cnt * cnt;
         if (cnt > maxLose) maxLose = cnt;
       }
       S = Q / (N * N);
+      for (let x = 0; x < vus.length; x++) classes[vus[x]] = 0;
     }
     const garanti = !garantie || maxLose <= attemptsLeft - 1;
     const rank = freq ? (freq.get(m.w) ?? 1000000) : 0;
@@ -377,6 +430,168 @@ function quadGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, cfg) {
     return quadWord(remaining, remaining, k, maxPairs, freq, attemptsLeft, cfg);
   }
   return quadWord(pool, remaining, k, maxPairs, freq, attemptsLeft, cfg);
+}
+
+// ==================== QUAD-PROBA 2-PLY (prototype) ====================
+
+// Deux niveaux du critère quad-proba. Le score 1-ply d'un guess g est
+// S(g) = Σ_c P_c² (masse de prior résiduelle après g). Le 2-ply remplace, pour
+// les grosses classes, la masse P_c² par la masse RÉALISABLE après le meilleur
+// deuxième guess h dans c : min_h Σ_d P_d²(h) (Bellman d'un niveau, même
+// fonctionnelle). Un guess est donc jugé sur ce qui RESTERA après le coup
+// suivant optimal, pas sur ce qui reste immédiatement. Coût maîtrisé : seuls
+// les ply2Top meilleurs guess 1-ply sont évalués en profondeur, seules les
+// ply2Classes classes les plus massives (n ≥ 3) sont raffinées, et h est
+// cherché parmi les ply2Guesses meilleurs 1-ply + ply2Membres membres de la
+// classe. Sans prior (π absent) : repli sur quadWord.
+function quad2plyWord(pool, remaining, k, maxPairs, freq, attemptsLeft = 99, cfg = {}) {
+  if (!remaining.length) return null;
+  if (remaining.length <= 3) return quadWord(pool, remaining, k, maxPairs, freq, attemptsLeft, cfg);
+  if (cfg.ply2FirstOnly && attemptsLeft !== 6) return quadWord(pool, remaining, k, maxPairs, freq, attemptsLeft, cfg);
+  const garantie = cfg.guarantee !== false;
+  const priorAlpha = cfg.priorAlpha ?? 0.3;
+  const priorMix = cfg.priorMix ?? 0.965;
+  const countsMap = cfg.countsMap;
+  const TOPK = cfg.ply2Top ?? 25;
+  const NCLSMAX = cfg.ply2Classes ?? 6;
+  const NH = cfg.ply2Guesses ?? 25;
+  const NMEM = cfg.ply2Membres ?? 15;
+  const W = prefiltrer(pool, remaining, k, maxPairs);
+  const nClasses = 3 ** k;
+  const classes = new Int32Array(nClasses);
+  const probaP = new Float64Array(nClasses);
+  const toutVert = nClasses - 1;
+  const N = remaining.length;
+  const biais = biaisDeFreq(attemptsLeft, N);
+  let rangBest = Infinity;
+  if (freq && biais > 0) {
+    for (const s of remaining) {
+      const r = freq.get(s.w);
+      if (r !== undefined && r < rangBest) rangBest = r;
+    }
+  }
+  let somme = 0;
+  for (const s of remaining) somme += poidsPrior(countsMap, s.w, priorAlpha);
+  if (!(somme > 0)) return quadWord(pool, remaining, k, maxPairs, freq, attemptsLeft, cfg);
+  const pi = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    const w = poidsPrior(countsMap, remaining[i].w, priorAlpha);
+    pi[i] = (1 - priorMix) / N + priorMix * (w / somme);
+  }
+  const EPSREL = 0.005;
+  const epsDe = s => Math.max(1e-12, EPSREL * Math.abs(s));
+  const { idx, mat, P: PL } = matriceDe(pool);
+  const ridx = new Int32Array(N);
+  for (let i = 0; i < N; i++) ridx[i] = idx.get(remaining[i]);
+
+  // Passe 1 : score 1-ply (Σ P_c²) de tous les rows préfiltrés, top-K gardé.
+  const scores = [];
+  const vus = [];
+  for (let r = 0; r < W.length; r++) {
+    const m = W[r];
+    const rowBase = idx.get(m) * PL;
+    vus.length = 0;
+    let S = 0, maxLose = 0;
+    for (let i = 0; i < N; i++) {
+      const code = mat[rowBase + ridx[i]];
+      if (classes[code] === 0) vus.push(code);
+      classes[code]++;
+      probaP[code] += pi[i];
+    }
+    vus.sort((a, b) => a - b);
+    for (let x = 0; x < vus.length; x++) {
+      const c = vus[x];
+      if (c === toutVert) continue;
+      S += probaP[c] * probaP[c];
+      if (classes[c] > maxLose) maxLose = classes[c];
+    }
+    for (let x = 0; x < vus.length; x++) { classes[vus[x]] = 0; probaP[vus[x]] = 0; }
+    scores.push({ r, m, S, maxLose });
+  }
+  scores.sort((a, b) => a.S - b.S);
+  const top = scores.slice(0, TOPK);
+  const hRows = top.map(t => t.r).slice(0, NH);
+
+  // Passe 2 : pour chaque guess du top-K, masse résiduelle après le meilleur
+  // 2e guess dans chaque classe massive.
+  const Pbuf = new Float64Array(nClasses);
+  const touched = [];
+  const evalues = [];
+  for (const t of top) {
+    const rowG = idx.get(t.m) * PL;
+    const cls = new Map();
+    for (let i = 0; i < N; i++) {
+      const code = mat[rowG + ridx[i]];
+      if (code === toutVert) continue;
+      let c = cls.get(code);
+      if (!c) { c = { P: 0, mem: [] }; cls.set(code, c); }
+      c.P += pi[i];
+      c.mem.push(i);
+    }
+    const grosses = [...cls.values()].filter(c => c.mem.length >= 3).sort((a, b) => b.P - a.P).slice(0, NCLSMAX);
+    let A = 0;
+    for (const c of cls.values()) {
+      if (c.mem.length < 3 || grosses.indexOf(c) === -1) { A += c.P * c.P; continue; }
+      let best = Infinity;
+      const nH = hRows.length + Math.min(NMEM, c.mem.length);
+      for (let hi = 0; hi < nH; hi++) {
+        const rowH = hi < hRows.length ? idx.get(W[hRows[hi]]) * PL : ridx[c.mem[hi - hRows.length]] * PL;
+        touched.length = 0;
+        let sum = 0;
+        for (const i of c.mem) {
+          const code = mat[rowH + ridx[i]];
+          if (Pbuf[code] === 0) touched.push(code);
+          Pbuf[code] += pi[i];
+        }
+        for (const code of touched) {
+          if (code !== toutVert) sum += Pbuf[code] * Pbuf[code];
+          Pbuf[code] = 0;
+        }
+        if (sum < best) best = sum;
+      }
+      A += best;
+    }
+    const rank = freq ? (freq.get(t.m.w) ?? 1000000) : 0;
+    let Aaj = A;
+    if (rangBest !== Infinity) {
+      const ratio = rank <= rangBest ? 1 : rangBest / rank;
+      Aaj = A * (1 + biais * (1 - ratio));
+    }
+    evalues.push({ m: t.m, A: Aaj, maxLose: t.maxLose, rank });
+  }
+
+  let best = null, bestS = Infinity, bestRank = Infinity, bestLose = 0;
+  let bestSafe = null, bestSafeS = Infinity, bestSafeRank = Infinity;
+  let bestScindeur = null, bestScindeurLose = Infinity, bestScindeurS = Infinity, bestScindeurRank = Infinity;
+  for (const e of evalues) {
+    const garanti = !garantie || e.maxLose <= attemptsLeft - 1;
+    if (garanti) {
+      if (bestSafe === null || e.A < bestSafeS - epsDe(bestSafeS)) {
+        bestSafeS = e.A; bestSafeRank = e.rank; bestSafe = e.m;
+      } else if (e.A < bestSafeS + epsDe(bestSafeS) && e.rank < bestSafeRank) {
+        bestSafeS = Math.min(bestSafeS, e.A); bestSafeRank = e.rank; bestSafe = e.m;
+      }
+    }
+    if (e.maxLose < bestScindeurLose || (e.maxLose === bestScindeurLose && (e.A < bestScindeurS - epsDe(bestScindeurS) || (e.A < bestScindeurS + epsDe(bestScindeurS) && e.rank < bestScindeurRank)))) {
+      bestScindeurLose = e.maxLose; bestScindeurS = e.A; bestScindeurRank = e.rank; bestScindeur = e.m;
+    }
+    if (best === null || e.A < bestS - epsDe(bestS)) {
+      bestS = e.A; bestRank = e.rank; best = e.m; bestLose = e.maxLose;
+    } else if (e.A < bestS + epsDe(bestS) && e.rank < bestRank) {
+      bestS = Math.min(bestS, e.A); bestRank = e.rank; best = e.m; bestLose = e.maxLose;
+    }
+  }
+  if (garantie && bestSafe !== null) return bestSafe;
+  if (bestLose >= remaining.length - 1 && bestScindeur !== null && bestScindeurLose < bestLose) return bestScindeur;
+  return best;
+}
+
+function quad2plyGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, cfg) {
+  if (remaining.length <= attemptsLeft) {
+    if (remaining.length === 1) return remaining[0];
+    return quad2plyWord(remaining, remaining, k, maxPairs, freq, attemptsLeft, cfg);
+  }
+  return quad2plyWord(pool, remaining, k, maxPairs, freq, attemptsLeft, cfg);
 }
 
 // ==================== CRITÈRES TROUVABILITÉ (la méthode F) ====================
@@ -422,9 +637,13 @@ function findRankWord(pool, remaining, k, maxPairs, findBits, freq, attemptsLeft
   const P = new Float64Array(nClasses);
   const rankSum = new Float64Array(nClasses);
   const rankCnt = new Int32Array(nClasses);
-  const biais = biaisDeFreq(attemptsLeft, N);
+  // Variantes fréquence (cf. UI bêta) : -freq remplace le petit biais par
+  // β = findFreqBeta sur le score brut ; -tie garde le score BRUT (pas de
+  // biais) et décide à la fenêtre parmi les coups garantis.
+  const variante = cfg.variante || null;
+  const biais = variante ? 0 : biaisDeFreq(attemptsLeft, N);
   let rangBest = Infinity;
-  if (freq && biais > 0) {
+  if (freq && (biais > 0 || variante === 'freq')) {
     for (const s of remaining) {
       const r = freq.get(s.w);
       if (r !== undefined && r < rangBest) rangBest = r;
@@ -432,27 +651,35 @@ function findRankWord(pool, remaining, k, maxPairs, findBits, freq, attemptsLeft
   }
   const f = (x) => (x <= 1 ? 1 : 1 + Math.log2(x) / findBits);
   const EPS = 0.01;
+  // Variante -tie : coups garantis collectés (score BRUT), fenêtre stricte
+  // min + findTieW appliquée après la boucle, le rang décide dedans.
+  const fenList = variante === 'tie' && garantie ? [] : null;
   let best = null, bestE = Infinity, bestRank = Infinity;
   let bestSafe = null, bestSafeE = Infinity, bestSafeRank = Infinity;
   let bestScindeur = null, bestScindeurLose = Infinity, bestScindeurE = Infinity, bestScindeurRank = Infinity;
+  const { idx, mat, P: PL } = matriceDe(pool);
+  const ridx = new Int32Array(N);
+  for (let i = 0; i < N; i++) ridx[i] = idx.get(remaining[i]);
+  const vus = [];
   for (const m of W) {
-    cnt.fill(0); P.fill(0); rankSum.fill(0); rankCnt.fill(0);
-    const mCodes = m.codes;
+    const rowBase = idx.get(m) * PL;
+    vus.length = 0;
     for (const i of ordre) {
-      const s = remaining[i];
-      const code = feedbackCode(mCodes, s.codes, k);
+      const code = mat[rowBase + ridx[i]];
+      if (cnt[code] === 0) vus.push(code);
       rankCnt[code]++;
       rankSum[code] += rankCnt[code];
       cnt[code]++;
       P[code] += pi[i];
     }
+    vus.sort((a, b) => a - b);
     let E = 1, maxLose = 0;
-    for (let c = 0; c < nClasses; c++) {
-      const n = cnt[c];
-      if (!n) continue;
+    for (let x = 0; x < vus.length; x++) {
+      const c = vus[x], n = cnt[c];
       E += P[c] * f(rankSum[c] / n);
       if (c !== toutVert && n > maxLose) maxLose = n;
     }
+    for (let x = 0; x < vus.length; x++) { const c = vus[x]; cnt[c] = 0; P[c] = 0; rankSum[c] = 0; rankCnt[c] = 0; }
     // Bonus victoire immédiate : la CROYANCE du modèle humain (P_F(m)) — il
     // tente d'abord ce qui lui vient à l'esprit, pas ce qui est objectivement
     // probable.
@@ -462,8 +689,9 @@ function findRankWord(pool, remaining, k, maxPairs, findBits, freq, attemptsLeft
     let Eaj = E;
     if (rangBest !== Infinity) {
       const ratio = rank <= rangBest ? 1 : rangBest / rank;
-      Eaj = E * (1 + biais * (1 - ratio));
+      Eaj = E * (1 + (variante === 'freq' ? cfg.findFreqBeta : biais) * (1 - ratio));
     }
+    if (fenList && garanti) fenList.push({ m, E: Eaj, rank });
     if (garanti) {
       if (bestSafe === null || Eaj < bestSafeE - EPS) {
         bestSafeE = Eaj; bestSafeRank = rank; bestSafe = m;
@@ -479,6 +707,14 @@ function findRankWord(pool, remaining, k, maxPairs, findBits, freq, attemptsLeft
     } else if (Eaj < bestE + EPS && rank < bestRank) {
       bestE = Math.min(bestE, Eaj); bestRank = rank; best = m;
     }
+  }
+  if (fenList && fenList.length) {
+    let minRaw = Infinity;
+    for (const g of fenList) if (g.E < minRaw) minRaw = g.E;
+    const fenetre = minRaw + cfg.findTieW;
+    let fenPick = null, fenRank = Infinity;
+    for (const g of fenList) if (g.E <= fenetre && g.rank < fenRank) { fenRank = g.rank; fenPick = g.m; }
+    if (fenPick) return fenPick;
   }
   if (garantie && bestSafe !== null) return bestSafe;
   if (garantie && bestScindeur !== null) return bestScindeur;
@@ -510,9 +746,13 @@ function findQuadWord(pool, remaining, k, maxPairs, freq, attemptsLeft, fctx, cf
   const masse = new Float64Array(nClasses);
   const P = new Float64Array(nClasses);
   const cnt = new Int32Array(nClasses);
-  const biais = biaisDeFreq(attemptsLeft, N);
+  // Variantes fréquence (cf. UI bêta) : -freq remplace le petit biais par
+  // β = findFreqBeta sur le score brut ; -tie garde le score BRUT (pas de
+  // biais) et décide à la fenêtre parmi les coups garantis.
+  const variante = cfg.variante || null;
+  const biais = variante ? 0 : biaisDeFreq(attemptsLeft, N);
   let rangBest = Infinity;
-  if (freq && biais > 0) {
+  if (freq && (biais > 0 || variante === 'freq')) {
     for (const s of remaining) {
       const r = freq.get(s.w);
       if (r !== undefined && r < rangBest) rangBest = r;
@@ -520,36 +760,51 @@ function findQuadWord(pool, remaining, k, maxPairs, freq, attemptsLeft, fctx, cf
   }
   const EPSREL = 0.005;
   const epsDe = s => Math.max(1e-12, EPSREL * Math.abs(s));
+  // Variante -tie : coups garantis collectés (score BRUT), fenêtre stricte
+  // min + findTieW appliquée après la boucle, le rang décide dedans.
+  const fenList = variante === 'tie' && garantie ? [] : null;
   let best = null, bestS = Infinity, bestRank = Infinity, bestLose = 0;
   let bestSafe = null, bestSafeS = Infinity, bestSafeRank = Infinity;
   let bestScindeur = null, bestScindeurLose = Infinity, bestScindeurS = Infinity, bestScindeurRank = Infinity;
+  const { idx, mat, P: PL } = matriceDe(pool);
+  const ridx = new Int32Array(N);
+  const Fv = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    ridx[i] = idx.get(remaining[i]);
+    Fv[i] = F.get(remaining[i].w) || 0;
+  }
+  const vus = [];
   for (const m of W) {
-    masse.fill(0); P.fill(0); cnt.fill(0);
-    const mCodes = m.codes;
+    const rowBase = idx.get(m) * PL;
+    vus.length = 0;
     for (let i = 0; i < N; i++) {
-      const s = remaining[i];
-      const code = feedbackCode(mCodes, s.codes, k);
+      const code = mat[rowBase + ridx[i]];
+      if (cnt[code] === 0) vus.push(code);
       cnt[code]++;
       P[code] += pi[i];
-      masse[code] += (F.get(s.w) || 0);
+      masse[code] += Fv[i];
     }
+    vus.sort((a, b) => a - b);
     // P(c)·(M_c/ΣF)^p : produit de la probabilité d'atterrissage et de la
     // part de masse pensable laissée dans la classe (les deux accumulés
     // séparément — π_c·M_c ≠ Σ π_s·F_s).
     let S = 0, maxLose = 0;
-    for (let c = 0; c < nClasses; c++) {
-      if (!cnt[c] || c === toutVert) continue;
+    for (let x = 0; x < vus.length; x++) {
+      const c = vus[x];
+      if (c === toutVert) continue;
       const share = masse[c] / fsum;
       S += P[c] * (p === 2 ? share * share : share);
       if (cnt[c] > maxLose) maxLose = cnt[c];
     }
+    for (let x = 0; x < vus.length; x++) { const c = vus[x]; cnt[c] = 0; P[c] = 0; masse[c] = 0; }
     const garanti = !garantie || maxLose <= attemptsLeft - 1;
     const rank = freq ? (freq.get(m.w) ?? 1000000) : 0;
     let Saj = S;
     if (rangBest !== Infinity) {
       const ratio = rank <= rangBest ? 1 : rangBest / rank;
-      Saj = S * (1 + biais * (1 - ratio));
+      Saj = S * (1 + (variante === 'freq' ? cfg.findFreqBeta : biais) * (1 - ratio));
     }
+    if (fenList && garanti) fenList.push({ m, S: Saj, rank });
     if (garanti) {
       if (bestSafe === null || Saj < bestSafeS - epsDe(bestSafeS)) {
         bestSafeS = Saj; bestSafeRank = rank; bestSafe = m;
@@ -565,6 +820,14 @@ function findQuadWord(pool, remaining, k, maxPairs, freq, attemptsLeft, fctx, cf
     } else if (Saj < bestS + epsDe(bestS) && rank < bestRank) {
       bestS = Math.min(bestS, Saj); bestRank = rank; best = m; bestLose = maxLose;
     }
+  }
+  if (fenList && fenList.length) {
+    let minRaw = Infinity;
+    for (const g of fenList) if (g.S < minRaw) minRaw = g.S;
+    const fenetre = minRaw + cfg.findTieW;
+    let fenPick = null, fenRank = Infinity;
+    for (const g of fenList) if (g.S <= fenetre && g.rank < fenRank) { fenRank = g.rank; fenPick = g.m; }
+    if (fenPick) return fenPick;
   }
   if (garantie && bestSafe !== null) return bestSafe;
   if (bestLose >= remaining.length - 1 && bestScindeur !== null && bestScindeurLose < bestLose) return bestScindeur;
@@ -627,6 +890,10 @@ const STRATEGIES = {
     pick: ({ pool, remaining, attemptsLeft, k, maxPairs, freq, algoCfg }) =>
       quadGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, algoCfg),
   },
+  'quad-proba-2ply': {
+    pick: ({ pool, remaining, attemptsLeft, k, maxPairs, freq, algoCfg }) =>
+      quad2plyGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, algoCfg),
+  },
   'find-rank': {
     pick: ({ pool, remaining, attemptsLeft, k, maxPairs, freq, algoCfg, fctx }) =>
       findGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, fctx, { ...algoCfg, findRank: true }),
@@ -661,6 +928,8 @@ const STRATEGIES = {
 // la table, coup 2 = w2 de la classe de feedback (si précalculée), sinon
 // décision live (classes rares = peu de candidats = rapide).
 function ouvreursFindPick(crit) {
+  const base = crit.replace(/-(freq|tie)$/, '');
+  const variante = crit !== base ? crit.slice(base.length + 1) : null;
   return ({ pool, remaining, attempts, attemptsLeft, k, maxPairs, freq, algoCfg, fctx, lettre, dernierCode, table }) => {
     if (attempts.length === 0) {
       const w1 = motDeTable(table, k, lettre, pool);
@@ -671,8 +940,25 @@ function ouvreursFindPick(crit) {
       const w2 = motDeClasse(table, k, lettre, dernierCode, pool);
       if (w2) return w2;
     }
-    return findGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, fctx, { ...algoCfg, findRank: crit === 'find-rank', findPow: crit === 'find-quad1' ? 1 : 2 });
+    return findGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, fctx, { ...algoCfg, findRank: base === 'find-rank', findPow: base === 'find-quad1' ? 1 : 2, variante });
   };
+}
+
+// Variantes fréquence des critères find (mêmes hyperparamètres que l'UI bêta,
+// --find-freq-beta / --find-tie-w) : décisions live + tables d'ouvreurs
+// dédiées (data/ouvreurs_find_<base>_<variante>.json, cf. openers_find.mjs).
+for (const base of ['find-quad', 'find-quad1', 'find-rank']) {
+  for (const v of ['freq', 'tie']) {
+    const nom = `${base}-${v}`;
+    STRATEGIES[nom] = {
+      pick: ({ pool, remaining, attemptsLeft, k, maxPairs, freq, algoCfg, fctx }) =>
+        findGarantie(pool, remaining, k, attemptsLeft, maxPairs, freq, fctx, { ...algoCfg, findRank: base === 'find-rank', findPow: base === 'find-quad1' ? 1 : 2, variante: v }),
+    };
+    STRATEGIES[`openers1-${nom}`] = {
+      cfg: { openersFile: `data/ouvreurs_find_${base.slice(5)}_${v}.json` },
+      pick: ouvreursFindPick(nom),
+    };
+  }
 }
 
 // ==================== MÉTRIQUES ====================
@@ -866,13 +1152,15 @@ async function main() {
   for (const a of algoNoms) {
     const f = STRATEGIES[a].cfg && STRATEGIES[a].cfg.openersFile;
     if (!f) continue;
-    const chemin = path.resolve(RACINE, f);
+    // --tables-dir : répertoire de tables de rechange (sweeps d'hyperparamètres
+    // — chaque config a SES tables, sans toucher à data/).
+    const chemin = args.tablesDir ? path.join(RACINE, args.tablesDir, path.basename(f)) : path.resolve(RACINE, f);
     if (!fs.existsSync(chemin)) { console.error(`⚠️ Table absente : ${chemin} — ${a} retombera sur le live aux coups 1-2`); continue; }
     tablesAlgo.set(a, JSON.parse(fs.readFileSync(chemin, 'utf8')));
     console.error(`Table ${a} : ${path.basename(chemin)}`);
   }
 
-  const baseCfg = { priorAlpha: args.priorAlpha, priorMix: args.priorMix, countsMap: counts, findBits };
+  const baseCfg = { priorAlpha: args.priorAlpha, priorMix: args.priorMix, countsMap: counts, findBits, findFreqBeta: args.findFreqBeta, findTieW: args.findTieW, ply2FirstOnly: args.ply2FirstOnly };
   const optsCommuns = { maxPairs: args.maxPairs, bits: args.bits, freq, findKc: args.findKc, findCompMax: args.findCompMax, tablesAlgo };
 
   const resultats = {};

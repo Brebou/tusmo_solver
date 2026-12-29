@@ -169,6 +169,13 @@ export function construireF(pool, opts = {}) {
 // nombre de voisins à distance de Hamming 1 dans remaining. Au-delà de
 // compMax mots restants la compétition est saturée (tout concurremment avec
 // tout) et le terme est sauté — c'est aussi le cap de coût O(|R|·k·25).
+//
+// La recherche de voisins est exactement la même qu'avec des strings, mais
+// les mots sont empaquetés en base 32 (5 bits/lettre, ≤ 12 lettres = 60 bits
+// → on borne à 2^53, exact en double) : Set.has(numérique) évite de
+// reconstruire 26 slices par position. Résultats identiques au bit près.
+const P32 = new Float64Array(14); P32[0] = 1; for (let i = 1; i < 14; i++) P32[i] = P32[i - 1] * 32;
+
 export function fMap(fstat, remaining, k, opts = {}) {
   const { kc = DEFAUTS.kc, compMax = DEFAUTS.compMax } = opts;
   const F = new Map();
@@ -180,15 +187,21 @@ export function fMap(fstat, remaining, k, opts = {}) {
     }
     return { F, fsum, comp: null };
   }
-  const set = new Set(remaining.map(x => x.w));
+  const set = new Set();
+  for (const x of remaining) {
+    const w = x.w;
+    let p = 0;
+    for (let j = 0; j < w.length; j++) p += (w.charCodeAt(j) - 97) * P32[j];
+    set.add(p);
+  }
   for (const s of remaining) {
     const w = s.w;
-    let c = 0;
+    let base = 0, c = 0;
+    for (let j = 0; j < k; j++) base += (w.charCodeAt(j) - 97) * P32[j];
     for (let j = 0; j < k; j++) {
-      const orig = w[j];
+      const co = w.charCodeAt(j) - 97, o = co * P32[j];
       for (let a = 0; a < 26; a++) {
-        const ch = ALPHABET[a];
-        if (ch !== orig && set.has(w.slice(0, j) + ch + w.slice(j + 1))) c++;
+        if (a !== co && set.has(base - o + a * P32[j])) c++;
       }
     }
     const f = Math.exp((fstat.get(w) || 0) - kc * c);
