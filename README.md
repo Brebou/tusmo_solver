@@ -37,12 +37,12 @@ La curation s'appuie donc sur du recoupement de sources (voir
   tirages réels : 2 036 des 2 042 « refusés serveur » LP-D figurent dans le dictionnaire du
   jeu (faux refus spam/lag), de même que 20 des 76 noirs du collecteur — ces contradictions
   sont résolues en faveur du jeu. Couverture : 0 mot du dictionnaire du jeu extrait manquant.
-- **Listes solutions** : copies intégrales des listes de propositions, **sans** filtrage des
-  formes finies. L'hypothèse « une solution n'est jamais une forme finie » est réfutée :
-  « different » (solution réelle du collecteur) et « avaient/etaient/etiez » (solutions
-  révélées LP-D) existent — retirer ces mots créait des solutions absentes, donc des
-  certitudes impossibles et des manches perdues. Un mot en trop ne coûte que le temps de
-  le tester.
+- **Listes solutions** : listes de propositions filtrées des formes verbales finies non
+  ambiguës par `tools/filtrer_conjugaisons.py`. Les listes de guesses restent complètes.
+  Les homographes non verbaux sont conservés (`merguez`, `opéra`, `trait`, etc.). Les formes
+  purement verbales sont retirées des candidats initiaux, même si elles ont été observées
+  comme solutions ; si le filtrage ne laisse aucun candidat, le solveur, le reviewer et le
+  suggestor rejouent le filtrage depuis la liste complète avec tout l'historique des coups.
 
 ### Régénérer / mettre à jour
 

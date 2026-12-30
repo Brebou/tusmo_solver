@@ -4,9 +4,9 @@
 // mot, en qualité (taux de réussite, nombre de coups) et en vitesse (temps de décision).
 //
 // Modélisation : les GUESSES sont tirés du dictionnaire complet (--list), les
-// CANDIDATS-SOLUTIONS d'une liste restreinte aux formes non finies (--sol-list,
-// cf. tools/filtrer_conjugaisons.py) — la solution n'est jamais un verbe conjugué
-// (vérifié sur 122 tirages réels, data/tirages_reels_tusmo.json).
+// CANDIDATS-SOLUTIONS d'une liste restreinte aux formes non finies non ambiguës
+// (--sol-list, cf. tools/filtrer_conjugaisons.py), avec repli sur le dictionnaire
+// complet lorsque le filtrage ne laisse aucun candidat.
 //
 // Usage :
 //   node tools/benchmark.mjs --n 500 --algos current,eatt,openers2-eatt
@@ -913,7 +913,7 @@ function metriquesPartition(choix, remaining, k, poids) {
 
 // ==================== SIMULATION D'UNE PARTIE ====================
 function simuler(itemSolution, pool, cand, k, pickFn, opts) {
-  let remaining = cand;
+  let remaining = cand && cand.length ? cand : pool;
   let dernierCode = null;
   const attempts = [];
   const decisions = [];
@@ -940,10 +940,14 @@ function simuler(itemSolution, pool, cand, k, pickFn, opts) {
       return { win: true, attempts: t, decisions, coups: attempts.map(a => a.w), metriques, raison: null };
     }
     const code = feedbackCode(choix.codes, itemSolution.codes, k);
+    attempts.push({ w: choix.w, codes: choix.codes, code });
     remaining = filtre(remaining, choix, code, k);
+    if (!remaining.length) {
+      remaining = pool;
+      for (const a of attempts) remaining = filtre(remaining, a, a.code, k);
+    }
     metriques[metriques.length - 1].postN = remaining.length;
     dernierCode = code;
-    attempts.push({ w: choix.w, code });
     if (!remaining.length) return { win: false, attempts: t, decisions, coups: attempts.map(a => a.w), metriques, raison: 'hors_liste' };
   }
   return { win: false, attempts: MAX_ATTEMPTS, decisions, coups: attempts.map(a => a.w), metriques, raison: 'echec' };
@@ -982,11 +986,11 @@ async function main() {
 
   let solutions;
   if (args.solutions) {
-    const dict = new Map(candList.map(m => [m.w, m]));
+    const dict = new Map(jouables.map(m => [m.w, m]));
     const bruts = fs.readFileSync(args.solutions, 'utf8').split(/\r?\n/).map(w => w.trim().toLowerCase()).filter(Boolean);
     solutions = [...new Set(bruts)].map(w => dict.get(w)).filter(Boolean);
     if (args.limit) solutions = solutions.slice(0, args.limit);
-    console.error(`Solutions rejouées : ${solutions.length}/${new Set(bruts).size} dans la liste des candidats`);
+    console.error(`Solutions rejouées : ${solutions.length}/${new Set(bruts).size} dans le dictionnaire des guesses`);
   } else {
     let candidates = candList;
     if (args.k) candidates = candidates.filter(m => m.w.length === args.k);
