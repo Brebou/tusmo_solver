@@ -3053,6 +3053,34 @@
     return p;
   }
 
+  function repliGrille(pool, essais, k) {
+    let rem = pool;
+    for (const a of essais) {
+      const item = { w: a.word, codes: Uint8Array.from(a.word, c => c.charCodeAt(0) - 97) };
+      let code = 0, pow = 1;
+      for (let i = 0; i < k; i++) {
+        const d = a.result[i] === 1 ? 2 : (a.result[i] === 2 ? 1 : 0);
+        code += d * pow;
+        pow *= 3;
+      }
+      rem = filtreParCode(rem, item, code, k);
+      if (!rem.length) break;
+    }
+    return rem;
+  }
+
+  function repliSequence(pool, seq, solution, nombreEssais) {
+    let rem = pool;
+    const codesSol = Uint8Array.from(solution, c => c.charCodeAt(0) - 97);
+    for (let j = 0; j < nombreEssais; j++) {
+      const mot = seq[j].word || seq[j].mot;
+      const item = { w: mot, codes: Uint8Array.from(mot, c => c.charCodeAt(0) - 97) };
+      rem = filtreParCode(rem, item, feedbackCode(item.codes, codesSol, pool[0]?.w.length || mot.length), mot.length);
+      if (!rem.length) break;
+    }
+    return rem;
+  }
+
   // Memo incrémental : remaining(i) se déduit de remaining(i-1) par un seul
   // filtre — évite de refiltrer tout le dictionnaire à chaque coup (O(n²) → O(n)).
   const restantsCache = new Map();
@@ -3077,6 +3105,9 @@
         const code = feedbackCode(item.codes, Uint8Array.from(partie.solution, c => c.charCodeAt(0) - 97), partie.k);
         rem = filtreParCode(rem, item, code, partie.k);
       }
+    }
+    if (!rem.length) {
+      rem = repliSequence(poolPour(partie.k, partie.lettre), partie.attempts, partie.solution, i);
     }
     suite[i] = rem;
     return rem;
@@ -3333,8 +3364,9 @@
     const crit = critereSynchro();
     const sel = liveEl.querySelector('#ts-live-critere');
     if (sel && sel.value !== crit) sel.value = crit;
-    let remaining = poolPour(lu.k, lu.startLetter).filter(m => solutionsSet.has(m.w));
     const pool = poolPour(lu.k, lu.startLetter);
+    let remaining = pool.filter(m => solutionsSet.has(m.w));
+    if (!remaining.length) remaining = pool;
     for (const a of essais) {
       if (!remaining.length) break;
       const item = { w: a.word, codes: Uint8Array.from(a.word, c => c.charCodeAt(0) - 97) };
@@ -3347,6 +3379,7 @@
       }
       remaining = filtreParCode(remaining, item, code, lu.k);
     }
+    if (!remaining.length) remaining = repliGrille(pool, essais, lu.k);
     if (tok !== liveToken || !liveOuvert) return;
     if (!remaining.length) {
       statut.textContent = `Coup ${essais.length + 1}/${MAX_ATTEMPTS} · ${lu.k} lettres · ${lu.startLetter.toUpperCase()} —`;
@@ -4103,13 +4136,17 @@
       `<i class="${cls[res[j]] !== undefined ? cls[res[j]] : 'absent'}">${l}</i>`).join('')}</span>`;
   }
   function restantsApres(seq, p) {
+    const pool = poolPour(p.k, p.lettre);
     const codesSol = Uint8Array.from(p.solution, c => c.charCodeAt(0) - 97);
-    let rem = poolPour(p.k, p.lettre).filter(m => solutionsSet.has(m.w));
+    let rem = pool.filter(m => solutionsSet.has(m.w));
     const out = [];
-    for (const a of seq) {
+    for (let i = 0; i < seq.length; i++) {
+      if (!rem.length) rem = repliSequence(pool, seq, p.solution, i);
       if (!rem.length) { out.push(0); continue; }
+      const a = seq[i];
       const item = { w: a.word, codes: Uint8Array.from(a.word, c => c.charCodeAt(0) - 97) };
       rem = filtreParCode(rem, item, feedbackCode(item.codes, codesSol, p.k), p.k);
+      if (!rem.length) rem = repliSequence(pool, seq, p.solution, i + 1);
       out.push(rem.length);
     }
     return out;
@@ -4584,6 +4621,7 @@
     const sim = p.botSim;
     if (sim.fini) return;
     if (!sim.rem) sim.rem = poolPour(p.k, p.lettre).filter(m => solutionsSet.has(m.w));
+    if (!sim.rem.length) sim.rem = repliSequence(poolPour(p.k, p.lettre), [], p.solution, 0);
     const codesSol = Uint8Array.from(p.solution, c => c.charCodeAt(0) - 97);
     let etapes = 0;
     while (!sim.fini && sim.t < MAX_ATTEMPTS && etapes < maxEtapes) {
@@ -4603,6 +4641,7 @@
       if (choix === p.solution) { sim.fini = true; break; }
       const item = { w: choix, codes: Uint8Array.from(choix, c => c.charCodeAt(0) - 97) };
       sim.rem = filtreParCode(sim.rem, item, feedbackCode(item.codes, codesSol, p.k), p.k);
+      if (!sim.rem.length) sim.rem = repliSequence(poolPour(p.k, p.lettre), sim.pts, p.solution, sim.pts.length);
       sim.t++;
       etapes++;
       if (revues[revueIdx] === p) majGraphe();

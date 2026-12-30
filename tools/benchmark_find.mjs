@@ -1318,7 +1318,7 @@ function resumeHumain(metriques) {
 // ==================== SIMULATION D'UNE PARTIE ====================
 
 function simuler(itemSolution, pool, cand, k, pickFn, opts) {
-  let remaining = cand;
+  let remaining = cand && cand.length ? cand : pool;
   let dernierCode = null;
   const attempts = [];
   const decisions = [];
@@ -1339,10 +1339,14 @@ function simuler(itemSolution, pool, cand, k, pickFn, opts) {
       return { win: true, attempts: t, decisions, coups: attempts.map(a => a.w), metriques, raison: null };
     }
     const code = feedbackCode(choix.codes, itemSolution.codes, k);
+    attempts.push({ w: choix.w, codes: choix.codes, code });
     remaining = filtre(remaining, choix, code, k);
+    if (!remaining.length) {
+      remaining = pool;
+      for (const a of attempts) remaining = filtre(remaining, a, a.code, k);
+    }
     metriques[metriques.length - 1].postN = remaining.length;
     dernierCode = code;
-    attempts.push({ w: choix.w, code });
     if (!remaining.length) return { win: false, attempts: t, decisions, coups: attempts.map(a => a.w), metriques, raison: 'hors_liste' };
   }
   return { win: false, attempts: MAX_ATTEMPTS, decisions, coups: attempts.map(a => a.w), metriques, raison: 'echec' };
@@ -1367,7 +1371,7 @@ async function main() {
 
   let solutions;
   if (args.solutions) {
-    const dict = new Map(candList.map(m => [m.w, m]));
+    const dict = new Map(jouables.map(m => [m.w, m]));
     const bruts = fs.readFileSync(args.solutions, 'utf8').split(/\r?\n/).map(w => w.trim().toLowerCase()).filter(Boolean);
     const uniques = [...new Set(bruts)];
     solutions = uniques.filter((_, i) => i % args.stride === 0).map(w => dict.get(w)).filter(Boolean);
@@ -1409,7 +1413,8 @@ async function main() {
   const fstatDe = (cle, candPool) => {
     let f = fstatCache.get(cle);
     if (!f) {
-      f = construireF(candPool, { ctx: { tri, total, counts, dict }, af: args.findAf, aw: args.findAw, prod: args.findProd });
+      const base = candPool && candPool.length ? candPool : (pools.get(cle) || []);
+      f = construireF(base, { ctx: { tri, total, counts, dict }, af: args.findAf, aw: args.findAw, prod: args.findProd });
       fstatCache.set(cle, f);
     }
     return f;

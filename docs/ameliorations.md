@@ -69,11 +69,11 @@ coup/partie mais coûte ~70× plus cher en temps de décision.
 ## Itération 2 — dictionnaires séparés, eatt, ouvreurs (mesuré)
 
 Modélisation affinée : les **guesses** viennent du dictionnaire complet, les
-**candidats-solutions** d'une liste restreinte aux formes non finies
-(`tools/filtrer_conjugaisons.py`). Hypothèse vérifiée sur 122 tirages réels
-tusmo.xyz (data/tirages_reels_tusmo.json) : jamais de forme finie. Filtre
-conservatif par suffixes sans collision orthographique : −22 à −24 % de
-candidats, 0 tirage réel attrapé.
+**candidats-solutions** d'une liste restreinte aux formes non finies non
+ambiguës (`tools/filtrer_conjugaisons.py`). Les homographes non verbaux sont
+conservés et le dictionnaire complet sert de repli si aucun candidat ne reste.
+Les chiffres de cette section sont historiques ; le filtre actuel peut retirer
+des formes purement verbales observées comme solutions.
 
 | algo (coeur, 500 parties) | victoires | coups moy. | décision moy. | p95 |
 |---|---|---|---|---|

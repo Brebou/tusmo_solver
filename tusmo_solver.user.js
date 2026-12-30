@@ -27,8 +27,8 @@
   const WORDS_URL_ETENDU = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/mots_tusmo_etendu.txt';
   // Suggest = propositions à un humain → precision ; auto/boting = solveur → rappel max
   const urlListe = () => (MODE === 'auto' || MODE === 'boting') ? WORDS_URL_ETENDU : WORDS_URL_COEUR;
-  // Dictionnaires séparés : guesses (tous mots) vs candidats solutions (formes
-  // non conjuguées uniquement, cf. tools/filtrer_conjugaisons.py)
+  // Dictionnaires séparés : guesses (tous mots) vs candidats solutions
+  // (formes verbales non ambiguës filtrées, cf. tools/filtrer_conjugaisons.py)
   const SOLUTIONS_URL_COEUR = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/mots_solutions_coeur.txt';
   const SOLUTIONS_URL_ETENDU = 'https://raw.githubusercontent.com/Brebou/tusmo_solver/main/data/mots_solutions_etendu.txt';
   const urlSolutions = () => (MODE === 'auto' || MODE === 'boting') ? SOLUTIONS_URL_ETENDU : SOLUTIONS_URL_COEUR;
@@ -64,7 +64,7 @@
   // ==================== GLOBAL STATE ====================
   let tousLesMots = [];
   let motsCandidats = [];
-  let motsSolutions = [];         // candidats "solutions" (jamais de verbe conjugué)
+  let motsSolutions = [];         // candidats "solutions" filtrés
   let codesMots = new Map();      // mot -> Uint8Array (lettres codées 0..25)
   let TABLE_OUVREURS = null;      // openers précalculés (data/ouvreurs.json)
   let FREQ = null;                // rang de fréquence (départage des quasi ex æquo)
@@ -942,8 +942,8 @@
         remaining = filtreParCode(remaining, a.word, codeDeTentative(a), k);
         if (!remaining.length) break;
       }
-      // La vraie solution n'est pas dans le dictionnaire solutions (mot hors
-      // liste) → repli sur l'ancien filtrage lettre à lettre.
+      // La solution a été filtrée ou est hors liste → repli sur le dictionnaire
+      // complet avec tout l'historique des coups.
       if (!remaining.length) {
           const { mots } = filtrerCandidats(pool, grid);
           remaining = mots;
@@ -981,10 +981,11 @@
     const allExcluded = new Set([...excludedWords, ...rejectedWords]);
 
     const pool = tousLesMots.filter(m => m.length === k && m[0] === startLetter && !allExcluded.has(m));
-    let candidats = motsCandidats.filter(m => m.length === k && m[0] === startLetter && !allExcluded.has(m));
+    let candidats = motsSolutions.filter(m => m.length === k && m[0] === startLetter && !allExcluded.has(m));
     if (!candidats.length) candidats = pool;
 
-    const { mots } = filtrerCandidats(candidats, grid);
+    let { mots } = filtrerCandidats(candidats, grid);
+    if (!mots.length) ({ mots } = filtrerCandidats(pool, grid));
     const probs = computeProbs(mots.length ? mots : pool);
     const best = getNextGuess(grid, excludedWords);
 
