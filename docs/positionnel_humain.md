@@ -17,14 +17,16 @@ Ce ne sont pas des mesures de parties humaines réelles.
 
 Les stratégies sont enregistrées dans `tools/benchmark_find.mjs` et implémentées dans `tools/positionnel.mjs` :
 
-- `pos-d1` : probabilités lettre/position de degré 1, avec un petit bonus de présence et un bonus candidat ;
+- `pos-d1` : probabilité de la première occurrence lettre/position, avec un petit bonus de présence et un bonus candidat ; les occurrences suivantes utilisent leurs tables d'occurrence exactes ;
 - `pos-d2`, `pos-d3` : occurrences de degré 2 ou 3, sans réutiliser la probabilité de la première occurrence pour les suivantes ;
-- `pos-atleast` : variante utilisant les probabilités « au moins deux/trois occurrences » ;
+- `pos-atleast` : bonus « au moins deux/trois occurrences » pour la première occurrence, puis tables d'occurrence exactes pour les suivantes ;
 - `pos-d1-fb` : `pos-d1` avec un score vert/gris ; vert vaut 1, gris 0,5, jaune 0 ;
 - `pos-d1-future` : `pos-d1` avec l'espérance de trouvabilité des états suivants, calculée à partir de la masse F de chaque classe de feedback ;
 - `pos-quad-*` : `quad-proba` comme critère principal et score positionnel comme départage dans une fenêtre de 0,5 %.
 
 Le score positionnel est normalisé par la longueur du mot. Le bonus candidat vaut 0,15 pour les variantes pures et 0,1 pour les variantes quadratiques. Le bonus de présence de lettre vaut 0,05 par défaut.
+
+Pour chaque lettre répétée, seule la première occurrence reçoit le score de base. La deuxième occurrence utilise exclusivement `occ[1]` (deuxième occurrence dans les mots restants), la troisième utilise `occ[2]`, avec les poids `degree2Weight` et `degree3Weight`. Les tables agrégées `pos1`, `pos2` et `pos3` ne sont pas réutilisées pour ces occurrences suivantes ; au-delà du degré configuré, elles n'apportent aucun score positionnel supplémentaire. Cela évite qu'un mot remplit de lettres fréquentes cumule plusieurs fois le même score de première occurrence.
 
 Les nouvelles variantes `pos-d1-cand`, `pos-d1-fb-cand`, `pos-d1-freq-cand` et `pos-d1-freq-fb-cand` imposent un mot candidat après le premier coup. `pos-d1-freq*` ajoute aussi un score de fréquence basé sur le logarithme des occurrences du corpus, normalisé sur les coups évalués et utilisé comme départage avec un poids de 0,5.
 
@@ -53,7 +55,7 @@ Les variantes `-freq` ajoutent un biais multiplicatif basé sur le rang de fréq
 
 Chaque score est normalisé entre 0 et 1 sur les coups évalués par min-max (0,5 si tous les coups ont le même score), puis les quatre scores sont additionnés avec leurs poids. `ensemble-4` utilise des poids égaux, `ensemble-3` exclude le modèle humain et `ensemble-35` utilise `0,25 / 0,20 / 0,20 / 0,35`. `ensemble-humain` donne un poids de 0,5 au modèle humain. La fréquence normalisée et le bonus candidat restent des départages secondaires ; les ensembles imposent aussi un candidat après l’ouverture.
 
-## Résultats sur 1 027 tirages
+## Résultats historiques sur 1 027 tirages (avant correction des répétitions)
 
 Protocole commun : `data/tirages_collectes.txt`, `--stride 8`, `--max-pairs 1000000`, `--human-metrics`, `--warmup 0`.
 
@@ -74,7 +76,7 @@ Les temps de décision du prototype sont d'environ 45–54 ms en moyenne sur ce 
 
 ## Suggestor pour les tests humains
 
-Le suggestor `0.3.0-suggestor` expose dans son sélecteur les variantes positionnelles pures (`pos-d1`, `pos-d2`, `pos-d3`, `pos-atleast`, `pos-d1-fb`, `pos-d1-future`, `pos-d1-cand`, `pos-d1-fb-cand`, `pos-d1-freq`, `pos-d1-freq-cand`, `pos-d1-freq-fb-cand`) et les ensembles (`ensemble-4`, `ensemble-3`, `ensemble-35`, `ensemble-humain`). `ensemble-4` est présenté comme le SOTA fusionné pour la comparaison.
+Le suggestor `0.3.1-suggestor` expose dans son sélecteur les variantes positionnelles pures (`pos-d1`, `pos-d2`, `pos-d3`, `pos-atleast`, `pos-d1-fb`, `pos-d1-future`, `pos-d1-cand`, `pos-d1-fb-cand`, `pos-d1-freq`, `pos-d1-freq-cand`, `pos-d1-freq-fb-cand`) et les ensembles (`ensemble-4`, `ensemble-3`, `ensemble-35`, `ensemble-humain`). `ensemble-4` est présenté comme le SOTA fusionné pour la comparaison.
 
 Les panneaux live affichent le top 5, les scores et les verdicts du moteur choisi. Les moteurs `pos-quad-*` restent disponibles uniquement dans le benchmark. Le reviewer de production et le reviewer bêta ne sont pas modifiés.
 
@@ -119,7 +121,7 @@ node tools/benchmark_find.mjs \
   --human-metrics --warmup 0 --max-pairs 1000000
 ```
 
-## Résultats des corrections candidat/fréquence et des ensembles
+## Résultats historiques des corrections candidat/fréquence et des ensembles (avant correction des répétitions)
 
 Mêmes 1 027 tirages et mêmes proxies que ci-dessus.
 
@@ -133,6 +135,23 @@ Mêmes 1 027 tirages et mêmes proxies que ci-dessus.
 `ensemble-4` est le meilleur compromis en nombre de coups. `ensemble-35` améliore légèrement les jaunes, la charge attendue et le rang humain. `ensemble-humain` est la variante la plus aggressive pour réduire les jaunes et la charge attendue, au prix d’un nombre effectif de candidats plus élevé et de 2,817 coups en moyenne.
 
 Le filtre candidat supprime aussi le symptôme signalé : sur un contrôle instrumenté de 42 tirages, l’ancien `pos-d1` produisait 3 coups non candidats après l’ouverture, contre 0 pour `pos-d1-freq-fb-cand` et `ensemble-4`.
+
+## Contrôle après correction des répétitions
+
+Sur 207 tirages (`--stride 40 --max-pairs 1000000 --human-metrics --warmup 0`), tous les moteurs terminent les parties :
+
+| Moteur | Victoires | Coups moyens |
+|---|---:|---:|
+| `pos-d1` | 207/207 | 2,981 |
+| `pos-d2` | 207/207 | 2,961 |
+| `pos-d3` | 207/207 | 2,966 |
+| `pos-atleast` | 207/207 | 2,952 |
+| `ensemble-4` | 207/207 | 2,715 |
+| `ensemble-35` | 207/207 | 2,763 |
+| `ensemble-humain` | 207/207 | 2,758 |
+| `quad-proba` | 207/207 | 2,638 |
+
+Ce contrôle bot est un garde-fou, pas une validation humaine.
 
 ## Validation humaine requise
 
