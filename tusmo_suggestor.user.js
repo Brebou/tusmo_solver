@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tusmo Suggestor
 // @namespace    https://tusmo.fr/
-// @version      0.3.0-suggestor
+// @version      0.3.1-suggestor
 // @description  SUGGESTOR — aide de jeu LIVE : lit la grille pendant la manche (essais + couleurs), recalcule les candidats restants et affiche le top 5 des coups sous le critère choisi (eatt, quad-proba, find-*, human-*, pos-* positionnel, ensemble-*). AFFICHAGE SEUL : ne saisit jamais rien, ne joue jamais, ne triche pas à ta place — c'est TOI qui décides.
 // @match        *://tusmo.analogue-prod.com/*
 // @match        *://tusmo.xyz/*
@@ -21,7 +21,7 @@
   // ligne, le userscript n'est pas chargé (mauvaise version, install
   // périmée) ; avec cette ligne mais rien après, le DOM est illisible.
   try {
-    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.3.0-suggestor';
+    const v = (typeof GM_info !== 'undefined' && GM_info && GM_info.script) ? GM_info.script.version : 'v0.3.1-suggestor';
     console.warn('[TS-SONDE] Suggestor ' + v + ' chargé — ' + (typeof location !== 'undefined' ? location.href : ''));
   } catch (e) {}
 
@@ -845,32 +845,23 @@
       positionnelScorePositionsUI[c].push(i);
     }
     let raw = 0;
-    if (degree === 'd1') {
-      for (let i = 0; i < k; i++) raw += pos1[i * 26 + m.codes[i]] / N;
-    } else {
-      const maxDegree = degree === 'occ2' || degree === 'atleast2' ? 2 : 3;
-      const atLeast = degree.startsWith('atleast');
-      if (!['occ2', 'occ3', 'atleast2', 'atleast3'].includes(degree)) throw new Error(`degré positionnel inconnu : ${degree}`);
-      for (const c of positionnelScoreLettresUI) {
-        const ps = positionnelScorePositionsUI[c];
-        const i0 = ps[0];
-        if (atLeast) {
-          raw += pos1[i0 * 26 + c] / N;
-          if (maxDegree >= 2) raw += degree2Weight * pos2[i0 * 26 + c] / N;
-          if (maxDegree >= 3) raw += degree3Weight * pos3[i0 * 26 + c] / N;
-          for (let d = 1; d < ps.length && d < maxDegree; d++) {
-            const i = ps[d];
-            raw += (d === 1 ? degree2Weight : degree3Weight) * (d === 1 ? pos2[i * 26 + c] : pos3[i * 26 + c]) / N;
-          }
-        } else {
-          raw += occ[0][i0 * 26 + c] / N;
-          if (maxDegree >= 2) raw += degree2Weight * occ[1][i0 * 26 + c] / N;
-          if (maxDegree >= 3) raw += degree3Weight * occ[2][i0 * 26 + c] / N;
-          for (let d = 1; d < ps.length && d < maxDegree; d++) {
-            const i = ps[d];
-            raw += (d === 1 ? degree2Weight : degree3Weight) * occ[d][i * 26 + c] / N;
-          }
-        }
+    const maxDegree = degree === 'occ2' || degree === 'atleast2' ? 2 : 3;
+    const atLeast = degree.startsWith('atleast');
+    if (degree !== 'd1' && !['occ2', 'occ3', 'atleast2', 'atleast3'].includes(degree)) throw new Error(`degré positionnel inconnu : ${degree}`);
+    for (const c of positionnelScoreLettresUI) {
+      const ps = positionnelScorePositionsUI[c];
+      const i0 = ps[0];
+      if (degree === 'd1' || atLeast) raw += pos1[i0 * 26 + c] / N;
+      else raw += occ[0][i0 * 26 + c] / N;
+      if (degree !== 'd1' && maxDegree >= 2) {
+        raw += degree2Weight * (atLeast ? pos2 : occ[1])[i0 * 26 + c] / N;
+      }
+      if (degree !== 'd1' && maxDegree >= 3) {
+        raw += degree3Weight * (atLeast ? pos3 : occ[2])[i0 * 26 + c] / N;
+      }
+      for (let d = 1; d < ps.length && d < maxDegree; d++) {
+        const i = ps[d];
+        raw += (d === 1 ? degree2Weight : degree3Weight) * occ[d][i * 26 + c] / N;
       }
     }
     for (const c of positionnelScoreLettresUI) raw += baseWeight * base[c] / N;

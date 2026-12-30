@@ -22,6 +22,15 @@ for (const w of words) { freq.set(w, freq.size + 1); counts.set(w, 10 + freq.siz
 debug.injecter(words, solutions, freq, counts);
 const pool = debug.poolPour(5, 'a');
 const remaining = pool.filter(x => solutions.includes(x.w));
+const uiRepetitionModel = debug.positionnelModeleUI([
+  { w: 'aeecd', codes: Uint8Array.from('aeecd', c => c.charCodeAt(0) - 97) },
+], 5);
+const uiRepeatedGuess = { w: 'eeabc', codes: Uint8Array.from('eeabc', c => c.charCodeAt(0) - 97) };
+const uiExactGuess = { w: 'aeecd', codes: Uint8Array.from('aeecd', c => c.charCodeAt(0) - 97) };
+for (const degree of ['d1', 'occ2', 'occ3', 'atleast2', 'atleast3']) {
+  assert.equal(debug.positionnelScoreUI(uiRepeatedGuess, uiRepetitionModel, degree, { baseWeight: 0 }), 0, degree);
+  assert.ok(debug.positionnelScoreUI(uiExactGuess, uiRepetitionModel, degree, { baseWeight: 0 }) > 0, degree);
+}
 const criteria = [
   'pos-d1', 'pos-d2', 'pos-d3', 'pos-atleast', 'pos-d1-fb', 'pos-d1-future',
   'pos-d1-cand', 'pos-d1-fb-cand', 'pos-d1-freq', 'pos-d1-freq-cand', 'pos-d1-freq-fb-cand',

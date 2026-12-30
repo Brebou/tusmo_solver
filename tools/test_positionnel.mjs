@@ -45,10 +45,17 @@ const guess = mot('aeeee');
 const d1 = scorePositionnel(guess, model, 'd1', { baseWeight: 0 });
 const d2 = scorePositionnel(guess, model, 'occ2', { baseWeight: 0 });
 const d3 = scorePositionnel(guess, model, 'occ3', { baseWeight: 0 });
-assert.ok(Math.abs(d1 - 0.5333333333333333) < 1e-12);
+assert.ok(Math.abs(d1 - 0.31666666666666665) < 1e-12);
 assert.ok(Math.abs(d2 - 0.3) < 1e-12);
 assert.ok(Math.abs(d3 - 0.31666666666666665) < 1e-12);
 assert.throws(() => scorePositionnel(guess, model, 'invalid'), /degré positionnel inconnu/);
+
+const repetitionModel = construireModelePositionnel([mot('aeecd')], 5);
+const repeatedGuess = mot('eeabc');
+for (const degree of ['d1', 'occ2', 'occ3', 'atleast2', 'atleast3']) {
+  assert.equal(scorePositionnel(repeatedGuess, repetitionModel, degree, { baseWeight: 0 }), 0, degree);
+  assert.ok(scorePositionnel(mot('aeecd'), repetitionModel, degree, { baseWeight: 0 }) > 0, degree);
+}
 
 const pool = ['abcde', 'abcef', 'abcfg', 'zzzzz'].map(mot);
 const endRemaining = pool.slice(0, 2);
